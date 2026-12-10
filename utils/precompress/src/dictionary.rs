@@ -1,0 +1,995 @@
+//! Builds RFC 9842 dictionary-compressed deltas (`dcb` and `dcz`) of
+//! versioned assets against their earlier versions.
+//!
+//! For `app.<new>.js`, every earlier `app.<old>.js` found next to it, or at
+//! the same relative path under `--previous`, is a dictionary. Each delta
+//! is written to `app.<new>.js.<sha256-hex of app.<old>.js>.dcz` (and
+//! `.dcb`), which is where the static file module looks for it.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use ferron_compression_dictionary::{
+    brotli_window_log, sidecar_file_name, zstd_window_log, DictionaryCoding, DictionaryHash,
+    VersionedName,
+};
+
+/// Zstandard level for deltas. Deltas are built once, so spend the time.
+const ZSTD_DELTA_LEVEL: i32 = 19;
+/// Brotli quality for deltas. Qualities 0 and 1 ignore a custom dictionary.
+const BROTLI_DELTA_QUALITY: i32 = 11;
+
+/// Where to look for earlier versions of an asset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DictionarySources {
+    /// The directory the asset path was given relative to, and the matching
+    /// directory of the previous build, when `--previous` was given.
+    pub previous_build: Option<(PathBuf, PathBuf)>,
+    /// How many dictionaries to build deltas against, newest first.
+    pub max_dictionaries: usize,
+}
+
+/// An earlier version of an asset, read into memory.
+struct Dictionary {
+    path: PathBuf,
+    hash: DictionaryHash,
+    content: Vec<u8>,
+}
+
+/// What happened to one delta.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeltaOutcome {
+    Written,
+    /// Not smaller than the asset compressed without a dictionary, so a
+    /// client gains nothing from it. Any older copy is removed.
+    NotSmaller,
+}
+
+/// One delta that was considered.
+#[derive(Debug)]
+pub struct DeltaReport {
+    pub dictionary: PathBuf,
+    pub coding: DictionaryCoding,
+    pub outcome: DeltaOutcome,
+}
+
+/// A problem with existing deltas, found by `--check`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CheckFinding {
+    /// The asset has earlier versions but no delta against any of them.
+    NoDeltas { asset: PathBuf },
+    /// The delta is older than its asset, so it decodes to old content.
+    Stale { delta: PathBuf },
+    /// The hash in the delta's header does not match the hash in its name.
+    HeaderMismatch { delta: PathBuf },
+}
+
+impl CheckFinding {
+    /// Whether the finding means a deploy is wrong. A missing delta is not:
+    /// the build skips deltas that are not smaller, or too large for one
+    /// window.
+    #[must_use]
+    pub const fn is_problem(&self) -> bool {
+        match self {
+            Self::NoDeltas { .. } => false,
+            Self::Stale { .. } | Self::HeaderMismatch { .. } => true,
+        }
+    }
+}
+
+impl fmt::Display for CheckFinding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDeltas { asset } => write!(
+                formatter,
+                "{}: note: earlier versions exist but no dictionary delta does; \
+                 expected when every delta was larger than plain compression",
+                asset.display()
+            ),
+            Self::Stale { delta } => write!(
+                formatter,
+                "{}: delta is older than its asset; rebuild it",
+                delta.display()
+            ),
+            Self::HeaderMismatch { delta } => write!(
+                formatter,
+                "{}: the dictionary hash in the header does not match the file name",
+                delta.display()
+            ),
+        }
+    }
+}
+
+/// Builds `dcz` and `dcb` deltas of `asset` against its earlier versions.
+///
+/// `plain_sizes` are the sizes of the asset compressed without a dictionary,
+/// with Zstandard and Brotli. A delta that is not smaller is not kept.
+///
+/// # Errors
+///
+/// Returns an I/O error naming the path that failed.
+pub fn build_deltas(
+    asset: &Path,
+    sources: &DictionarySources,
+    plain_sizes: PlainSizes,
+) -> Result<Vec<DeltaReport>, PathError> {
+    let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
+        return Ok(Vec::new());
+    };
+    if VersionedName::parse(file_name).is_none() {
+        return Ok(Vec::new());
+    }
+    let content = fs::read(asset).map_err(|source| PathError::new(asset, source))?;
+    let content_hash = sha256(&content);
+    let dictionaries = load_dictionaries(asset, file_name, sources)?;
+
+    let mut reports = Vec::new();
+    for dictionary in dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.hash != content_hash)
+    {
+        for coding in DictionaryCoding::PREFERENCE {
+            let delta = encode_delta(&content, dictionary, coding)
+                .map_err(|source| PathError::new(&dictionary.path, source))?;
+            let delta_path =
+                asset.with_file_name(sidecar_file_name(file_name, &dictionary.hash, coding));
+            let outcome = if delta.len() < plain_sizes.for_coding(coding) {
+                write_atomically(&delta_path, &delta)?;
+                DeltaOutcome::Written
+            } else {
+                remove_if_present(&delta_path)?;
+                DeltaOutcome::NotSmaller
+            };
+            reports.push(DeltaReport {
+                dictionary: dictionary.path.clone(),
+                coding,
+                outcome,
+            });
+        }
+    }
+    Ok(reports)
+}
+
+/// Sizes of the asset compressed without a dictionary.
+#[derive(Clone, Copy, Debug)]
+pub struct PlainSizes {
+    pub zstd: usize,
+    pub brotli: usize,
+}
+
+impl PlainSizes {
+    const fn for_coding(self, coding: DictionaryCoding) -> usize {
+        match coding {
+            DictionaryCoding::Zstandard => self.zstd,
+            DictionaryCoding::Brotli => self.brotli,
+        }
+    }
+}
+
+/// Checks the deltas of `asset` without writing anything.
+///
+/// # Errors
+///
+/// Returns an I/O error naming the path that failed.
+pub fn check_deltas(
+    asset: &Path,
+    sources: &DictionarySources,
+) -> Result<Vec<CheckFinding>, PathError> {
+    let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
+        return Ok(Vec::new());
+    };
+    if VersionedName::parse(file_name).is_none() {
+        return Ok(Vec::new());
+    }
+    let asset_modified = modified(asset)?;
+    let deltas = existing_deltas(asset, file_name)?;
+    let mut findings = Vec::new();
+    if deltas.is_empty() && !find_earlier_versions(asset, file_name, sources)?.is_empty() {
+        findings.push(CheckFinding::NoDeltas {
+            asset: asset.to_path_buf(),
+        });
+    }
+    for (delta, hash_in_name, coding) in deltas {
+        if modified(&delta)? < asset_modified {
+            findings.push(CheckFinding::Stale {
+                delta: delta.clone(),
+            });
+        }
+        let header = read_prefix(&delta, coding.header_len())?;
+        if coding.parse_header(&header) != Ok(hash_in_name) {
+            findings.push(CheckFinding::HeaderMismatch { delta });
+        }
+    }
+    Ok(findings)
+}
+
+/// An I/O error and the path it happened on.
+#[derive(Debug)]
+pub struct PathError {
+    pub path: PathBuf,
+    pub source: io::Error,
+}
+
+impl PathError {
+    fn new(path: &Path, source: io::Error) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
+impl fmt::Display for PathError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for PathError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+fn sha256(content: &[u8]) -> DictionaryHash {
+    let digest = ring::digest::digest(&ring::digest::SHA256, content);
+    let mut bytes = [0_u8; ferron_compression_dictionary::HASH_LEN];
+    bytes.copy_from_slice(digest.as_ref());
+    DictionaryHash::from_digest(bytes)
+}
+
+/// Earlier versions of the asset, newest first, at most
+/// `sources.max_dictionaries`, with duplicate content dropped.
+fn load_dictionaries(
+    asset: &Path,
+    file_name: &str,
+    sources: &DictionarySources,
+) -> Result<Vec<Dictionary>, PathError> {
+    let mut dictionaries: Vec<Dictionary> = Vec::new();
+    for path in find_earlier_versions(asset, file_name, sources)? {
+        if dictionaries.len() == sources.max_dictionaries {
+            break;
+        }
+        let content = fs::read(&path).map_err(|source| PathError::new(&path, source))?;
+        let hash = sha256(&content);
+        if dictionaries
+            .iter()
+            .all(|dictionary| dictionary.hash != hash)
+        {
+            dictionaries.push(Dictionary {
+                path,
+                hash,
+                content,
+            });
+        }
+    }
+    Ok(dictionaries)
+}
+
+/// Paths of other versions of the asset, newest modification time first.
+///
+/// Next to the asset, only versions not newer than it count, so a rebuild
+/// of an old version never uses a later one as its dictionary. Versions
+/// with the same modification time count, since a checkout or a copy can
+/// give every file the same time. Every version in the previous build
+/// counts whatever its time: restoring that build from a cache or an
+/// artifact store can give it a later time than the current one.
+fn find_earlier_versions(
+    asset: &Path,
+    file_name: &str,
+    sources: &DictionarySources,
+) -> Result<Vec<PathBuf>, PathError> {
+    let Some(current) = VersionedName::parse(file_name) else {
+        return Ok(Vec::new());
+    };
+    let asset_modified = modified(asset)?;
+    // (directory, whether it is the previous build)
+    let directory = asset_directory(asset);
+    let mut directories = vec![(directory.to_path_buf(), false)];
+    if let Some((root, previous_root)) = &sources.previous_build {
+        if let Ok(relative_directory) = directory.strip_prefix(root) {
+            directories.push((previous_root.join(relative_directory), true));
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for (directory, previous_build) in directories {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            // A previous build need not have this directory.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(PathError::new(&directory, error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| PathError::new(&directory, source))?;
+            let path = entry.path();
+            let is_other_version = entry
+                .file_name()
+                .to_str()
+                .and_then(VersionedName::parse)
+                .is_some_and(|other| {
+                    other.is_same_asset_as(&current) && other.version() != current.version()
+                });
+            let is_file = entry
+                .file_type()
+                .map_err(|source| PathError::new(&path, source))?
+                .is_file();
+            if is_other_version && is_file {
+                let candidate_modified = modified(&path)?;
+                if previous_build || candidate_modified <= asset_modified {
+                    candidates.push((candidate_modified, path));
+                }
+            }
+        }
+    }
+    candidates.sort_by(|(left_time, left_path), (right_time, right_path)| {
+        right_time
+            .cmp(left_time)
+            .then_with(|| left_path.cmp(right_path))
+    });
+    Ok(candidates.into_iter().map(|(_time, path)| path).collect())
+}
+
+/// The directory that holds `asset`. A bare file name such as
+/// `app.3f9a1c2b.js` has an empty parent, which names the current directory.
+fn asset_directory(asset: &Path) -> &Path {
+    match asset.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// Delta sidecars that exist for `asset`, with the hash and coding from
+/// their names.
+fn existing_deltas(
+    asset: &Path,
+    file_name: &str,
+) -> Result<Vec<(PathBuf, DictionaryHash, DictionaryCoding)>, PathError> {
+    let directory = asset_directory(asset);
+    let entries = fs::read_dir(directory).map_err(|source| PathError::new(directory, source))?;
+    let mut deltas = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| PathError::new(directory, source))?;
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(file_name))
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            continue;
+        };
+        let Some((hex, token)) = rest.split_once('.') else {
+            continue;
+        };
+        let (Ok(hash), Some(coding)) = (
+            hex.parse::<DictionaryHash>(),
+            DictionaryCoding::from_token(token),
+        ) else {
+            continue;
+        };
+        deltas.push((entry.path(), hash, coding));
+    }
+    deltas.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+    Ok(deltas)
+}
+
+/// Encodes `content` against `dictionary`, header included.
+fn encode_delta(
+    content: &[u8],
+    dictionary: &Dictionary,
+    coding: DictionaryCoding,
+) -> io::Result<Vec<u8>> {
+    let mut delta = coding.header(&dictionary.hash);
+    let dictionary_len = u64::try_from(dictionary.content.len()).unwrap_or(u64::MAX);
+    let content_len = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    match coding {
+        DictionaryCoding::Zstandard => {
+            let mut encoder = zstd::stream::write::Encoder::with_ref_prefix(
+                &mut delta,
+                ZSTD_DELTA_LEVEL,
+                &dictionary.content,
+            )?;
+            encoder.window_log(zstd_window_log(dictionary_len, content_len))?;
+            encoder.include_checksum(true)?;
+            io::Write::write_all(&mut encoder, content)?;
+            let _delta = encoder.finish()?;
+        }
+        DictionaryCoding::Brotli => {
+            let window_log = brotli_window_log(dictionary_len, content_len);
+            let params = brotli::enc::BrotliEncoderParams {
+                quality: BROTLI_DELTA_QUALITY,
+                lgwin: i32::try_from(window_log).unwrap_or(i32::MAX),
+                ..brotli::enc::BrotliEncoderParams::default()
+            };
+            let mut input_buffer = [0_u8; 4096];
+            let mut output_buffer = [0_u8; 4096];
+            let mut no_metablock_callback =
+                |_context: &mut brotli::interface::PredictionModeContextMap<
+                    brotli::InputReferenceMut<'_>,
+                >,
+                 _commands: &mut [brotli::interface::StaticCommand],
+                 _input: brotli::InputPair<'_>,
+                 _allocator: &mut brotli::enc::StandardAlloc| ();
+            // With a custom dictionary, brotli turns off its built-in
+            // dictionary (`use_dictionary = false` in
+            // `set_custom_dictionary_with_optional_precomputed_hasher`). That
+            // keeps the output correct for decoders that attach the
+            // dictionary as a compound dictionary, as RFC 9842 decoders do:
+            // built-in dictionary distances would be counted differently on
+            // the two sides once the dictionary and content fill the window.
+            // Recheck this when upgrading brotli.
+            brotli::enc::BrotliCompressCustomIoCustomDict(
+                &mut brotli::IoReaderWrapper(&mut io::Cursor::new(content)),
+                &mut brotli::IoWriterWrapper(&mut delta),
+                &mut input_buffer,
+                &mut output_buffer,
+                &params,
+                brotli::enc::StandardAlloc::default(),
+                &mut no_metablock_callback,
+                &dictionary.content,
+                io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected end of input"),
+            )?;
+        }
+    }
+    Ok(delta)
+}
+
+/// Writes to a temporary file in the same directory, then renames it, so a
+/// server never reads a half-written delta.
+///
+/// Each call gets its own temporary file (`.tmp-<pid>-<n>`), so two workers
+/// writing the same delta, as when overlapping inputs list one asset twice,
+/// never rename each other's file away. The last rename wins, and both
+/// write the same bytes.
+fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+    let (temporary, mut file) = loop {
+        let mut temporary_name = path.as_os_str().to_owned();
+        temporary_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = PathBuf::from(temporary_name);
+        // `create_new`: never write through a file left by an earlier run
+        // that had the same process ID.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(PathError::new(&temporary, error)),
+        }
+    };
+    let written = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(source) = written {
+        let _ignored = fs::remove_file(&temporary);
+        return Err(PathError::new(&temporary, source));
+    }
+    fs::rename(&temporary, path).map_err(|source| {
+        let _ignored = fs::remove_file(&temporary);
+        PathError::new(path, source)
+    })
+}
+
+fn remove_if_present(path: &Path) -> Result<(), PathError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(PathError::new(path, error)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+fn modified(path: &Path) -> Result<SystemTime, PathError> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|source| PathError::new(path, source))
+}
+
+fn read_prefix(path: &Path, len: usize) -> Result<Vec<u8>, PathError> {
+    let file = fs::File::open(path).map_err(|source| PathError::new(path, source))?;
+    let mut prefix = Vec::with_capacity(len);
+    io::Read::read_to_end(
+        &mut io::Read::take(file, u64::try_from(len).unwrap_or(u64::MAX)),
+        &mut prefix,
+    )
+    .map_err(|source| PathError::new(path, source))?;
+    Ok(prefix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_writers_of_one_delta_do_not_collide() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("app.3f9a1c2b.js.aa.dcz");
+        for _ in 0..50 {
+            std::thread::scope(|scope| {
+                let writers: Vec<_> = (0..8)
+                    .map(|_| scope.spawn(|| write_atomically(&path, b"delta")))
+                    .collect();
+                for writer in writers {
+                    assert!(writer.join().expect("joined").is_ok());
+                }
+            });
+        }
+        assert_eq!(fs::read(&path).expect("read"), b"delta");
+        let left: Vec<_> = fs::read_dir(directory.path())
+            .expect("listed")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, [path.file_name().expect("name")]);
+    }
+
+    const OLD_NAME: &str = "app.0c1d2e3f.js";
+    const NEW_NAME: &str = "app.3f9a1c2b.js";
+    /// Large enough that a delta which ignored the dictionary could not be
+    /// small.
+    const CONTENT_LEN: usize = 64 * 1024;
+
+    /// Deterministic bytes that compress poorly without a dictionary.
+    fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    /// The new version: the old one with a few bytes changed in the middle.
+    fn edited(old: &[u8]) -> Vec<u8> {
+        let mut new = old.to_vec();
+        new.splice(1000..1000, b"// a small edit\n".iter().copied());
+        new
+    }
+
+    fn sources() -> DictionarySources {
+        DictionarySources {
+            previous_build: None,
+            max_dictionaries: 3,
+        }
+    }
+
+    /// Plain sizes so large that every delta counts as smaller.
+    const ANY_DELTA_IS_SMALLER: PlainSizes = PlainSizes {
+        zstd: usize::MAX,
+        brotli: usize::MAX,
+    };
+
+    fn decode(delta: &[u8], dictionary: &[u8], coding: DictionaryCoding) -> Vec<u8> {
+        let body = delta
+            .get(coding.header_len()..)
+            .expect("delta has a header");
+        let mut plain = Vec::new();
+        match coding {
+            DictionaryCoding::Zstandard => {
+                let mut decoder = zstd::stream::read::Decoder::with_ref_prefix(
+                    io::BufReader::new(body),
+                    dictionary,
+                )
+                .expect("decoder");
+                // Refuse any window above the one RFC 9842 section 5 allows
+                // for this dictionary and content.
+                let dictionary_len = u64::try_from(dictionary.len()).expect("small");
+                let content_len = dictionary_len + 16;
+                decoder
+                    .window_log_max(zstd_window_log(dictionary_len, content_len))
+                    .expect("window limit");
+                io::Read::read_to_end(&mut decoder, &mut plain).expect("valid zstd");
+            }
+            DictionaryCoding::Brotli => {
+                brotli_decompressor::BrotliDecompressCustomDict(
+                    &mut io::Cursor::new(body),
+                    &mut plain,
+                    &mut [0_u8; 4096],
+                    &mut [0_u8; 4096],
+                    dictionary.to_vec(),
+                )
+                .expect("valid brotli");
+            }
+        }
+        plain
+    }
+
+    /// WBITS from the start of a Brotli stream (RFC 7932 section 9.1).
+    fn brotli_window_bits(stream: &[u8]) -> u32 {
+        let bits = u32::from(stream[0]) | (u32::from(stream[1]) << 8);
+        if bits & 1 == 0 {
+            return 16;
+        }
+        let next_three = (bits >> 1) & 0b111;
+        if next_three != 0 {
+            return 17 + next_three;
+        }
+        match (bits >> 4) & 0b111 {
+            0 => 17,
+            last_three => 8 + last_three,
+        }
+    }
+
+    #[test]
+    fn brotli_window_bits_reads_rfc_7932_headers() {
+        // Byte values encoded independently from RFC 7932 section 9.1.
+        assert_eq!(brotli_window_bits(&[0b0000_0000, 0]), 16);
+        assert_eq!(brotli_window_bits(&[0b0000_1011, 0]), 22);
+        assert_eq!(brotli_window_bits(&[0b0010_0001, 0]), 10);
+        assert_eq!(brotli_window_bits(&[0b0000_0001, 0]), 17);
+    }
+
+    #[test]
+    fn writes_decodable_deltas_against_an_earlier_sibling() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        let new = edited(&old);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, &new).expect("write new");
+
+        let reports = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        assert_eq!(reports.len(), 2);
+
+        let old_hash = sha256(&old);
+        for coding in DictionaryCoding::PREFERENCE {
+            let delta_path = directory
+                .path()
+                .join(sidecar_file_name(NEW_NAME, &old_hash, coding));
+            let delta = fs::read(&delta_path).expect("delta written");
+            assert_eq!(coding.parse_header(&delta), Ok(old_hash), "{coding:?}");
+            assert_eq!(decode(&delta, &old, coding), new, "{coding:?}");
+            // Without the dictionary the content barely compresses, so a
+            // small delta shows the dictionary was used.
+            assert!(
+                delta.len() < 1024,
+                "{coding:?} delta is {} bytes",
+                delta.len()
+            );
+        }
+        // A 64 KiB dictionary plus 64 KiB of content needs a 2^18 window.
+        let dcb = fs::read(directory.path().join(sidecar_file_name(
+            NEW_NAME,
+            &old_hash,
+            DictionaryCoding::Brotli,
+        )))
+        .expect("dcb written");
+        let stream = dcb
+            .get(DictionaryCoding::Brotli.header_len()..)
+            .expect("body");
+        assert_eq!(brotli_window_bits(stream), 18);
+    }
+
+    #[test]
+    fn hash_is_sha256_of_the_dictionary_bytes() {
+        // FIPS 180-2 test vector for "abc".
+        assert_eq!(
+            sha256(b"abc").to_string(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn keeps_no_delta_that_is_not_smaller() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+        // A stale delta from an earlier run must go too.
+        let stale = directory.path().join(sidecar_file_name(
+            NEW_NAME,
+            &sha256(&old),
+            DictionaryCoding::Zstandard,
+        ));
+        fs::write(&stale, b"old delta").expect("write stale");
+
+        let tiny_plain = PlainSizes { zstd: 1, brotli: 1 };
+        let reports = build_deltas(&asset, &sources(), tiny_plain).expect("built");
+
+        assert_eq!(reports.len(), 2);
+        assert!(reports
+            .iter()
+            .all(|report| report.outcome == DeltaOutcome::NotSmaller));
+        assert!(!stale.exists());
+        let leftover = fs::read_dir(directory.path()).expect("list").count();
+        assert_eq!(leftover, 2, "only the two assets remain");
+    }
+
+    #[test]
+    fn skips_names_without_a_version_and_identical_versions() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let content = pseudo_random(CONTENT_LEN, 1);
+        let plain = directory.path().join("app.js");
+        fs::write(&plain, &content).expect("write");
+        assert!(build_deltas(&plain, &sources(), ANY_DELTA_IS_SMALLER)
+            .expect("built")
+            .is_empty());
+
+        // Same bytes under another version: a delta against itself is
+        // pointless.
+        fs::write(directory.path().join(OLD_NAME), &content).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, &content).expect("write new");
+        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+            .expect("built")
+            .is_empty());
+    }
+
+    #[test]
+    fn uses_the_newest_versions_up_to_the_limit_and_ignores_other_assets() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = pseudo_random(CONTENT_LEN, 1);
+        let now = SystemTime::now();
+        // Oldest to newest. Each has distinct content.
+        let versions = ["app.0000aaaa.js", "app.1111bbbb.js", "app.2222cccc.js"];
+        for (age, name) in versions.iter().rev().enumerate() {
+            let path = directory.path().join(name);
+            let mut content = base.clone();
+            content.push(u8::try_from(age).expect("small"));
+            fs::write(&path, &content).expect("write");
+            let file = fs::File::options().write(true).open(&path).expect("open");
+            let seconds = u64::try_from(age + 1).expect("small") * 60;
+            file.set_modified(now - std::time::Duration::from_secs(seconds))
+                .expect("set mtime");
+        }
+        fs::write(directory.path().join("vendor.4444dddd.js"), &base).expect("write other");
+        fs::write(directory.path().join("app.5555eeee.css"), &base).expect("write other");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&base)).expect("write new");
+
+        let limited = DictionarySources {
+            previous_build: None,
+            max_dictionaries: 2,
+        };
+        let reports = build_deltas(&asset, &limited, ANY_DELTA_IS_SMALLER).expect("built");
+
+        let mut dictionaries: Vec<String> = reports
+            .iter()
+            .filter_map(|report| report.dictionary.file_name())
+            .filter_map(|name| name.to_str().map(str::to_owned))
+            .collect();
+        dictionaries.dedup();
+        assert_eq!(dictionaries, ["app.2222cccc.js", "app.1111bbbb.js"]);
+    }
+
+    #[test]
+    fn builds_once_per_distinct_dictionary() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        // Two earlier versions with the same bytes share a hash, so they
+        // share a sidecar name and need one delta.
+        fs::write(directory.path().join("app.0000aaaa.js"), &old).expect("write");
+        fs::write(directory.path().join("app.1111bbbb.js"), &old).expect("write");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+
+        let reports = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        assert_eq!(reports.len(), 2, "one dcz and one dcb");
+    }
+
+    #[test]
+    fn ignores_a_newer_version() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        let new = edited(&old);
+        let old_path = directory.path().join(OLD_NAME);
+        fs::write(&old_path, &old).expect("write old");
+        fs::write(directory.path().join(NEW_NAME), &new).expect("write new");
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(directory.path().join(NEW_NAME))
+            .expect("open")
+            .set_modified(later)
+            .expect("set mtime");
+
+        // The old version is the asset now; the new one is newer than it.
+        assert!(build_deltas(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
+            .expect("built")
+            .is_empty());
+        // Control: the new version still builds against the old one.
+        assert_eq!(
+            build_deltas(
+                &directory.path().join(NEW_NAME),
+                &sources(),
+                ANY_DELTA_IS_SMALLER
+            )
+            .expect("built")
+            .len(),
+            2
+        );
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(time)
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn uses_the_previous_build_even_when_it_is_newer() {
+        let current = tempfile::tempdir().expect("tempdir");
+        let previous = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        let asset = current.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+        let restored = previous.path().join(OLD_NAME);
+        fs::write(&restored, &old).expect("write old");
+        // The previous build was restored after the current one was built.
+        set_modified(
+            &restored,
+            SystemTime::now() + std::time::Duration::from_secs(60),
+        );
+        let with_previous = DictionarySources {
+            previous_build: Some((current.path().to_path_buf(), previous.path().to_path_buf())),
+            max_dictionaries: 3,
+        };
+        let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
+        assert_eq!(reports.len(), 2);
+        assert!(reports.iter().all(|report| report.dictionary == restored));
+
+        // Control: the same newer file next to the asset is not used.
+        let sibling = current.path().join(OLD_NAME);
+        fs::copy(&restored, &sibling).expect("copy");
+        set_modified(
+            &sibling,
+            SystemTime::now() + std::time::Duration::from_secs(60),
+        );
+        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+            .expect("built")
+            .is_empty());
+    }
+
+    #[test]
+    fn finds_earlier_versions_in_the_previous_build() {
+        let current = tempfile::tempdir().expect("tempdir");
+        let previous = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(current.path().join("js")).expect("mkdir");
+        fs::create_dir(previous.path().join("js")).expect("mkdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(previous.path().join("js").join(OLD_NAME), &old).expect("write old");
+        // Same name in another directory of the previous build: not used.
+        fs::write(previous.path().join("app.ffff0000.js"), &old).expect("write other");
+        let asset = current.path().join("js").join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+
+        let with_previous = DictionarySources {
+            previous_build: Some((current.path().to_path_buf(), previous.path().to_path_buf())),
+            max_dictionaries: 3,
+        };
+        let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
+        assert_eq!(reports.len(), 2);
+        assert!(reports
+            .iter()
+            .all(|report| report.dictionary == previous.path().join("js").join(OLD_NAME)));
+
+        // Control: without --previous there is nothing to build against.
+        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+            .expect("built")
+            .is_empty());
+    }
+
+    #[test]
+    fn check_reports_nothing_for_fresh_deltas() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+        build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+
+        assert_eq!(check_deltas(&asset, &sources()).expect("checked"), []);
+    }
+
+    #[test]
+    fn check_reports_an_asset_with_earlier_versions_and_no_deltas() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+
+        let findings = check_deltas(&asset, &sources()).expect("checked");
+        assert_eq!(findings, [CheckFinding::NoDeltas { asset }]);
+        // A build skips deltas that are not smaller, so this is a note.
+        assert!(!findings.iter().any(CheckFinding::is_problem));
+    }
+
+    #[test]
+    fn check_reports_stale_and_mismatched_deltas() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+        build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        let old_hash = sha256(&old);
+        let dcz = directory.path().join(sidecar_file_name(
+            NEW_NAME,
+            &old_hash,
+            DictionaryCoding::Zstandard,
+        ));
+        let dcb = directory.path().join(sidecar_file_name(
+            NEW_NAME,
+            &old_hash,
+            DictionaryCoding::Brotli,
+        ));
+
+        // The asset changes after the deltas were built.
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&asset)
+            .expect("open")
+            .set_modified(later)
+            .expect("set mtime");
+        // And the dcb delta is overwritten with another dictionary's header.
+        let mut wrong = DictionaryCoding::Brotli.header(&sha256(b"other"));
+        wrong.extend_from_slice(b"payload");
+        fs::write(&dcb, wrong).expect("overwrite");
+        fs::File::options()
+            .write(true)
+            .open(&dcb)
+            .expect("open")
+            .set_modified(later)
+            .expect("set mtime");
+
+        let findings = check_deltas(&asset, &sources()).expect("checked");
+        assert_eq!(
+            findings,
+            [
+                CheckFinding::HeaderMismatch { delta: dcb },
+                CheckFinding::Stale { delta: dcz },
+            ]
+        );
+        assert!(findings.iter().all(CheckFinding::is_problem));
+    }
+
+    /// Window size from a Zstandard frame header (RFC 8878 section
+    /// 3.1.1.1.2). `None` for a single-segment frame, which has no window
+    /// descriptor.
+    fn zstd_window_size(frame: &[u8]) -> Option<u64> {
+        let frame_header_descriptor = frame[4];
+        if frame_header_descriptor & 0x20 != 0 {
+            return None;
+        }
+        let window_descriptor = frame[5];
+        let window_log = 10 + u32::from(window_descriptor >> 3);
+        let window_base = 1_u64 << window_log;
+        Some(window_base + (window_base / 8) * u64::from(window_descriptor & 0b111))
+    }
+
+    #[test]
+    fn large_zstd_delta_window_stays_below_the_rfc_limit() {
+        // 4 MiB + 4 MiB would get zstd's default 2^23 window at level 19,
+        // which is not below 8 MB (RFC 9842 section 5).
+        let old = pseudo_random(4 * 1024 * 1024, 1);
+        let new = edited(&old);
+        let dictionary = Dictionary {
+            path: PathBuf::new(),
+            hash: sha256(&old),
+            content: old,
+        };
+        let delta = encode_delta(&new, &dictionary, DictionaryCoding::Zstandard).expect("encoded");
+        let frame = delta
+            .get(DictionaryCoding::Zstandard.header_len()..)
+            .expect("frame");
+        assert_eq!(zstd_window_size(frame), Some(1 << 22));
+    }
+}

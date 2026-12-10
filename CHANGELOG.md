@@ -6,6 +6,10 @@
 
 ### Added
 
+#### Precompression utility
+
+- **RFC 9842 dictionary deltas**: `ferron-precompress --dictionaries` writes `dcz` and `dcb` deltas of versioned assets, such as `app.3f9a1c2b.js`, against their earlier versions. `--previous <dir>` also looks in a copy of the previous build, `--max-dictionaries` limits how many versions are used, and `--check` fails on stale deltas or deltas whose header names another dictionary. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
+
 #### Reverse proxy
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
