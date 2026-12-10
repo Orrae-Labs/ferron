@@ -581,9 +581,8 @@ fn had_expired_when_variants_exist_but_no_request_matches() {
 
 // RFC 9842 section 6.2: a response compressed against a dictionary carries
 // `Vary: Accept-Encoding, Available-Dictionary`. A cached delta must only be
-// served to a request that offers the same dictionary hash.
-#[test]
-fn dictionary_delta_is_served_only_for_the_same_available_dictionary() {
+// served to a request that offers the same dictionary hash, in either scope.
+fn assert_delta_served_only_for_same_dictionary(scope: CacheScope, private_key: Option<&str>) {
     let store = CacheStore::new(8);
     let base_key = "https://example.com/app.js";
     let accept_encoding = HeaderName::from_static("accept-encoding");
@@ -608,16 +607,24 @@ fn dictionary_delta_is_served_only_for_the_same_available_dictionary() {
     ]);
     let without_dictionary = request_headers(&[(&accept_encoding, "gzip, br, zstd, dcb, dcz")]);
 
-    store.insert_with_request(
-        stored_entry(base_key, CacheScope::Public, "delta-against-first", vary),
-        None,
+    let (_stats, stored_count) = store.insert_with_request(
+        stored_entry(base_key, scope, "delta-against-first", vary),
+        private_key,
         &with_first_dictionary,
         &cookies,
         &variables,
     );
+    assert_eq!(stored_count, 1, "the delta must be stored");
 
-    let first = store.lookup(base_key, &with_first_dictionary, &cookies, None, &variables);
+    let first = store.lookup(
+        base_key,
+        &with_first_dictionary,
+        &cookies,
+        private_key,
+        &variables,
+    );
     let (first_entry, _key, _hit) = first.entry.expect("same dictionary hits");
+    assert_eq!(first_entry.scope, scope);
     assert_eq!(
         first_entry.body,
         Some(Bytes::from_static(b"delta-against-first"))
@@ -627,7 +634,7 @@ fn dictionary_delta_is_served_only_for_the_same_available_dictionary() {
         base_key,
         &with_second_dictionary,
         &cookies,
-        None,
+        private_key,
         &variables,
     );
     assert!(
@@ -635,9 +642,25 @@ fn dictionary_delta_is_served_only_for_the_same_available_dictionary() {
         "a delta against one dictionary must not be served for another"
     );
 
-    let none = store.lookup(base_key, &without_dictionary, &cookies, None, &variables);
+    let none = store.lookup(
+        base_key,
+        &without_dictionary,
+        &cookies,
+        private_key,
+        &variables,
+    );
     assert!(
         none.entry.is_none(),
         "a delta must not be served to a client that offered no dictionary"
     );
+}
+
+#[test]
+fn public_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
+    assert_delta_served_only_for_same_dictionary(CacheScope::Public, None);
+}
+
+#[test]
+fn private_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
+    assert_delta_served_only_for_same_dictionary(CacheScope::Private, Some("user=1"));
 }

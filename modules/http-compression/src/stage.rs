@@ -550,11 +550,15 @@ mod tests {
 
     // RFC 9842 section 5: `dcb` and `dcz` are content codings. A response a
     // backend already encoded with either must reach the client unchanged.
-    async fn assert_passes_through(content_encoding: &'static str) {
+    // `HttpContext` is not `Send`, so the stage runs on a current-thread
+    // runtime owned by this helper.
+    fn assert_passes_through(content_encoding: &'static str) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime builds");
         let mut ctx = context_with_upstream_response(content_encoding);
-        DynamicCompressionStage::new()
-            .run_inverse(&mut ctx)
-            .await
+        runtime
+            .block_on(DynamicCompressionStage::new().run_inverse(&mut ctx))
             .expect("stage runs");
 
         let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
@@ -563,30 +567,30 @@ mod tests {
         let headers = response.headers();
         assert_eq!(headers.get_all(header::CONTENT_ENCODING).iter().count(), 1);
         assert_eq!(
-            headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
+            headers
+                .get(header::CONTENT_ENCODING)
+                .map(http::HeaderValue::as_bytes),
             Some(content_encoding.as_bytes())
         );
         assert_eq!(
-            headers.get(header::VARY).map(|v| v.as_bytes()),
+            headers.get(header::VARY).map(http::HeaderValue::as_bytes),
             Some(b"Accept-Encoding, Available-Dictionary".as_slice())
         );
-        let body = response
-            .into_body()
-            .collect()
-            .await
+        let body = runtime
+            .block_on(response.into_body().collect())
             .expect("body reads")
             .to_bytes();
         assert_eq!(body.as_ref(), DICTIONARY_DELTA);
     }
 
-    #[tokio::test]
-    async fn dcz_response_from_backend_passes_through_unchanged() {
-        assert_passes_through("dcz").await;
+    #[test]
+    fn dcz_response_from_backend_passes_through_unchanged() {
+        assert_passes_through("dcz");
     }
 
-    #[tokio::test]
-    async fn dcb_response_from_backend_passes_through_unchanged() {
-        assert_passes_through("dcb").await;
+    #[test]
+    fn dcb_response_from_backend_passes_through_unchanged() {
+        assert_passes_through("dcb");
     }
 
     #[test]
