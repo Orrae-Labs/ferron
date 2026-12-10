@@ -498,12 +498,15 @@ mod tests {
     // re-encoded or decoded body cannot compare equal to it.
     const DICTIONARY_DELTA: &[u8] = b"\x5e\x2a\x4d\x18\x20\x00\x00\x00delta-bytes";
 
-    fn context_with_upstream_response(content_encoding: &'static str) -> HttpContext {
-        let response = http::Response::builder()
+    fn context_with_upstream_response(content_encoding: Option<&'static str>) -> HttpContext {
+        let mut builder = http::Response::builder()
             .status(http::StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/javascript")
-            .header(header::CONTENT_ENCODING, content_encoding)
-            .header(header::VARY, "Accept-Encoding, Available-Dictionary")
+            .header(header::VARY, "Accept-Encoding, Available-Dictionary");
+        if let Some(content_encoding) = content_encoding {
+            builder = builder.header(header::CONTENT_ENCODING, content_encoding);
+        }
+        let response = builder
             .body(
                 Full::new(Bytes::from_static(DICTIONARY_DELTA))
                     .map_err(|error: std::convert::Infallible| match error {})
@@ -520,11 +523,16 @@ mod tests {
         ctx
     }
 
-    // RFC 9842 section 5: `dcb` and `dcz` are content codings. A response a
-    // backend already encoded with either must reach the client unchanged.
-    // `HttpContext` is not `Send`, so the stage runs on a current-thread
-    // runtime owned by this helper.
-    fn assert_passes_through(content_encoding: &'static str) {
+    // Runs the stage's response half on a fixture and returns the response.
+    // A plain function that owns a current-thread runtime, so no async helper
+    // returns a non-`Send` future (`HttpContext` is not `Send`), which
+    // `clippy::future_not_send` would flag.
+    fn run_inverse_on(
+        content_encoding: Option<&'static str>,
+    ) -> (
+        tokio::runtime::Runtime,
+        http::Response<UnsyncBoxBody<Bytes, std::io::Error>>,
+    ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime builds");
@@ -532,10 +540,17 @@ mod tests {
         runtime
             .block_on(DynamicCompressionStage::new().run_inverse(&mut ctx))
             .expect("stage runs");
-
         let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
             panic!("custom response expected");
         };
+        (runtime, response)
+    }
+
+    // RFC 9842 sections 4 and 5 define `dcb` and `dcz` as content codings. The
+    // stage leaves any response that already has a `Content-Encoding` alone,
+    // so a body a backend encoded reaches the client unchanged.
+    fn assert_passes_through(content_encoding: &'static str) {
+        let (runtime, response) = run_inverse_on(Some(content_encoding));
         let headers = response.headers();
         assert_eq!(headers.get_all(header::CONTENT_ENCODING).iter().count(), 1);
         assert_eq!(
@@ -563,6 +578,40 @@ mod tests {
     #[test]
     fn dcb_response_from_backend_passes_through_unchanged() {
         assert_passes_through("dcb");
+    }
+
+    #[test]
+    fn gzip_response_from_backend_passes_through_unchanged() {
+        assert_passes_through("gzip");
+    }
+
+    // Control for the pass-through tests: the same fixture without a
+    // `Content-Encoding` is compressed, so the fixture does reach the
+    // compression path and the pass-through tests are not passing because
+    // compression never applied.
+    #[test]
+    fn unencoded_response_from_backend_is_compressed_with_zstd() {
+        let (runtime, response) = run_inverse_on(None);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .map(http::HeaderValue::as_bytes),
+            Some(b"zstd".as_slice())
+        );
+        let body = runtime
+            .block_on(response.into_body().collect())
+            .expect("body reads")
+            .to_bytes();
+        let mut zstd_reader = async_compression::tokio::bufread::ZstdDecoder::new(body.as_ref());
+        let mut plain = Vec::new();
+        runtime
+            .block_on(tokio::io::AsyncReadExt::read_to_end(
+                &mut zstd_reader,
+                &mut plain,
+            ))
+            .expect("the body is a valid zstd stream");
+        assert_eq!(plain, DICTIONARY_DELTA);
     }
 
     #[test]
