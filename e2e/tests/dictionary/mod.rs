@@ -4,4 +4,5 @@
 mod common;
 
 mod client;
+mod dynamic;
 mod static_delta;
