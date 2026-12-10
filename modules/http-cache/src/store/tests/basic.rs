@@ -579,6 +579,159 @@ fn had_expired_when_variants_exist_but_no_request_matches() {
     assert!(had_expired);
 }
 
+const ACCEPT_ENCODING_WITH_DICTIONARY: &str = "gzip, br, zstd, dcb, dcz";
+const ACCEPT_ENCODING_WITHOUT_DICTIONARY: &str = "gzip, br, zstd";
+const FIRST_HASH: &str = ":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=:";
+const SECOND_HASH: &str = ":Ws0LCPQgfOMJoeXzeQgGEvgsrEDQhxXc4h6p51C3sbQ=:";
+
+fn dictionary_request(available_dictionary: Option<&str>) -> HeaderMap {
+    let accept_encoding = HeaderName::from_static("accept-encoding");
+    let available_dictionary_name = HeaderName::from_static("available-dictionary");
+    available_dictionary.map_or_else(
+        || request_headers(&[(&accept_encoding, ACCEPT_ENCODING_WITHOUT_DICTIONARY)]),
+        |hash| {
+            request_headers(&[
+                (&accept_encoding, ACCEPT_ENCODING_WITH_DICTIONARY),
+                (&available_dictionary_name, hash),
+            ])
+        },
+    )
+}
+
+fn vary_on(names: &[&'static str]) -> VaryRule {
+    VaryRule {
+        header_names: names.iter().copied().map(HeaderName::from_static).collect(),
+        cookie_names: Vec::new(),
+        value: None,
+        no_vary: false,
+    }
+}
+
+fn cached_body(store: &CacheStore, base_key: &str, headers: &HeaderMap) -> Option<Bytes> {
+    store
+        .lookup(
+            base_key,
+            headers,
+            &AHashMap::default(),
+            None,
+            &FxHashMap::default(),
+        )
+        .entry
+        .and_then(|(entry, _key, _hit)| entry.body)
+}
+
+// An RFC 9842 origin answers the same URL two ways: a full response with
+// `Vary: Accept-Encoding` for a client without a dictionary, and a delta with
+// `Vary: Accept-Encoding, Available-Dictionary` for one with a dictionary.
+// Both variants live under one base key; each request must reach only its own.
+#[test]
+fn full_response_and_dictionary_delta_variants_do_not_cross() {
+    let store = CacheStore::new(8);
+    let base_key = "https://example.com/app.js";
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+
+    store.insert_with_request(
+        stored_entry(
+            base_key,
+            CacheScope::Public,
+            "full-response",
+            vary_on(&["accept-encoding"]),
+        ),
+        None,
+        &dictionary_request(None),
+        &cookies,
+        &variables,
+    );
+    store.insert_with_request(
+        stored_entry(
+            base_key,
+            CacheScope::Public,
+            "delta-against-first",
+            vary_on(&["accept-encoding", "available-dictionary"]),
+        ),
+        None,
+        &dictionary_request(Some(FIRST_HASH)),
+        &cookies,
+        &variables,
+    );
+
+    assert_eq!(
+        cached_body(&store, base_key, &dictionary_request(None)),
+        Some(Bytes::from_static(b"full-response")),
+        "a client without a dictionary gets the full response"
+    );
+    assert_eq!(
+        cached_body(&store, base_key, &dictionary_request(Some(FIRST_HASH))),
+        Some(Bytes::from_static(b"delta-against-first")),
+        "a client with the first dictionary gets its delta"
+    );
+    // The second client advertises `dcb, dcz`, so the full-response variant
+    // (keyed on the shorter `Accept-Encoding`) does not match either. A miss
+    // is correct: the origin decides what that client gets.
+    assert_eq!(
+        cached_body(&store, base_key, &dictionary_request(Some(SECOND_HASH))),
+        None,
+        "a client with another dictionary gets neither cached variant"
+    );
+}
+
+// The stale-while-revalidate route returns from a separate branch of the
+// lookup. It must apply the same `Available-Dictionary` rule.
+#[test]
+fn stale_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
+    let store = CacheStore::new(8);
+    let base_key = "https://example.com/app.js";
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    let mut entry = stored_entry(
+        base_key,
+        CacheScope::Public,
+        "delta-against-first",
+        vary_on(&["accept-encoding", "available-dictionary"]),
+    );
+    entry.ttl = Duration::ZERO;
+    entry.created_at = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("the monotonic clock is more than one second past its origin");
+    entry.stale_while_revalidate = Some(Duration::from_secs(60));
+    store.insert_with_request(
+        entry,
+        None,
+        &dictionary_request(Some(FIRST_HASH)),
+        &cookies,
+        &variables,
+    );
+
+    let same = store.lookup(
+        base_key,
+        &dictionary_request(Some(FIRST_HASH)),
+        &cookies,
+        None,
+        &variables,
+    );
+    let (same_entry, _key, hit) = same
+        .entry
+        .expect("stale delta is served for the same dictionary");
+    assert!(matches!(hit, LookupHit::StaleWhileRevalidate));
+    assert_eq!(
+        same_entry.body,
+        Some(Bytes::from_static(b"delta-against-first"))
+    );
+
+    let other = store.lookup(
+        base_key,
+        &dictionary_request(Some(SECOND_HASH)),
+        &cookies,
+        None,
+        &variables,
+    );
+    assert!(
+        other.entry.is_none(),
+        "a stale delta against one dictionary must not be served for another"
+    );
+}
+
 // RFC 9842 section 6.2: a response compressed against a dictionary carries
 // `Vary: Accept-Encoding, Available-Dictionary`. A cached delta must only be
 // served to a request that offers the same dictionary hash, in either scope.
@@ -586,26 +739,17 @@ fn assert_delta_served_only_for_same_dictionary(scope: CacheScope, private_key: 
     let store = CacheStore::new(8);
     let base_key = "https://example.com/app.js";
     let accept_encoding = HeaderName::from_static("accept-encoding");
-    let available_dictionary = HeaderName::from_static("available-dictionary");
-    let vary = VaryRule {
-        header_names: vec![accept_encoding.clone(), available_dictionary.clone()],
-        cookie_names: Vec::new(),
-        value: None,
-        no_vary: false,
-    };
+    let vary = vary_on(&["accept-encoding", "available-dictionary"]);
     let cookies = AHashMap::default();
     let variables = FxHashMap::default();
-    let first_hash = ":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=:";
-    let second_hash = ":Ws0LCPQgfOMJoeXzeQgGEvgsrEDQhxXc4h6p51C3sbQ=:";
-    let with_first_dictionary = request_headers(&[
-        (&accept_encoding, "gzip, br, zstd, dcb, dcz"),
-        (&available_dictionary, first_hash),
-    ]);
-    let with_second_dictionary = request_headers(&[
-        (&accept_encoding, "gzip, br, zstd, dcb, dcz"),
-        (&available_dictionary, second_hash),
-    ]);
-    let without_dictionary = request_headers(&[(&accept_encoding, "gzip, br, zstd, dcb, dcz")]);
+    let with_first_dictionary = dictionary_request(Some(FIRST_HASH));
+    let with_second_dictionary = dictionary_request(Some(SECOND_HASH));
+    // Deliberately non-conformant (RFC 9842 section 6.1 forbids advertising
+    // `dcb`/`dcz` without `Available-Dictionary`): keeping `Accept-Encoding`
+    // equal to the stored request isolates `Available-Dictionary` as the only
+    // key dimension that differs. Do not "fix" it.
+    let without_dictionary =
+        request_headers(&[(&accept_encoding, ACCEPT_ENCODING_WITH_DICTIONARY)]);
 
     let (_stats, stored_count) = store.insert_with_request(
         stored_entry(base_key, scope, "delta-against-first", vary),
@@ -663,4 +807,131 @@ fn public_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
 #[test]
 fn private_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
     assert_delta_served_only_for_same_dictionary(CacheScope::Private, Some("user=1"));
+}
+
+// On a miss for a URL that already has stored variants, the cache stage
+// coalesces concurrent requests on the key from `primary_candidate_key`.
+// Requests that offer different dictionaries must get separate in-flight
+// slots, or one would wait on a fetch whose response it cannot use
+// (RFC 9842 section 6.2). This checks the key; the stage's use of it is
+// covered only by the sequential e2e tests, not by a concurrent one.
+#[test]
+fn dictionary_requests_get_distinct_inflight_keys() {
+    let store = CacheStore::new(8);
+    let base_key = "https://example.com/app.js";
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    let entry = stored_entry(
+        base_key,
+        CacheScope::Public,
+        "delta-against-first",
+        vary_on(&["accept-encoding", "available-dictionary"]),
+    );
+    store.insert_with_request(
+        entry,
+        None,
+        &dictionary_request(Some(FIRST_HASH)),
+        &cookies,
+        &variables,
+    );
+
+    let first_key = store
+        .primary_candidate_key(
+            base_key,
+            &dictionary_request(Some(FIRST_HASH)),
+            &cookies,
+            None,
+            &variables,
+        )
+        .expect("the stored variant gives a candidate key");
+    let second_key = store
+        .primary_candidate_key(
+            base_key,
+            &dictionary_request(Some(SECOND_HASH)),
+            &cookies,
+            None,
+            &variables,
+        )
+        .expect("the stored variant gives a candidate key");
+    assert_ne!(first_key, second_key);
+
+    let (first_is_leader, _first_notify) = store.begin_fetch(&first_key);
+    let (second_is_leader, _second_notify) = store.begin_fetch(&second_key);
+    assert!(first_is_leader);
+    assert!(
+        second_is_leader,
+        "a request with another dictionary must not wait on the first fetch"
+    );
+    assert_eq!(store.active_locks(), 2);
+
+    // Control: a second request with the same dictionary does coalesce.
+    let (first_again_is_leader, _first_again_notify) = store.begin_fetch(&first_key);
+    assert!(!first_again_is_leader);
+    assert_eq!(store.active_locks(), 2);
+}
+
+// A 304 from the backend refreshes the stored delta's headers
+// (RFC 9111 section 4.3.4). The refreshed entry keeps its `dcz` coding and
+// body, and takes the new freshness lifetime.
+#[test]
+fn revalidated_dictionary_delta_keeps_its_coding() {
+    let store = CacheStore::new(8);
+    let base_key = "https://example.com/app.js";
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    let mut entry = stored_entry(
+        base_key,
+        CacheScope::Public,
+        "delta-against-first",
+        vary_on(&["accept-encoding", "available-dictionary"]),
+    );
+    Arc::make_mut(&mut entry.headers)
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("dcz"));
+    store.insert_with_request(
+        entry,
+        None,
+        &dictionary_request(Some(FIRST_HASH)),
+        &cookies,
+        &variables,
+    );
+    let (_, first_key, _) = store
+        .lookup(
+            base_key,
+            &dictionary_request(Some(FIRST_HASH)),
+            &cookies,
+            None,
+            &variables,
+        )
+        .entry
+        .expect("the delta is cached for the first dictionary");
+
+    // A 304 should not carry Content-Encoding (RFC 9110 section 15.4.5).
+    let mut not_modified = HeaderMap::new();
+    not_modified.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=120"),
+    );
+    let refreshed = store
+        .update_entry_headers_by_key(&first_key, not_modified, false)
+        .expect("the entry exists to refresh");
+    assert_eq!(
+        refreshed.get(header::CONTENT_ENCODING),
+        Some(&HeaderValue::from_static("dcz"))
+    );
+
+    let (same_entry, _, _) = store
+        .lookup(
+            base_key,
+            &dictionary_request(Some(FIRST_HASH)),
+            &cookies,
+            None,
+            &variables,
+        )
+        .entry
+        .expect("the refreshed delta is served for the same dictionary");
+    assert_eq!(same_entry.ttl, Duration::from_secs(120));
+    assert_eq!(
+        same_entry.body,
+        Some(Bytes::from_static(b"delta-against-first"))
+    );
 }
