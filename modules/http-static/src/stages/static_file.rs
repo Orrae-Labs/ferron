@@ -29,9 +29,9 @@ use crate::util::compression::{
 };
 mod dictionary;
 
-use ferron_compression_dictionary::MatchPattern;
+use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
-use self::dictionary::{delta_request, open_delta, SelectedDelta, SkipReason, USE_AS_DICTIONARY};
+use self::dictionary::{delta_request, open_delta, SelectedDelta, SkipReason};
 use crate::util::etag::{
     build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
     matches_if_none_match, split_etag_request,

@@ -1095,6 +1095,7 @@ name = "ferron-compression-dictionary"
 version = "3.0.0-rc.11"
 dependencies = [
  "base64 0.23.1",
+ "http",
 ]
 
 [[package]]
