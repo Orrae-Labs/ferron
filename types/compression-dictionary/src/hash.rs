@@ -49,6 +49,17 @@ impl DictionaryHash {
         Self(digest)
     }
 
+    /// Hashes dictionary content with SHA-256.
+    #[must_use]
+    pub fn of_content(content: &[u8]) -> Self {
+        let digest = ring::digest::digest(&ring::digest::SHA256, content);
+        let mut bytes = [0_u8; HASH_LEN];
+        for (slot, byte) in bytes.iter_mut().zip(digest.as_ref()) {
+            *slot = *byte;
+        }
+        Self(bytes)
+    }
+
     /// The raw digest bytes, as written into `dcb` and `dcz` headers.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; HASH_LEN] {
@@ -142,6 +153,19 @@ impl TrimSpace for [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_hash_is_sha256() {
+        // FIPS 180-2 appendix B.1 and the SHA-256 of the empty string.
+        assert_eq!(
+            DictionaryHash::of_content(b"abc").to_string(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            DictionaryHash::of_content(b"").to_string(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 
     /// The example value from RFC 9842 section 2.2.
     const RFC_EXAMPLE: &[u8] = b":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=:";
