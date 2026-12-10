@@ -9,30 +9,16 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ferron_compression_dictionary::{
-    accepted_dictionary_codings, sidecar_file_name, DictionaryCoding, DictionaryHash, FetchMetadata,
+    read_offer, sidecar_file_name, DictionaryCoding, DictionaryHash, DictionaryOffer, OfferRefusal,
 };
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
-use http::header::{self, HeaderMap, HeaderName, HeaderValue};
-
-/// `Available-Dictionary` (RFC 9842 section 2.2).
-pub(super) const AVAILABLE_DICTIONARY: HeaderName = HeaderName::from_static("available-dictionary");
-/// `Use-As-Dictionary` (RFC 9842 section 2.1).
-pub(super) const USE_AS_DICTIONARY: HeaderName = HeaderName::from_static("use-as-dictionary");
-const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
-const SEC_FETCH_MODE: HeaderName = HeaderName::from_static("sec-fetch-mode");
+use http::header::HeaderMap;
 
 /// Why a request that offered a dictionary did not get a delta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SkipReason {
-    /// The connection is not HTTPS (RFC 9842 section 8).
-    Insecure,
-    /// `Available-Dictionary` is absent from one line, repeated, or not a
-    /// SHA-256 sf-binary.
-    Malformed,
-    /// RFC 9842 section 9.3.3 refuses the request.
-    CrossOrigin,
-    /// `Accept-Encoding` lists neither `dcb` nor `dcz` with a weight above 0.
-    EncodingNotAccepted,
+    /// The request headers rule out a dictionary-compressed response.
+    Offer(OfferRefusal),
     /// No sidecar exists for the offered hash.
     NoSidecar,
     /// The sidecar is older than the asset, or a timestamp is unreadable.
@@ -45,24 +31,12 @@ impl SkipReason {
     /// The value written to access logs and spans.
     pub(super) const fn as_str(self) -> &'static str {
         match self {
-            Self::Insecure => "insecure",
-            Self::Malformed => "malformed",
-            Self::CrossOrigin => "cross_origin",
-            Self::EncodingNotAccepted => "encoding_not_accepted",
+            Self::Offer(refusal) => refusal.as_str(),
             Self::NoSidecar => "no_sidecar",
             Self::StaleSidecar => "stale_sidecar",
             Self::HeaderMismatch => "header_mismatch",
         }
     }
-}
-
-/// A request that may receive a delta.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct DeltaRequest {
-    /// The dictionary the client holds.
-    pub(super) hash: DictionaryHash,
-    /// Accepted codings, best first. Never empty.
-    pub(super) codings: Vec<DictionaryCoding>,
 }
 
 /// Reads the request headers that decide whether a delta may be sent.
@@ -74,50 +48,12 @@ pub(super) struct DeltaRequest {
 pub(super) fn delta_request(
     headers: &HeaderMap,
     encrypted: bool,
-) -> Option<Result<DeltaRequest, SkipReason>> {
-    let mut offered = headers.get_all(AVAILABLE_DICTIONARY).iter();
-    let first = offered.next()?;
-    Some(checked_delta_request(
-        headers,
-        encrypted,
-        first.as_bytes(),
-        offered.next().is_some(),
-    ))
-}
-
-fn checked_delta_request(
-    headers: &HeaderMap,
-    encrypted: bool,
-    offered: &[u8],
-    repeated: bool,
-) -> Result<DeltaRequest, SkipReason> {
-    if !encrypted {
-        return Err(SkipReason::Insecure);
-    }
-    if repeated {
-        return Err(SkipReason::Malformed);
-    }
-    let hash =
-        DictionaryHash::from_available_dictionary(offered).map_err(|_| SkipReason::Malformed)?;
-    let metadata = FetchMetadata {
-        sec_fetch_site: headers.get(SEC_FETCH_SITE).map(HeaderValue::as_bytes),
-        sec_fetch_mode: headers.get(SEC_FETCH_MODE).map(HeaderValue::as_bytes),
-        origin: headers.get(header::ORIGIN).map(HeaderValue::as_bytes),
-    };
-    if !metadata.allows_dictionary_compression(None) {
-        return Err(SkipReason::CrossOrigin);
-    }
-    let accept_encoding = headers
-        .get_all(header::ACCEPT_ENCODING)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(",");
-    let codings = accepted_dictionary_codings(&accept_encoding);
-    if codings.is_empty() {
-        return Err(SkipReason::EncodingNotAccepted);
-    }
-    Ok(DeltaRequest { hash, codings })
+) -> Option<Result<DictionaryOffer, SkipReason>> {
+    read_offer(headers, encrypted).map(|unchecked| {
+        unchecked
+            .and_then(|offer| offer.check_origin(None))
+            .map_err(SkipReason::Offer)
+    })
 }
 
 /// A validated sidecar, open and ready to stream.
@@ -146,7 +82,7 @@ pub(super) async fn open_delta(
     root: &Path,
     symlink_mode: SymlinkMode,
     asset_modified: Option<SystemTime>,
-    request: &DeltaRequest,
+    request: &DictionaryOffer,
 ) -> Result<SelectedDelta, SkipReason> {
     let Some(file_name) = asset_path.file_name().and_then(|name| name.to_str()) else {
         return Err(SkipReason::NoSidecar);
@@ -184,7 +120,7 @@ async fn open_sidecar(
     root: &Path,
     symlink_mode: SymlinkMode,
     asset_modified: Option<SystemTime>,
-    request: &DeltaRequest,
+    request: &DictionaryOffer,
     coding: DictionaryCoding,
 ) -> Result<(ReusedFile, u64), SkipReason> {
     let file = ReusedFile::open_with_symlink_mode(path, root, symlink_mode)
@@ -232,6 +168,8 @@ async fn read_prefix(file: &ReusedFile, len: usize) -> Vec<u8> {
 mod tests {
     use std::time::Duration;
 
+    use http::header::{HeaderName, HeaderValue};
+
     use super::*;
 
     /// RFC 9842 section 2.2 example value and its hash in hex.
@@ -271,7 +209,7 @@ mod tests {
         ]);
         assert_eq!(
             delta_request(&request, true),
-            Some(Ok(DeltaRequest {
+            Some(Ok(DictionaryOffer {
                 hash: rfc_hash(),
                 codings: vec![DictionaryCoding::Zstandard, DictionaryCoding::Brotli],
             }))
@@ -279,86 +217,33 @@ mod tests {
     }
 
     #[test]
-    fn accept_encoding_lines_are_combined() {
+    fn a_cross_origin_cors_request_is_refused() {
+        // The static stage passes no `Access-Control-Allow-Origin`, so RFC
+        // 9842 section 9.3.3 refuses every cross-origin `cors` request.
         let request = headers(&[
             ("available-dictionary", RFC_OFFER),
-            ("accept-encoding", "gzip"),
-            ("accept-encoding", "dcb"),
+            ("accept-encoding", "dcz"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "cors"),
+            ("origin", "https://other.example"),
         ]);
         assert_eq!(
             delta_request(&request, true),
-            Some(Ok(DeltaRequest {
-                hash: rfc_hash(),
-                codings: vec![DictionaryCoding::Brotli],
-            }))
+            Some(Err(SkipReason::Offer(OfferRefusal::CrossOrigin)))
         );
-    }
-
-    #[test]
-    fn each_refusal_has_its_reason() {
-        let valid = [
-            ("available-dictionary", RFC_OFFER),
-            ("accept-encoding", "dcz"),
-        ];
         assert_eq!(
-            delta_request(&headers(&valid), false),
-            Some(Err(SkipReason::Insecure))
+            delta_request(&request, false),
+            Some(Err(SkipReason::Offer(OfferRefusal::Insecure)))
         );
-        let cases: [(&[(&str, &str)], SkipReason); 5] = [
-            (
-                &[
-                    ("available-dictionary", RFC_OFFER),
-                    ("available-dictionary", RFC_OFFER),
-                    ("accept-encoding", "dcz"),
-                ],
-                SkipReason::Malformed,
-            ),
-            (
-                &[
-                    ("available-dictionary", ":AAAA:"),
-                    ("accept-encoding", "dcz"),
-                ],
-                SkipReason::Malformed,
-            ),
-            (
-                &[
-                    ("available-dictionary", RFC_OFFER),
-                    ("accept-encoding", "dcz"),
-                    ("sec-fetch-site", "cross-site"),
-                    ("sec-fetch-mode", "cors"),
-                    ("origin", "https://other.example"),
-                ],
-                SkipReason::CrossOrigin,
-            ),
-            (
-                &[
-                    ("available-dictionary", RFC_OFFER),
-                    ("accept-encoding", "dcz;q=0, br"),
-                ],
-                SkipReason::EncodingNotAccepted,
-            ),
-            (
-                &[("available-dictionary", RFC_OFFER)],
-                SkipReason::EncodingNotAccepted,
-            ),
-        ];
-        for (request, reason) in cases {
-            assert_eq!(
-                delta_request(&headers(request), true),
-                Some(Err(reason)),
-                "{request:?}"
-            );
-        }
-        assert!(matches!(delta_request(&headers(&valid), true), Some(Ok(_))));
     }
 
     #[test]
     fn reasons_have_distinct_log_values() {
         let reasons = [
-            SkipReason::Insecure,
-            SkipReason::Malformed,
-            SkipReason::CrossOrigin,
-            SkipReason::EncodingNotAccepted,
+            SkipReason::Offer(OfferRefusal::Insecure),
+            SkipReason::Offer(OfferRefusal::Malformed),
+            SkipReason::Offer(OfferRefusal::CrossOrigin),
+            SkipReason::Offer(OfferRefusal::EncodingNotAccepted),
             SkipReason::NoSidecar,
             SkipReason::StaleSidecar,
             SkipReason::HeaderMismatch,
@@ -405,7 +290,7 @@ mod tests {
             &self,
             codings: &[DictionaryCoding],
         ) -> Result<(PathBuf, u64, DictionaryCoding), SkipReason> {
-            let request = DeltaRequest {
+            let request = DictionaryOffer {
                 hash: rfc_hash(),
                 codings: codings.to_vec(),
             };
@@ -590,7 +475,7 @@ mod tests {
         run(async {
             let fixture = Fixture::new();
             fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
-            let request = DeltaRequest {
+            let request = DictionaryOffer {
                 hash: rfc_hash(),
                 codings: ZSTANDARD.to_vec(),
             };
