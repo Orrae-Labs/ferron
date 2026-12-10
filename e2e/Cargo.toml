@@ -51,6 +51,10 @@ name = "dcompress"
 path = "tests/dcompress.rs"
 
 [[test]]
+name = "dictionary"
+path = "tests/dictionary.rs"
+
+[[test]]
 name = "early_hints"
 path = "tests/early_hints.rs"
 
@@ -126,6 +130,8 @@ path = "tests/unix.rs"
 aes = "0.9"
 base64 = "0.23"
 brotli = "9.0.0"
+brotli-decompressor = "6.3.2"
+bytes = "1.12.1"
 cbc = "0.2"
 flate2 = "1.1.9"
 futures-util = "0.3.31"
