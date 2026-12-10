@@ -249,6 +249,24 @@ mod tests {
         assert!(!rule.no_vary);
     }
 
+    // RFC 9842 section 6.2: a dictionary-compressed response varies on
+    // `Available-Dictionary`, so the rule built from its `Vary` must include it.
+    #[test]
+    fn vary_rule_includes_available_dictionary_from_response_vary() {
+        let config = CacheConfig::default();
+        let ls_vary = crate::lscache::LiteSpeedVary::default();
+        let mut response_headers = HeaderMap::new();
+        response_headers.insert(
+            http::header::VARY,
+            http::HeaderValue::from_static("Accept-Encoding, Available-Dictionary"),
+        );
+        let rule = build_vary_rule(&response_headers, &config, &ls_vary, false)
+            .expect("rule builds")
+            .expect("rule present");
+        let names: Vec<&str> = rule.header_names.iter().map(HeaderName::as_str).collect();
+        assert_eq!(names, vec!["accept-encoding", "available-dictionary"]);
+    }
+
     #[test]
     fn vary_rule_records_value_variable_name() {
         let config = CacheConfig::default();

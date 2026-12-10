@@ -1418,6 +1418,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "tokio",
  "tokio-util",
  "typemap_rev",
 ]

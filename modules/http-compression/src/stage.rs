@@ -491,6 +491,75 @@ compress!(compress_zstd, |reader| {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferron_observability::CompositeEventSink;
+    use http_body_util::Full;
+
+    // A body that is not valid in any encoding Ferron produces, so a
+    // re-encoded or decoded body cannot compare equal to it.
+    const DICTIONARY_DELTA: &[u8] = b"\x5e\x2a\x4d\x18\x20\x00\x00\x00delta-bytes";
+
+    fn context_with_upstream_response(content_encoding: &'static str) -> HttpContext {
+        let response = http::Response::builder()
+            .status(http::StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/javascript")
+            .header(header::CONTENT_ENCODING, content_encoding)
+            .header(header::VARY, "Accept-Encoding, Available-Dictionary")
+            .body(
+                Full::new(Bytes::from_static(DICTIONARY_DELTA))
+                    .map_err(|error: std::convert::Infallible| match error {})
+                    .boxed_unsync(),
+            )
+            .expect("valid response");
+        let mut ctx = HttpContext::default();
+        ctx.events = CompositeEventSink::new(Vec::new());
+        ctx.res = Some(HttpResponse::Custom(response));
+        ctx.extensions.insert::<CapturedStateKey>(CapturedState {
+            accept_encoding: Some("gzip, br, zstd, dcb, dcz".to_string()),
+            user_agent: None,
+        });
+        ctx
+    }
+
+    // RFC 9842 section 5: `dcb` and `dcz` are content codings. A response a
+    // backend already encoded with either must reach the client unchanged.
+    async fn assert_passes_through(content_encoding: &'static str) {
+        let mut ctx = context_with_upstream_response(content_encoding);
+        DynamicCompressionStage::new()
+            .run_inverse(&mut ctx)
+            .await
+            .expect("stage runs");
+
+        let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
+            panic!("custom response expected");
+        };
+        let headers = response.headers();
+        assert_eq!(headers.get_all(header::CONTENT_ENCODING).iter().count(), 1);
+        assert_eq!(
+            headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
+            Some(content_encoding.as_bytes())
+        );
+        assert_eq!(
+            headers.get(header::VARY).map(|v| v.as_bytes()),
+            Some(b"Accept-Encoding, Available-Dictionary".as_slice())
+        );
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body reads")
+            .to_bytes();
+        assert_eq!(body.as_ref(), DICTIONARY_DELTA);
+    }
+
+    #[tokio::test]
+    async fn dcz_response_from_backend_passes_through_unchanged() {
+        assert_passes_through("dcz").await;
+    }
+
+    #[tokio::test]
+    async fn dcb_response_from_backend_passes_through_unchanged() {
+        assert_passes_through("dcb").await;
+    }
 
     #[test]
     fn test_has_broken_compression_netscape4_html() {
