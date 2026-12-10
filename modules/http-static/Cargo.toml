@@ -12,6 +12,7 @@ zincio-http = { version = "0.4.2", default-features = false, features = [
     "h1-zerocopy",
 ] }
 ferron-core = { path = "../../core" }
+ferron-compression-dictionary = { path = "../../types/compression-dictionary" }
 ferron-http = { path = "../../types/http", features = ["util"] }
 ferron-observability = { path = "../../types/observability" }
 http = "1"
@@ -38,6 +39,9 @@ rand = "0.10.1"
 hex = "0.4.3"
 pin-project-lite = "0.2.17"
 httpdate = "1.0.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [package.metadata.cargo-shear]
 ignored = ["flate2"]
