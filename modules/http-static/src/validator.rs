@@ -25,6 +25,10 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
             validate_directive!(config, used_directives, precompressed, optional
                 args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
 
+            // RFC 9842 dictionary deltas built by ferron-precompress
+            validate_directive!(config, used_directives, precompressed_dictionaries, optional
+                args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
+
             // ETag generation
             validate_directive!(config, used_directives, etag, optional
                 args(1) => [ServerConfigurationValue::Boolean(_, _)], {});

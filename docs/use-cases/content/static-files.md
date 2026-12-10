@@ -129,6 +129,18 @@ ferron-precompress --previous /var/www/html.previous /var/www/html
 
 Next to the asset, an earlier version counts only if its modification time is not later than the asset's. Every version in the `--previous` directory counts, because restoring a build from a cache can give it a later time. The tool skips a delta that is not smaller than the plain `.zst` or `.br` sidecar.
 
+To serve the deltas, enable `precompressed_dictionaries`. Browsers use deltas only over HTTPS:
+
+```ferron
+example.com {
+    root /var/www/html
+    precompressed
+    precompressed_dictionaries
+}
+```
+
+Ferron also marks each versioned file as a dictionary for its later versions with a `Use-As-Dictionary` header. See [HTTP compression](/docs/configuration/content/compression#dictionary-deltas-rfc-9842) for the conditions and headers.
+
 > [!tip]
 > Run `ferron-precompress --check` in CI after `ferron-precompress` has run. It exits with status 1 if a delta is older than its asset or its header names another dictionary. An asset without deltas is only a note, because the tool skips deltas that would not save space.
 

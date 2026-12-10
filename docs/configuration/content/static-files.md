@@ -141,7 +141,7 @@ Ferron detects symlinks at each path component during traversal, not only at the
 
 ## Compression
 
-Static file compression uses `compressed`, which is enabled by default for files larger than 256 bytes with a compressible extension. `precompressed` serves `.zst`, `.br`, `.gz`, and `.deflate` sidecar files. See [HTTP compression](/docs/configuration/content/compression) for the algorithm order, ETag suffixes, and `Vary` behavior.
+Static file compression uses `compressed`, which is enabled by default for files larger than 256 bytes with a compressible extension. `precompressed` serves `.zst`, `.br`, `.gz`, and `.deflate` sidecar files. `precompressed_dictionaries` serves RFC 9842 `dcz` and `dcb` deltas over HTTPS. See [HTTP compression](/docs/configuration/content/compression) for the algorithm order, ETag suffixes, and `Vary` behavior.
 
 ## File handle reuse
 
@@ -161,6 +161,9 @@ Ferron reuses file handles and I/O errors for static responses for at most 200 m
 | ----------------------------------------- | ------ | ------------------------------------------------------------------------------ |
 | `ferron.static.file_path`                 | string | Absolute file path served.                                                     |
 | `ferron.static.file_path_precompressed`   | string | Precompressed file path, when applicable.                                      |
+| `ferron.static.dictionary_hash`           | string | `Available-Dictionary` hash in hex, when the request offered a valid one.       |
+| `ferron.static.dictionary_encoding`       | string | `dcz` or `dcb`, when Ferron served a dictionary delta.                          |
+| `ferron.static.dictionary_skip`           | string | Why a request with `Available-Dictionary` got no delta. See below.             |
 | `ferron.static.dir_path`                  | string | Directory path when Ferron serves a listing.                                   |
 | `ferron.file_resolve.request_path`        | string | Decoded request path. Error paths only.                                        |
 | `ferron.file_resolve.root_path`           | string | Configured document root. Error paths only.                                    |
@@ -187,6 +190,21 @@ The static file stage sets these attributes on its `ferron.stage.static_file` sp
 | `ferron.static.file_path`               | string | Absolute static file path.                                 |
 | `ferron.static.file_path_precompressed` | string | Precompressed file path, when applicable.                  |
 | `ferron.static.precompressed`           | bool   | Whether Ferron served a precompressed variant.             |
+| `ferron.static.dictionary_hash`         | string | Offered dictionary hash in hex.                            |
+| `ferron.static.dictionary_encoding`     | string | `dcz` or `dcb`, when Ferron served a dictionary delta.     |
+| `ferron.static.dictionary_skip`         | string | Why a request with `Available-Dictionary` got no delta.    |
+
+`ferron.static.dictionary_skip` takes one of these values:
+
+| Value                   | Meaning                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `insecure`              | The request did not arrive over HTTPS.                                          |
+| `malformed`             | `Available-Dictionary` is repeated or is not a SHA-256 hash.                    |
+| `cross_origin`          | The RFC 9842 section 9.3.3 fetch metadata check refused the request.            |
+| `encoding_not_accepted` | `Accept-Encoding` does not list `dcz` or `dcb` with a weight above 0.           |
+| `no_sidecar`            | No delta exists for the offered hash.                                           |
+| `stale_sidecar`         | The delta is older than the file.                                               |
+| `header_mismatch`       | The delta's header does not name the offered hash.                              |
 
 The directory listing stage sets these attributes on its `ferron.stage.directory_listing` span.
 

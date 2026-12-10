@@ -7,11 +7,13 @@
 
 mod coding;
 mod hash;
+mod negotiate;
 mod versioned;
 mod window;
 
 pub use coding::{DictionaryCoding, HeaderError};
 pub use hash::{AvailableDictionaryError, DictionaryHash, HASH_LEN, HexError};
+pub use negotiate::{FetchMetadata, accepted_dictionary_codings};
 pub use versioned::{MatchPattern, VersionedName};
 pub use window::{brotli_window_log, zstd_window_log};
 
