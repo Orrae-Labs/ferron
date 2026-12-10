@@ -10,6 +10,7 @@ use testcontainers::{
 #[path = "../common/mod.rs"]
 mod common;
 
+mod dictionary;
 mod lscache;
 mod persistence;
 mod zones;

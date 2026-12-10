@@ -253,6 +253,28 @@ app.get("/cache-set-cookie", (_req, res, _next) => {
     .send("set-cookie-response");
 });
 
+// Stands in for an origin that implements RFC 9842. With an
+// `Available-Dictionary` request header it answers with a `dcz` body that
+// embeds the offered hash, so a test can tell which request produced a
+// cached response. Without one it answers uncompressed.
+const DCZ_MAGIC = Buffer.from([0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00]);
+
+app.get("/dictionary-compressed", (req, res, _next) => {
+  const offered = req.headers["available-dictionary"];
+  res
+    .status(200)
+    .set("Cache-Control", "public, max-age=300")
+    .set("Content-Type", "application/javascript")
+    .set("Vary", "Accept-Encoding, Available-Dictionary");
+  if (offered) {
+    res
+      .set("Content-Encoding", "dcz")
+      .send(Buffer.concat([DCZ_MAGIC, Buffer.from(offered)]));
+    return;
+  }
+  res.send("full-response");
+});
+
 app.ws("/echo", (ws, _req) => {
   ws.on("message", (msg) => {
     ws.send(msg);
