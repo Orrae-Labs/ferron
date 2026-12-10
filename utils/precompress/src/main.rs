@@ -1,7 +1,14 @@
-use std::path::PathBuf;
+pub mod dictionary;
+
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
+
+use crate::dictionary::{DeltaOutcome, DictionarySources, PlainSizes};
+
+/// Default number of earlier versions to build deltas against.
+const DEFAULT_MAX_DICTIONARIES: &str = "3";
 
 const NON_COMPRESSIBLE_EXTENSIONS: &[&str] = &[
     "7z",
@@ -150,6 +157,33 @@ fn parse_arguments() -> ArgMatches {
                 .action(ArgAction::Append)
                 .value_parser(usize::from_str),
         )
+        .arg(
+            Arg::new("dictionaries")
+                .long("dictionaries")
+                .help("Also build RFC 9842 dictionary-compressed deltas (dcz, dcb) of versioned assets, such as app.3f9a1c2b.js, against their earlier versions in the same directory")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("previous")
+                .long("previous")
+                .help("A copy of the previous build. Earlier versions are also looked up at the same relative path in it. Implies --dictionaries")
+                .action(ArgAction::Set)
+                .value_parser(PathBuf::from_str),
+        )
+        .arg(
+            Arg::new("max_dictionaries")
+                .long("max-dictionaries")
+                .help("How many earlier versions, newest first, to build deltas against")
+                .default_value(DEFAULT_MAX_DICTIONARIES)
+                .action(ArgAction::Set)
+                .value_parser(usize::from_str),
+        )
+        .arg(
+            Arg::new("check")
+                .long("check")
+                .help("Write nothing; report deltas that are stale or whose header does not match their name, and note versioned assets with no deltas. Exits with status 1 if a delta is stale or mismatched")
+                .action(ArgAction::SetTrue),
+        )
         .get_matches()
 }
 
@@ -162,11 +196,18 @@ fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
             let path = entry?.path();
             let extension = path.extension().and_then(|ext| ext.to_str());
 
-            // Compressed files
-            match extension {
-                Some("gz") | Some("deflate") | Some("br") | Some("zst") => continue,
-                _ => {}
-            };
+            // Compressed files, including dictionary deltas
+            if matches!(
+                extension,
+                Some("gz" | "deflate" | "br" | "zst" | "dcb" | "dcz")
+            ) {
+                continue;
+            }
+
+            // A delta left half-written by an interrupted run
+            if extension.is_some_and(|ext| ext.starts_with("tmp-")) {
+                continue;
+            }
 
             if extension.is_some_and(|ext| NON_COMPRESSIBLE_EXTENSIONS.contains(&ext)) {
                 continue;
@@ -253,13 +294,61 @@ fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Compresses an asset using multiple compression algorithms
-fn compress_asset(path: &PathBuf) -> Result<(), std::io::Error> {
+/// Compresses an asset using multiple compression algorithms, then builds
+/// dictionary deltas when `dictionary_sources` is set.
+fn compress_asset(
+    path: &PathBuf,
+    dictionary_sources: Option<&DictionarySources>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     compress_asset_gzip(path)?;
     compress_asset_deflate(path)?;
     compress_asset_brotli(path)?;
     compress_asset_zstd(path)?;
+    if let Some(sources) = dictionary_sources {
+        let plain_sizes = PlainSizes {
+            zstd: sidecar_len(path, "zst")?,
+            brotli: sidecar_len(path, "br")?,
+        };
+        for report in dictionary::build_deltas(path, sources, plain_sizes)? {
+            match report.outcome {
+                DeltaOutcome::Written => println!(
+                    "Wrote {} delta of {} against {}",
+                    report.coding.token(),
+                    path.display(),
+                    report.dictionary.display()
+                ),
+                DeltaOutcome::NotSmaller => println!(
+                    "Skipped {} delta of {} against {}: not smaller than without a dictionary",
+                    report.coding.token(),
+                    path.display(),
+                    report.dictionary.display()
+                ),
+            }
+        }
+    }
     Ok(())
+}
+
+/// Size of the precompressed sidecar of `path` with extension `ext`.
+fn sidecar_len(path: &Path, ext: &str) -> Result<usize, std::io::Error> {
+    let sidecar = path.with_extension(
+        path.extension()
+            .and_then(|existing| existing.to_str())
+            .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
+    );
+    let len = std::fs::metadata(sidecar)?.len();
+    Ok(usize::try_from(len).unwrap_or(usize::MAX))
+}
+
+/// The directory an asset argument names: itself, or a file's parent.
+fn asset_root(assets_pathbuf: &Path) -> PathBuf {
+    if assets_pathbuf.is_dir() {
+        assets_pathbuf.to_path_buf()
+    } else {
+        assets_pathbuf
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf)
+    }
 }
 
 fn main() {
@@ -281,11 +370,24 @@ fn main() {
         }
     };
 
+    let previous = args.get_one::<PathBuf>("previous").cloned();
+    let build_dictionaries = args.get_flag("dictionaries") || previous.is_some();
+    let check = args.get_flag("check");
+    let Some(&max_dictionaries) = args.get_one::<usize>("max_dictionaries") else {
+        eprintln!("Cannot obtain the maximum number of dictionaries");
+        std::process::exit(1);
+    };
+
     let mut paths = Vec::new();
 
     for assets_pathbuf in assets_pathbufs {
+        let root = asset_root(&assets_pathbuf);
+        let sources = DictionarySources {
+            previous_build: previous.clone().map(|previous| (root.clone(), previous)),
+            max_dictionaries,
+        };
         paths.extend(match get_paths(&assets_pathbuf) {
-            Ok(paths) => paths,
+            Ok(paths) => paths.into_iter().map(|path| (path, sources.clone())),
             Err(err) => {
                 eprintln!(
                     "Error obtaining paths at {}: {}",
@@ -295,6 +397,31 @@ fn main() {
                 std::process::exit(1);
             }
         });
+    }
+
+    if check {
+        let mut finding_count = 0_usize;
+        for (path, sources) in &paths {
+            match dictionary::check_deltas(path, sources) {
+                Ok(findings) => {
+                    for finding in findings {
+                        println!("{finding}");
+                        if finding.is_problem() {
+                            finding_count += 1;
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error checking deltas: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if finding_count > 0 {
+            eprintln!("{finding_count} dictionary delta problem(s) found");
+            std::process::exit(1);
+        }
+        return;
     }
 
     let thread_pool = match rayon::ThreadPoolBuilder::new()
@@ -311,14 +438,35 @@ fn main() {
     // Use multithreading with rayon for better CPU utilization,
     // so the assets get compressed faster.
     thread_pool.scope(move |scope| {
-        for path in paths {
+        for (path, sources) in paths {
             println!("Compressing asset at {}...", path.display());
             scope.spawn(move |_| {
-                if let Err(err) = compress_asset(&path) {
+                let dictionary_sources = build_dictionaries.then_some(&sources);
+                if let Err(err) = compress_asset(&path, dictionary_sources) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
                     std::process::exit(1);
                 }
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_paths_skips_sidecars_and_interrupted_deltas() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        for name in [
+            "app.3f9a1c2b.js",
+            "app.3f9a1c2b.js.br",
+            "app.3f9a1c2b.js.aa.dcz",
+            "app.3f9a1c2b.js.aa.dcz.tmp-4242",
+        ] {
+            std::fs::write(directory.path().join(name), b"x").expect("write");
+        }
+        let paths = get_paths(&directory.path().to_path_buf()).expect("listed");
+        assert_eq!(paths, [directory.path().join("app.3f9a1c2b.js")]);
+    }
 }
