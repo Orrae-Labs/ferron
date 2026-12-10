@@ -121,12 +121,26 @@ When compression is possible, based on file size and extension, Ferron adds `Acc
 
 ## Compression dictionaries (RFC 9842)
 
-[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842) lets a client keep an earlier response and use it as a compression dictionary. The server then sends a later response as a delta against it, with the `dcb` (Brotli) or `dcz` (Zstandard) content coding.
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842) lets a client reuse an earlier response as a compression dictionary. The server then sends a later response as a delta against it. The delta uses the `dcb` (Brotli) or `dcz` (Zstandard) content coding. Clients use dictionaries only over HTTPS (RFC 9842 section 8), so serve the site over HTTPS.
 
-A backend that already produces these responses works through Ferron:
+Ferron doesn't create `dcb` or `dcz` responses itself. It passes them through from a backend that does:
 
-- The dynamic compression stage leaves a response that has a `Content-Encoding` header unchanged, so a `dcb` or `dcz` body reaches the client as the backend sent it.
-- The HTTP cache keys on every request header the response's `Vary` names. A delta stored with `Vary: Accept-Encoding, Available-Dictionary` is only served to a request that offers the same dictionary hash in `Available-Dictionary`.
+- `proxy` forwards a `dcb` or `dcz` response to the client unchanged.
+- `dynamic_compressed` skips any response that already has a `Content-Encoding` header, so it doesn't compress a delta again.
+- `cache` adds each request header named in the response's `Vary` header to the cache key. A response with `Vary: Accept-Encoding, Available-Dictionary` is served from the cache only when the request sends the same `Available-Dictionary` hash.
+
+> [!warning]
+> Ferron doesn't add `Available-Dictionary` to `Vary` itself. If the backend omits it, the cache can serve a delta to a client that lacks the matching dictionary, and that client can't decode the response.
+
+If you can't fix the backend, add `Available-Dictionary` to the cache key with the [`vary` cache directive](/docs/configuration/content/cache):
+
+```ferron
+example.com {
+    cache {
+        vary Available-Dictionary
+    }
+}
+```
 
 ## Browser compatibility
 
