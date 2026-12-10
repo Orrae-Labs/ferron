@@ -1,7 +1,11 @@
 //! Dynamic content compression stage
 
+mod delta;
+mod negotiation;
+mod serve;
+
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use async_compression::brotli::EncoderParams;
 use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder};
@@ -20,6 +24,11 @@ use http::header;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 use tokio_util::io::{ReaderStream, StreamReader};
+
+pub(super) use self::serve::DictionaryServingStage;
+
+use self::negotiation::{is_dictionary_url, request_path, DeltaSkip, DictionaryRequest};
+use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
 
@@ -157,6 +166,8 @@ impl Compression {
 pub(crate) struct CapturedState {
     pub(crate) accept_encoding: Option<String>,
     pub(crate) user_agent: Option<String>,
+    /// Present when a configured dictionary applies to the request.
+    dictionaries: Option<DictionaryRequest>,
 }
 
 struct CapturedStateKey;
@@ -169,14 +180,14 @@ impl typemap_rev::TypeMapKey for CapturedStateKey {
 /// This stage compresses response bodies on-the-fly based on the client's
 /// `Accept-Encoding` header. It runs after response-generating stages
 /// (static_file, reverse_proxy) and before header application stages.
-#[derive(Default)]
-pub struct DynamicCompressionStage {
-    _private: (),
+pub(super) struct DynamicCompressionStage {
+    /// Dictionaries from the current configuration (`compression_dictionary`).
+    dictionaries: SharedDictionaries,
 }
 
 impl DynamicCompressionStage {
-    pub fn new() -> Self {
-        Self { _private: () }
+    pub(super) const fn new(dictionaries: SharedDictionaries) -> Self {
+        Self { dictionaries }
     }
 }
 
@@ -220,12 +231,31 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         let compression_enabled = ctx.configuration.get_flag("dynamic_compressed", true);
 
-        if compression_enabled {
-            ctx.extensions.insert::<CapturedStateKey>(CapturedState {
-                accept_encoding,
-                user_agent,
-            });
+        if !compression_enabled {
+            return Ok(true);
         }
+
+        let configured = self.dictionaries.load().for_request(&ctx.configuration);
+        let dictionaries = if configured.is_empty() {
+            None
+        } else {
+            ctx.req.as_ref().and_then(|request| {
+                let path = request_path(ctx, request);
+                // The dictionary itself, served by `DictionaryServingStage`,
+                // gets only ordinary compression.
+                if is_dictionary_url(&configured, path) {
+                    None
+                } else {
+                    DictionaryRequest::new(&configured, path, request.headers(), ctx.encrypted)
+                }
+            })
+        };
+
+        ctx.extensions.insert::<CapturedStateKey>(CapturedState {
+            accept_encoding,
+            user_agent,
+            dictionaries,
+        });
 
         Ok(true)
     }
@@ -287,73 +317,155 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
-        let compression = determine_compression(state.accept_encoding.as_deref());
-
-        if compression == Compression::Identity {
-            ctx.res = Some(HttpResponse::Custom(response));
-            ctx.get_span_attributes().insert(
-                "ferron.compression.algorithm",
-                TraceAttributeValue::String("identity".to_string()),
-            );
-            ctx.get_span_attributes().insert(
-                "ferron.compression.precompressed",
-                TraceAttributeValue::Bool(false),
-            );
-            custom_access_log_fields(ctx).insert(
-                "ferron.compression.algorithm".into(),
-                CustomAccessLogField::String("identity".into()),
-            );
-            return Ok(());
-        }
-
+        let access_control_allow_origin = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .cloned();
         let (mut parts, body) = response.into_parts();
 
-        // Prevent zerocopy from interfering with the module
-        parts.extensions.clear();
-
-        update_vary_header(&mut parts.headers);
-
-        // Remove Content-Length (compressed size differs from original)
-        parts.headers.remove(header::CONTENT_LENGTH);
-
-        if let Some(etag_suffix) = compression.etag_suffix() {
-            if let Some(etag) = parts.headers.get_mut(header::ETAG) {
-                if let Ok(etag_str) = etag.to_str() {
-                    let new_etag = format!("{etag_str}{etag_suffix}");
-                    if let Ok(val) = http::HeaderValue::from_str(&new_etag) {
-                        *etag = val;
-                    }
+        let varies_on_dictionary = if let Some(dictionaries) = state.dictionaries {
+            // RFC 9842 section 2.1: tell the browser where to fetch the
+            // dictionaries for this URL.
+            for link in dictionaries.links() {
+                parts.headers.append(header::LINK, link.clone());
+            }
+            if let Some(hash) = dictionaries.offered_hash() {
+                log_field(ctx, "ferron.compression.dictionary_hash", hash);
+            }
+            match dictionaries.delta(access_control_allow_origin.as_ref()) {
+                Some(Ok(delta)) => {
+                    let expected_content_len =
+                        content_length(&parts.headers).unwrap_or_else(|| {
+                            // Unknown length: size the window for content as
+                            // long as the dictionary, as for a page built from
+                            // the same template.
+                            u64::try_from(delta.dictionary.dictionary.content.len())
+                                .unwrap_or(u64::MAX)
+                        });
+                    let token = delta.coding.token();
+                    prepare_encoded_parts(&mut parts, &format!("-dynamic-{token}"), token, true);
+                    let body = delta::compress_with_dictionary(
+                        body,
+                        Arc::clone(&delta.dictionary.dictionary),
+                        delta.coding,
+                        expected_content_len,
+                    );
+                    ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+                        parts, body,
+                    )));
+                    log_algorithm(ctx, token);
+                    return Ok(());
                 }
+                Some(Err(skip)) => log_dictionary_skip(ctx, skip),
+                None => {}
             }
-        }
+            true
+        } else {
+            false
+        };
 
-        if let Some(algo) = compression.header_value() {
-            if let Ok(val) = http::HeaderValue::from_str(algo) {
-                parts.headers.insert(header::CONTENT_ENCODING, val);
-            }
-        }
-
+        let compression = determine_compression(state.accept_encoding.as_deref());
+        let (Some(algorithm), Some(etag_suffix)) =
+            (compression.header_value(), compression.etag_suffix())
+        else {
+            ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+                parts, body,
+            )));
+            log_algorithm(ctx, "identity");
+            return Ok(());
+        };
+        prepare_encoded_parts(&mut parts, etag_suffix, algorithm, varies_on_dictionary);
         let compressed_body = compress_body(body, compression);
-        let new_response = http::Response::from_parts(parts, compressed_body);
-
-        ctx.res = Some(HttpResponse::Custom(new_response));
-
-        let algorithm = compression.header_value().unwrap_or("identity");
-        ctx.get_span_attributes().insert(
-            "ferron.compression.algorithm",
-            TraceAttributeValue::String(algorithm.to_string()),
-        );
-        ctx.get_span_attributes().insert(
-            "ferron.compression.precompressed",
-            TraceAttributeValue::Bool(false),
-        );
-        custom_access_log_fields(ctx).insert(
-            "ferron.compression.algorithm".into(),
-            CustomAccessLogField::String(algorithm.to_string()),
-        );
+        ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+            parts,
+            compressed_body,
+        )));
+        log_algorithm(ctx, algorithm);
 
         Ok(())
     }
+}
+
+/// Request headers a dictionary-compressed response depends on, besides
+/// `Accept-Encoding` (RFC 9842 sections 6.2 and 9.3.3).
+const DICTIONARY_VARY: [&str; 3] = ["Available-Dictionary", "Sec-Fetch-Mode", "Sec-Fetch-Site"];
+
+/// Sets the headers of a response whose body is about to be encoded with
+/// `encoding`.
+fn prepare_encoded_parts(
+    parts: &mut http::response::Parts,
+    etag_suffix: &str,
+    encoding: &'static str,
+    varies_on_dictionary: bool,
+) {
+    // Prevent zerocopy from interfering with the module
+    parts.extensions.clear();
+
+    update_vary_header(&mut parts.headers, "Accept-Encoding");
+    if varies_on_dictionary {
+        for name in DICTIONARY_VARY {
+            update_vary_header(&mut parts.headers, name);
+        }
+    }
+
+    // Remove Content-Length (compressed size differs from original)
+    parts.headers.remove(header::CONTENT_LENGTH);
+
+    if let Some(etag) = parts.headers.get_mut(header::ETAG) {
+        if let Ok(etag_str) = etag.to_str() {
+            let new_etag = format!("{etag_str}{etag_suffix}");
+            if let Ok(suffixed) = http::HeaderValue::from_str(&new_etag) {
+                *etag = suffixed;
+            }
+        }
+    }
+
+    parts.headers.insert(
+        header::CONTENT_ENCODING,
+        http::HeaderValue::from_static(encoding),
+    );
+}
+
+/// The response's `Content-Length`, when it has one valid value.
+fn content_length(headers: &http::HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// Records the chosen encoding in the span and the access log.
+fn log_algorithm(ctx: &mut HttpContext, algorithm: &str) {
+    ctx.get_span_attributes().insert(
+        "ferron.compression.algorithm",
+        TraceAttributeValue::String(algorithm.to_string()),
+    );
+    ctx.get_span_attributes().insert(
+        "ferron.compression.precompressed",
+        TraceAttributeValue::Bool(false),
+    );
+    custom_access_log_fields(ctx).insert(
+        "ferron.compression.algorithm".into(),
+        CustomAccessLogField::String(algorithm.to_string()),
+    );
+}
+
+/// Records a field in the span and the access log.
+fn log_field(ctx: &mut HttpContext, name: &'static str, value: String) {
+    ctx.get_span_attributes()
+        .insert(name, TraceAttributeValue::String(value.clone()));
+    custom_access_log_fields(ctx).insert(name.into(), CustomAccessLogField::String(value));
+}
+
+/// Records why a request that offered a dictionary got no delta.
+fn log_dictionary_skip(ctx: &mut HttpContext, skip: DeltaSkip) {
+    log_field(
+        ctx,
+        "ferron.compression.dictionary_skip",
+        skip.as_str().to_owned(),
+    );
 }
 
 /// Check if the client has known broken HTTP compression handling.
@@ -409,25 +521,22 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
     Compression::Identity
 }
 
-/// Add Accept-Encoding to the Vary header if not already present.
-fn update_vary_header(headers: &mut http::HeaderMap) {
+/// Add `name` to the Vary header if not already present.
+fn update_vary_header(headers: &mut http::HeaderMap, name: &'static str) {
     if let Some(vary) = headers.get_mut(header::VARY) {
         if let Ok(vary_str) = vary.to_str() {
-            let has_accept_encoding = vary_str
+            let already_present = vary_str
                 .split(',')
-                .any(|v| v.trim().eq_ignore_ascii_case("accept-encoding"));
-            if !has_accept_encoding {
-                let new_vary = format!("{vary_str}, Accept-Encoding");
-                if let Ok(val) = http::HeaderValue::from_str(&new_vary) {
-                    *vary = val;
+                .any(|v| v.trim().eq_ignore_ascii_case(name));
+            if !already_present {
+                let new_vary = format!("{vary_str}, {name}");
+                if let Ok(extended) = http::HeaderValue::from_str(&new_vary) {
+                    *vary = extended;
                 }
             }
         }
     } else {
-        headers.insert(
-            header::VARY,
-            http::HeaderValue::from_static("Accept-Encoding"),
-        );
+        headers.insert(header::VARY, http::HeaderValue::from_static(name));
     }
 }
 
@@ -518,3 +627,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod dictionary_tests;

@@ -37,8 +37,9 @@ Stages run in a fixed partial order. The list below shows the typical sequence f
 9. Request body buffering (`buffer`).
 10. Abuse protection, rate limiting, and authentication (`basic_auth`, forwarded auth).
 11. Cache lookup.
-12. Content stages. Only one responds. Ferron tries forward proxy, reverse proxy, CGI, FastCGI, SCGI, static files, directory listings, and error pages in constraint order.
-13. Post response work. It includes dynamic compression, header changes, response body replacement, and custom log fields (`log_field`).
+12. Compression dictionary URLs (`compression_dictionary`), over HTTPS.
+13. Content stages. Only one responds. Ferron tries forward proxy, reverse proxy, CGI, FastCGI, SCGI, static files, directory listings, and error pages in constraint order.
+14. Post response work. It includes dynamic compression, header changes, response body replacement, and custom log fields (`log_field`).
 
 > [!note]
 > Steps 7 and 8 have no strict order guarantee between each other. Both run after redirects and before proxying and file serving. Design rules so the result does not depend on which of the two runs first.
