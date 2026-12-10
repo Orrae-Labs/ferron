@@ -8,10 +8,16 @@ ProductName = "Ferron precompression utility"
 
 [dependencies]
 brotli = "9.0.0"
+ferron-compression-dictionary = { path = "../../types/compression-dictionary" }
+ring = "0.17.14"
 clap = { version = "4.5.38", features = ["cargo"] }
 flate2 = { version = "1.1.4", default-features = false, features = ["zlib-rs"] }
 rayon = "1.11.0"
 zstd = "0.14.0"
+
+[dev-dependencies]
+brotli-decompressor = "6.3.2"
+tempfile = "3.27.0"
 
 [build-dependencies]
 winresource = "0.1.19"

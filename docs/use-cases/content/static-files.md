@@ -93,5 +93,44 @@ Ferron checks for these sidecar extensions:
 > [!tip]
 > If Ferron does not serve a precompressed variant, check that the sidecar file exists next to the source file. Regenerate the sidecars after you change the source assets.
 
+`ferron-precompress` writes all four sidecars for every compressible file under a directory:
+
+```sh
+ferron-precompress /var/www/html
+```
+
+### Dictionary deltas (RFC 9842)
+
+With `--dictionaries`, `ferron-precompress` also writes [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842) deltas for versioned assets. A versioned asset has a content hash in its name, such as `app.3f9a1c2b.js` or `index-BqR4n2Jd.js`. For each earlier version of the same asset, the tool writes a `dcz` (Zstandard) and a `dcb` (Brotli) delta against it:
+
+```text
+app.3f9a1c2b.js.<SHA-256 of app.0c1d2e3f.js in hex>.dcz
+app.3f9a1c2b.js.<SHA-256 of app.0c1d2e3f.js in hex>.dcb
+```
+
+A browser that kept `app.0c1d2e3f.js` as a dictionary can then download the small delta instead of the whole new file.
+
+```sh
+ferron-precompress --dictionaries /var/www/html
+```
+
+The tool looks for earlier versions in the same directory. If each deploy replaces the directory, keep a copy of the previous build and pass it with `--previous`. That option implies `--dictionaries`:
+
+```sh
+ferron-precompress --previous /var/www/html.previous /var/www/html
+```
+
+| Option                   | Description                                                                                                   | Default |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- | ------- |
+| `--dictionaries`         | Build `dcz` and `dcb` deltas of versioned assets against their earlier versions.                              | off     |
+| `--previous <dir>`       | Also look for earlier versions at the same relative path in `<dir>`. Implies `--dictionaries`.                | none    |
+| `--max-dictionaries <n>` | Build deltas against at most `<n>` earlier versions, newest first.                                            | `3`     |
+| `--check`                | Write nothing. Report deltas that are stale or have a wrong header, and note versioned assets without deltas. | off     |
+
+Next to the asset, an earlier version counts only if its modification time is not later than the asset's. Every version in the `--previous` directory counts, because restoring a build from a cache can give it a later time. The tool skips a delta that is not smaller than the plain `.zst` or `.br` sidecar.
+
+> [!tip]
+> Run `ferron-precompress --check` in CI after `ferron-precompress` has run. It exits with status 1 if a delta is older than its asset or its header names another dictionary. An asset without deltas is only a note, because the tool skips deltas that would not save space.
+
 > [!info]
 > For all static file options, see [Configuration: static files](/docs/configuration/content/static-files). For rewrite syntax, see [URL rewriting](/docs/use-cases/traffic/url-rewriting).
