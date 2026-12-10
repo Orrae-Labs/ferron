@@ -76,6 +76,15 @@ With `If-None-Match`, Ferron checks both the base ETag and the compressed varian
 
 When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding.
 
+## Compression dictionaries (RFC 9842)
+
+[RFC 9842](https://www.rfc-editor.org/rfc/rfc9842) lets a client keep an earlier response and use it as a compression dictionary. The server then sends a later response as a delta against it, with the `dcb` (Brotli) or `dcz` (Zstandard) content coding.
+
+A backend that already produces these responses works through Ferron:
+
+- The dynamic compression stage leaves a response that has a `Content-Encoding` header unchanged, so a `dcb` or `dcz` body reaches the client as the backend sent it.
+- The HTTP cache keys on every request header the response's `Vary` names. A delta stored with `Vary: Accept-Encoding, Available-Dictionary` is only served to a request that offers the same dictionary hash in `Available-Dictionary`.
+
 ## Browser compatibility
 
 Ferron handles browsers with known compression bugs:
