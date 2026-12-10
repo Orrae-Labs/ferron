@@ -578,3 +578,66 @@ fn had_expired_when_variants_exist_but_no_request_matches() {
     );
     assert!(had_expired);
 }
+
+// RFC 9842 section 6.2: a response compressed against a dictionary carries
+// `Vary: Accept-Encoding, Available-Dictionary`. A cached delta must only be
+// served to a request that offers the same dictionary hash.
+#[test]
+fn dictionary_delta_is_served_only_for_the_same_available_dictionary() {
+    let store = CacheStore::new(8);
+    let base_key = "https://example.com/app.js";
+    let accept_encoding = HeaderName::from_static("accept-encoding");
+    let available_dictionary = HeaderName::from_static("available-dictionary");
+    let vary = VaryRule {
+        header_names: vec![accept_encoding.clone(), available_dictionary.clone()],
+        cookie_names: Vec::new(),
+        value: None,
+        no_vary: false,
+    };
+    let cookies = AHashMap::default();
+    let variables = FxHashMap::default();
+    let first_hash = ":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=:";
+    let second_hash = ":Ws0LCPQgfOMJoeXzeQgGEvgsrEDQhxXc4h6p51C3sbQ=:";
+    let with_first_dictionary = request_headers(&[
+        (&accept_encoding, "gzip, br, zstd, dcb, dcz"),
+        (&available_dictionary, first_hash),
+    ]);
+    let with_second_dictionary = request_headers(&[
+        (&accept_encoding, "gzip, br, zstd, dcb, dcz"),
+        (&available_dictionary, second_hash),
+    ]);
+    let without_dictionary = request_headers(&[(&accept_encoding, "gzip, br, zstd, dcb, dcz")]);
+
+    store.insert_with_request(
+        stored_entry(base_key, CacheScope::Public, "delta-against-first", vary),
+        None,
+        &with_first_dictionary,
+        &cookies,
+        &variables,
+    );
+
+    let first = store.lookup(base_key, &with_first_dictionary, &cookies, None, &variables);
+    let (first_entry, _key, _hit) = first.entry.expect("same dictionary hits");
+    assert_eq!(
+        first_entry.body,
+        Some(Bytes::from_static(b"delta-against-first"))
+    );
+
+    let second = store.lookup(
+        base_key,
+        &with_second_dictionary,
+        &cookies,
+        None,
+        &variables,
+    );
+    assert!(
+        second.entry.is_none(),
+        "a delta against one dictionary must not be served for another"
+    );
+
+    let none = store.lookup(base_key, &without_dictionary, &cookies, None, &variables);
+    assert!(
+        none.entry.is_none(),
+        "a delta must not be served to a client that offered no dictionary"
+    );
+}
