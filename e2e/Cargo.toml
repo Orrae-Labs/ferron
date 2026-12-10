@@ -52,7 +52,7 @@ path = "tests/dcompress.rs"
 
 [[test]]
 name = "dictionary"
-path = "tests/dictionary.rs"
+path = "tests/dictionary/mod.rs"
 
 [[test]]
 name = "early_hints"
