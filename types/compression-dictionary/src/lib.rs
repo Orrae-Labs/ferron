@@ -3,18 +3,25 @@
 //! and the static file module, which serves them.
 //!
 //! Nothing here touches the filesystem or the network. Every function takes
-//! bytes or text the caller already has.
+//! bytes, text or headers the caller already has.
 
 mod coding;
 mod hash;
 mod negotiate;
+mod offer;
+mod pattern;
 mod versioned;
 mod window;
 
 pub use coding::{DictionaryCoding, HeaderError};
 pub use hash::{AvailableDictionaryError, DictionaryHash, HASH_LEN, HexError};
 pub use negotiate::{FetchMetadata, accepted_dictionary_codings};
-pub use versioned::{MatchPattern, VersionedName};
+pub use offer::{
+    AVAILABLE_DICTIONARY, DictionaryOffer, OfferRefusal, USE_AS_DICTIONARY, UncheckedOffer,
+    read_offer,
+};
+pub use pattern::MatchPattern;
+pub use versioned::VersionedName;
 pub use window::{brotli_window_log, zstd_window_log};
 
 /// Builds the sidecar file name for a delta of `file_name` against the
