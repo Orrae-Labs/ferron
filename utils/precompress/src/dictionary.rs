@@ -123,7 +123,7 @@ pub fn build_deltas(
         return Ok(Vec::new());
     }
     let content = fs::read(asset).map_err(|source| PathError::new(asset, source))?;
-    let content_hash = sha256(&content);
+    let content_hash = DictionaryHash::of_content(&content);
     let dictionaries = load_dictionaries(asset, file_name, sources)?;
 
     let mut reports = Vec::new();
@@ -234,13 +234,6 @@ impl std::error::Error for PathError {
     }
 }
 
-fn sha256(content: &[u8]) -> DictionaryHash {
-    let digest = ring::digest::digest(&ring::digest::SHA256, content);
-    let mut bytes = [0_u8; ferron_compression_dictionary::HASH_LEN];
-    bytes.copy_from_slice(digest.as_ref());
-    DictionaryHash::from_digest(bytes)
-}
-
 /// Earlier versions of the asset, newest first, at most
 /// `sources.max_dictionaries`, with duplicate content dropped.
 fn load_dictionaries(
@@ -254,7 +247,7 @@ fn load_dictionaries(
             break;
         }
         let content = fs::read(&path).map_err(|source| PathError::new(&path, source))?;
-        let hash = sha256(&content);
+        let hash = DictionaryHash::of_content(&content);
         if dictionaries
             .iter()
             .all(|dictionary| dictionary.hash != hash)
@@ -584,7 +577,7 @@ mod tests {
         let reports = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2);
 
-        let old_hash = sha256(&old);
+        let old_hash = DictionaryHash::of_content(&old);
         for coding in DictionaryCoding::PREFERENCE {
             let delta_path = directory
                 .path()
@@ -617,7 +610,7 @@ mod tests {
     fn hash_is_sha256_of_the_dictionary_bytes() {
         // FIPS 180-2 test vector for "abc".
         assert_eq!(
-            sha256(b"abc").to_string(),
+            DictionaryHash::of_content(b"abc").to_string(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -632,7 +625,7 @@ mod tests {
         // A stale delta from an earlier run must go too.
         let stale = directory.path().join(sidecar_file_name(
             NEW_NAME,
-            &sha256(&old),
+            &DictionaryHash::of_content(&old),
             DictionaryCoding::Zstandard,
         ));
         fs::write(&stale, b"old delta").expect("write stale");
@@ -860,7 +853,7 @@ mod tests {
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
         build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
-        let old_hash = sha256(&old);
+        let old_hash = DictionaryHash::of_content(&old);
         let dcz = directory.path().join(sidecar_file_name(
             NEW_NAME,
             &old_hash,
@@ -881,7 +874,7 @@ mod tests {
             .set_modified(later)
             .expect("set mtime");
         // And the dcb delta is overwritten with another dictionary's header.
-        let mut wrong = DictionaryCoding::Brotli.header(&sha256(b"other"));
+        let mut wrong = DictionaryCoding::Brotli.header(&DictionaryHash::of_content(b"other"));
         wrong.extend_from_slice(b"payload");
         fs::write(&dcb, wrong).expect("overwrite");
         fs::File::options()
@@ -924,7 +917,7 @@ mod tests {
         let new = edited(&old);
         let dictionary = Dictionary {
             path: PathBuf::new(),
-            hash: sha256(&old),
+            hash: DictionaryHash::of_content(&old),
             content: old,
         };
         let delta = encode_delta(&new, &dictionary, DictionaryCoding::Zstandard).expect("encoded");
