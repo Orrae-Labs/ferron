@@ -412,6 +412,37 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
 }
 
 #[tokio::test]
+async fn a_proxied_partial_response_keeps_its_bytes_and_range() {
+    let fixture = Fixture::new("partial").await;
+    let url = format!(
+        "{}/echo-header-range?name=x-page",
+        fixture.base_url("https", 443).await
+    );
+    let client = client(Version::HTTP_11);
+    let offer = [
+        fixture.page_header(),
+        fixture.offer(),
+        ("accept-encoding", "gzip, br, zstd, dcb, dcz".to_string()),
+    ];
+
+    // Control: the same route without `Range` is dictionary-compressed.
+    let (status, _, response, _) = get(&client, url.clone(), &offer).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&response, "content-encoding"), "dcz");
+
+    let mut ranged = offer.to_vec();
+    ranged.push(("range", "bytes=100-199".to_string()));
+    let (status, _, response, body) = get(&client, url, &ranged).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert!(response.get("content-encoding").is_none());
+    assert_eq!(
+        header(&response, "content-range"),
+        format!("bytes 100-199/{}", fixture.page.len())
+    );
+    assert_eq!(body, &fixture.page[100..200]);
+}
+
+#[tokio::test]
 async fn a_path_outside_the_pattern_gets_no_dictionary_headers() {
     let fixture = Fixture::new("outside").await;
     let url = format!("{}/", fixture.base_url("https", 443).await);

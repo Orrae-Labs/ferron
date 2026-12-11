@@ -123,13 +123,14 @@ impl Fixture {
             .iter()
             .map(|(name, value)| (*name, HeaderValue::from_str(value).unwrap()))
             .collect();
-        self.respond_raw(ctx, &response_headers)
+        self.respond_raw(ctx, http::StatusCode::OK, &response_headers)
     }
 
     /// [`Fixture::respond`] with header values that need not be text.
     fn respond_raw(
         &self,
         ctx: &mut HttpContext,
+        status: http::StatusCode,
         response_headers: &[(&str, HeaderValue)],
     ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
         assert!(block_on(self.stage.run(ctx)).unwrap());
@@ -138,6 +139,7 @@ impl Fixture {
                 .map_err(|never| match never {})
                 .boxed_unsync(),
         );
+        *response.status_mut() = status;
         response
             .headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
@@ -328,7 +330,7 @@ fn an_etag_with_obs_text_keeps_its_bytes_and_gets_the_suffix() {
     let mut ctx = fixture.context("/articles/1", &[("accept-encoding", "gzip")], true);
     // 0xE9 alone: `obs-text`, valid in an entity tag, not UTF-8.
     let etag = HeaderValue::from_bytes(b"\"v\xe91\"").unwrap();
-    let response = fixture.respond_raw(&mut ctx, &[("etag", etag)]);
+    let response = fixture.respond_raw(&mut ctx, http::StatusCode::OK, &[("etag", etag)]);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["gzip"]);
     assert_eq!(
         response
@@ -337,6 +339,48 @@ fn an_etag_with_obs_text_keeps_its_bytes_and_gets_the_suffix() {
             .map(HeaderValue::as_bytes),
         Some(&b"\"v\xe91-dynamic-gzip\""[..])
     );
+}
+
+#[test]
+fn a_partial_response_is_passed_through_unencoded() {
+    let fixture = Fixture::new();
+    let offer = fixture.offer();
+    let content_range = format!("bytes 0-{}/{}", PAGE.len() - 1, PAGE.len() * 2);
+    // With a dictionary offer, and with plain codings only.
+    for accept in ["gzip, br, zstd, dcb, dcz", "gzip"] {
+        let mut ctx = fixture.context(
+            "/articles/1",
+            &[
+                ("available-dictionary", &offer),
+                ("accept-encoding", accept),
+                ("range", "bytes=0-"),
+            ],
+            true,
+        );
+        let response = fixture.respond_raw(
+            &mut ctx,
+            http::StatusCode::PARTIAL_CONTENT,
+            &[(
+                "content-range",
+                HeaderValue::from_str(&content_range).unwrap(),
+            )],
+        );
+        assert_eq!(response.status(), http::StatusCode::PARTIAL_CONTENT);
+        assert!(
+            response.headers().get(header::CONTENT_ENCODING).is_none(),
+            "{accept}"
+        );
+        assert_eq!(
+            header_text(&response, header::CONTENT_RANGE),
+            std::slice::from_ref(&content_range)
+        );
+        assert_eq!(header_text(&response, header::ETAG), ["\"v1\""]);
+        assert_eq!(
+            header_text(&response, header::CONTENT_LENGTH),
+            [PAGE.len().to_string()]
+        );
+        assert_eq!(body_bytes(response), PAGE, "{accept}");
+    }
 }
 
 /// Request headers, response headers and the logged skip reason.

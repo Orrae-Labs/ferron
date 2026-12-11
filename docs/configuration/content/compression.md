@@ -36,7 +36,7 @@ A named host does not inherit `compressed` from the wildcard `*` host. It still 
 
 `dynamic_compressed [bool]` (`http-compression`) enables on-the-fly compression for dynamic bodies, such as reverse proxy, FastCGI, and CGI responses. Use it when a backend returns compressible text without compressing it itself. Default: `dynamic_compressed false`.
 
-Ferron never compresses `101 Switching Protocols` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged.
+Ferron never compresses `101 Switching Protocols`, `206 Partial Content` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged. A `206` body is a byte range of the uncompressed content, and its `Content-Range` counts uncompressed bytes, so it is passed through as is.
 
 ### Pre-compressed sidecar files
 
@@ -115,7 +115,7 @@ Over HTTPS, Ferron does three things:
 
 Ferron sends a dictionary-compressed response only when all of these hold:
 
-- `dynamic_compressed` is on, the response has no `Content-Encoding` yet, its status is not `101` or `304`, its type is compressible, and the user agent is not one with known compression bugs.
+- `dynamic_compressed` is on, the response has no `Content-Encoding` yet, its status is not `101`, `206` or `304`, its type is compressible, and the user agent is not one with known compression bugs.
 - The request arrived over HTTPS.
 - The request has one `Available-Dictionary` header with a SHA-256 hash, and that hash belongs to a dictionary whose pattern matches the request path.
 - `Accept-Encoding` lists `dcz` or `dcb` with a weight above 0. The client's weights decide between them; on a tie Ferron prefers `dcz`.
