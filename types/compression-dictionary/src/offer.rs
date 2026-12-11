@@ -339,16 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn refusals_have_distinct_log_values() {
-        let refusals = [
-            OfferRefusal::Insecure,
-            OfferRefusal::Malformed,
-            OfferRefusal::CrossOrigin,
-            OfferRefusal::EncodingNotAccepted,
-        ];
-        let mut values: Vec<&str> = refusals.iter().map(|refusal| refusal.as_str()).collect();
-        values.sort_unstable();
-        values.dedup();
-        assert_eq!(values.len(), 4);
+    fn refusals_have_their_log_values() {
+        // Access logs carry these values; changing one breaks log queries.
+        for (refusal, value) in [
+            (OfferRefusal::Insecure, "insecure"),
+            (OfferRefusal::Malformed, "malformed"),
+            (OfferRefusal::CrossOrigin, "cross_origin"),
+            (OfferRefusal::EncodingNotAccepted, "encoding_not_accepted"),
+        ] {
+            assert_eq!(refusal.as_str(), value);
+        }
     }
 }
