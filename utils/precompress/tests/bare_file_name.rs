@@ -43,13 +43,18 @@ fn write_versions(directory: &Path) -> TestResult {
     );
     std::fs::write(directory.join(OLD), &old)?;
     std::fs::write(directory.join(NEW), &new)?;
-    let now = SystemTime::now();
-    for (name, age) in [(OLD, 60), (NEW, 30)] {
-        std::fs::File::options()
-            .write(true)
-            .open(directory.join(name))?
-            .set_modified(now - Duration::from_secs(age))?;
-    }
+    set_modified(&directory.join(OLD), 0)?;
+    set_modified(&directory.join(NEW), 30)?;
+    Ok(())
+}
+
+/// Sets a fixed modification time `offset_secs` after an arbitrary base,
+/// so the tests do not read the clock.
+fn set_modified(path: &Path, offset_secs: u64) -> TestResult {
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + offset_secs))?;
     Ok(())
 }
 
@@ -82,7 +87,12 @@ fn a_bare_file_name_uses_the_versions_next_to_it() -> TestResult {
     let built = precompress(directory.path(), &["--dictionaries", NEW])?;
     assert!(built.status.success(), "{built:?}");
     // One delta per coding, against the one earlier version.
-    assert_eq!(deltas(directory.path())?.len(), 2, "{built:?}");
+    let delta_names = deltas(directory.path())?;
+    assert_eq!(delta_names.len(), 2, "{built:?}");
+    // Built after the asset, so --check finds them fresh.
+    for name in delta_names {
+        set_modified(&directory.path().join(name), 60)?;
+    }
 
     let checked = precompress(directory.path(), &["--check", NEW])?;
     assert!(checked.status.success(), "{checked:?}");

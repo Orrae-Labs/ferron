@@ -926,11 +926,16 @@ mod tests {
             .is_empty());
     }
 
+    /// A fixed modification time `offset_secs` after an arbitrary base, so
+    /// tests that compare times do not read the clock.
+    fn at(offset_secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + offset_secs)
+    }
+
     #[test]
     fn uses_the_newest_versions_up_to_the_limit_and_ignores_other_assets() {
         let directory = tempfile::tempdir().expect("tempdir");
         let base = pseudo_random(CONTENT_LEN, 1);
-        let now = SystemTime::now();
         // Oldest to newest. Each has distinct content.
         let versions = ["app.0000aaaa.js", "app.1111bbbb.js", "app.2222cccc.js"];
         for (age, name) in versions.iter().rev().enumerate() {
@@ -938,15 +943,14 @@ mod tests {
             let mut content = base.clone();
             content.push(u8::try_from(age).expect("small"));
             fs::write(&path, &content).expect("write");
-            let file = fs::File::options().write(true).open(&path).expect("open");
             let seconds = u64::try_from(age + 1).expect("small") * 60;
-            file.set_modified(now - std::time::Duration::from_secs(seconds))
-                .expect("set mtime");
+            set_modified(&path, at(1000 - seconds));
         }
         fs::write(directory.path().join("vendor.4444dddd.js"), &base).expect("write other");
         fs::write(directory.path().join("app.5555eeee.css"), &base).expect("write other");
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&base)).expect("write new");
+        set_modified(&asset, at(1000));
 
         let limited = DictionarySources {
             previous_build: None,
@@ -986,13 +990,8 @@ mod tests {
         let old_path = directory.path().join(OLD_NAME);
         fs::write(&old_path, &old).expect("write old");
         fs::write(directory.path().join(NEW_NAME), &new).expect("write new");
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(directory.path().join(NEW_NAME))
-            .expect("open")
-            .set_modified(later)
-            .expect("set mtime");
+        set_modified(&old_path, at(0));
+        set_modified(&directory.path().join(NEW_NAME), at(60));
 
         // The old version is the asset now; the new one is newer than it.
         assert!(build(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
@@ -1027,13 +1026,11 @@ mod tests {
         let old = pseudo_random(CONTENT_LEN, 1);
         let asset = current.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
+        set_modified(&asset, at(0));
         let restored = previous.path().join(OLD_NAME);
         fs::write(&restored, &old).expect("write old");
         // The previous build was restored after the current one was built.
-        set_modified(
-            &restored,
-            SystemTime::now() + std::time::Duration::from_secs(60),
-        );
+        set_modified(&restored, at(60));
         let with_previous = DictionarySources {
             previous_build: Some(PreviousBuild {
                 current_root: current.path().to_path_buf(),
@@ -1048,10 +1045,7 @@ mod tests {
         // Control: the same newer file next to the asset is not used.
         let sibling = current.path().join(OLD_NAME);
         fs::copy(&restored, &sibling).expect("copy");
-        set_modified(
-            &sibling,
-            SystemTime::now() + std::time::Duration::from_secs(60),
-        );
+        set_modified(&sibling, at(60));
         assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
@@ -1191,9 +1185,12 @@ mod tests {
     fn check_reports_stale_and_mismatched_deltas() {
         let directory = tempfile::tempdir().expect("tempdir");
         let old = pseudo_random(CONTENT_LEN, 1);
-        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let old_path = directory.path().join(OLD_NAME);
+        fs::write(&old_path, &old).expect("write old");
+        set_modified(&old_path, at(0));
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
+        set_modified(&asset, at(10));
         build(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
         let old_hash = DictionaryHash::of_content(&old);
         let dcz = directory.path().join(sidecar_file_name(
@@ -1207,24 +1204,14 @@ mod tests {
             DictionaryCoding::Brotli,
         ));
 
-        // The asset changes after the deltas were built.
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&asset)
-            .expect("open")
-            .set_modified(later)
-            .expect("set mtime");
+        // The deltas were built, then the asset changed.
+        set_modified(&dcz, at(20));
+        set_modified(&asset, at(60));
         // And the dcb delta is overwritten with another dictionary's header.
         let mut wrong = DictionaryCoding::Brotli.header(&DictionaryHash::of_content(b"other"));
         wrong.extend_from_slice(b"payload");
         fs::write(&dcb, wrong).expect("overwrite");
-        fs::File::options()
-            .write(true)
-            .open(&dcb)
-            .expect("open")
-            .set_modified(later)
-            .expect("set mtime");
+        set_modified(&dcb, at(60));
 
         let findings = check(&asset, &sources()).expect("checked");
         assert_eq!(
