@@ -25,11 +25,20 @@ const BROTLI_DELTA_QUALITY: i32 = 11;
 /// Where to look for earlier versions of an asset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionarySources {
-    /// The directory the asset path was given relative to, and the matching
-    /// directory of the previous build, when `--previous` was given.
-    pub previous_build: Option<(PathBuf, PathBuf)>,
+    /// Where the previous build is, when `--previous` was given.
+    pub previous_build: Option<PreviousBuild>,
     /// How many dictionaries to build deltas against, newest first.
     pub max_dictionaries: usize,
+}
+
+/// A copy of the previous build, and the directory of the current build
+/// that matches its root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviousBuild {
+    /// The directory the asset path was given relative to.
+    pub current_root: PathBuf,
+    /// The directory of the previous build that matches `current_root`.
+    pub previous_root: PathBuf,
 }
 
 /// An earlier version of an asset, read into memory.
@@ -282,9 +291,9 @@ fn find_earlier_versions(
     // (directory, whether it is the previous build)
     let directory = asset_directory(asset);
     let mut directories = vec![(directory.to_path_buf(), false)];
-    if let Some((root, previous_root)) = &sources.previous_build {
-        if let Ok(relative_directory) = directory.strip_prefix(root) {
-            directories.push((previous_root.join(relative_directory), true));
+    if let Some(previous_build) = &sources.previous_build {
+        if let Ok(relative_directory) = directory.strip_prefix(&previous_build.current_root) {
+            directories.push((previous_build.previous_root.join(relative_directory), true));
         }
     }
 
@@ -843,7 +852,10 @@ mod tests {
             SystemTime::now() + std::time::Duration::from_secs(60),
         );
         let with_previous = DictionarySources {
-            previous_build: Some((current.path().to_path_buf(), previous.path().to_path_buf())),
+            previous_build: Some(PreviousBuild {
+                current_root: current.path().to_path_buf(),
+                previous_root: previous.path().to_path_buf(),
+            }),
             max_dictionaries: 3,
         };
         let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
@@ -876,7 +888,10 @@ mod tests {
         fs::write(&asset, edited(&old)).expect("write new");
 
         let with_previous = DictionarySources {
-            previous_build: Some((current.path().to_path_buf(), previous.path().to_path_buf())),
+            previous_build: Some(PreviousBuild {
+                current_root: current.path().to_path_buf(),
+                previous_root: previous.path().to_path_buf(),
+            }),
             max_dictionaries: 3,
         };
         let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");

@@ -7,7 +7,7 @@ use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
 
 use std::io::Write as _;
 
-use crate::dictionary::{DeltaOutcome, DeltaReport, DictionarySources, PlainSizes};
+use crate::dictionary::{DeltaOutcome, DeltaReport, DictionarySources, PlainSizes, PreviousBuild};
 
 /// Default number of earlier versions to build deltas against.
 const DEFAULT_MAX_DICTIONARIES: &str = "3";
@@ -552,7 +552,10 @@ fn main() {
     for assets_pathbuf in assets_pathbufs {
         let root = asset_root(&assets_pathbuf);
         let sources = DictionarySources {
-            previous_build: previous.clone().map(|previous| (root.clone(), previous)),
+            previous_build: previous.clone().map(|previous_root| PreviousBuild {
+                current_root: root.clone(),
+                previous_root,
+            }),
             max_dictionaries,
         };
         paths.extend(match get_paths(&assets_pathbuf) {
