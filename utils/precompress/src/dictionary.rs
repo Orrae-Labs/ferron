@@ -376,8 +376,8 @@ fn encode_delta(
     coding: DictionaryCoding,
 ) -> io::Result<Vec<u8>> {
     let mut delta = coding.header(&dictionary.hash);
-    let dictionary_len = u64::try_from(dictionary.content.len()).unwrap_or(u64::MAX);
-    let content_len = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    let dictionary_len = byte_count(dictionary.content.len());
+    let content_len = byte_count(content.len());
     match coding {
         DictionaryCoding::Zstandard => {
             let mut encoder = zstd::stream::write::Encoder::with_ref_prefix(
@@ -391,10 +391,9 @@ fn encode_delta(
             let _delta = encoder.finish()?;
         }
         DictionaryCoding::Brotli => {
-            let window_log = brotli_window_log(dictionary_len, content_len);
             let params = brotli::enc::BrotliEncoderParams {
                 quality: BROTLI_DELTA_QUALITY,
-                lgwin: i32::try_from(window_log).unwrap_or(i32::MAX),
+                lgwin: brotli_lgwin(dictionary_len, content_len)?,
                 ..brotli::enc::BrotliEncoderParams::default()
             };
             let mut input_buffer = [0_u8; 4096];
@@ -428,6 +427,23 @@ fn encode_delta(
         }
     }
     Ok(delta)
+}
+
+/// A length in bytes as a `u64`. Rust has no target whose `usize` is wider
+/// than 64 bits, so the `u64::MAX` fallback is not reached on any target it
+/// builds for.
+fn byte_count(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// [`brotli_window_log`] as the `i32` that brotli's encoder takes.
+fn brotli_lgwin(dictionary_len: u64, content_len: u64) -> io::Result<i32> {
+    i32::try_from(brotli_window_log(dictionary_len, content_len)).map_err(|_out_of_range| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "brotli window log does not fit in i32",
+        )
+    })
 }
 
 /// Writes to a temporary file in the same directory, then renames it, so a
@@ -491,11 +507,8 @@ fn modified(path: &Path) -> Result<SystemTime, PathError> {
 fn read_prefix(path: &Path, len: usize) -> Result<Vec<u8>, PathError> {
     let file = fs::File::open(path).map_err(|source| PathError::new(path, source))?;
     let mut prefix = Vec::with_capacity(len);
-    io::Read::read_to_end(
-        &mut io::Read::take(file, u64::try_from(len).unwrap_or(u64::MAX)),
-        &mut prefix,
-    )
-    .map_err(|source| PathError::new(path, source))?;
+    io::Read::read_to_end(&mut io::Read::take(file, byte_count(len)), &mut prefix)
+        .map_err(|source| PathError::new(path, source))?;
     Ok(prefix)
 }
 

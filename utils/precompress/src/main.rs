@@ -303,6 +303,9 @@ enum CompressError {
     Sidecar(std::io::Error),
     /// Reading the size of a sidecar failed.
     SidecarSize(std::io::Error),
+    /// A sidecar is larger than `usize` can count, so a delta's size
+    /// cannot be compared with it.
+    SidecarTooLarge { len: u64 },
     /// Building a dictionary delta failed.
     Delta(dictionary::PathError),
     /// Writing the delta report to standard output failed.
@@ -315,6 +318,10 @@ impl std::fmt::Display for CompressError {
             Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
                 error.fmt(formatter)
             }
+            Self::SidecarTooLarge { len } => write!(
+                formatter,
+                "a sidecar of {len} bytes is too large to compare with a delta"
+            ),
             Self::Delta(error) => error.fmt(formatter),
         }
     }
@@ -324,6 +331,7 @@ impl std::error::Error for CompressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => Some(error),
+            Self::SidecarTooLarge { .. } => None,
             Self::Delta(error) => Some(error),
         }
     }
@@ -341,8 +349,8 @@ fn compress_asset(
     compress_asset_zstd(path).map_err(CompressError::Sidecar)?;
     if let Some(sources) = dictionary_sources {
         let plain_sizes = PlainSizes {
-            zstd: sidecar_len(path, "zst").map_err(CompressError::SidecarSize)?,
-            brotli: sidecar_len(path, "br").map_err(CompressError::SidecarSize)?,
+            zstd: sidecar_len(path, "zst")?,
+            brotli: sidecar_len(path, "br")?,
         };
         let reports =
             dictionary::build_deltas(path, sources, plain_sizes).map_err(CompressError::Delta)?;
@@ -382,14 +390,16 @@ fn write_delta_reports(path: &Path, reports: &[DeltaReport]) -> std::io::Result<
 }
 
 /// Size of the precompressed sidecar of `path` with extension `ext`.
-fn sidecar_len(path: &Path, ext: &str) -> Result<usize, std::io::Error> {
+fn sidecar_len(path: &Path, ext: &str) -> Result<usize, CompressError> {
     let sidecar = path.with_extension(
         path.extension()
             .and_then(|existing| existing.to_str())
             .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
     );
-    let len = std::fs::metadata(sidecar)?.len();
-    Ok(usize::try_from(len).unwrap_or(usize::MAX))
+    let len = std::fs::metadata(sidecar)
+        .map_err(CompressError::SidecarSize)?
+        .len();
+    usize::try_from(len).map_err(|_too_large| CompressError::SidecarTooLarge { len })
 }
 
 /// The directory an asset argument names: itself, or a file's parent.
