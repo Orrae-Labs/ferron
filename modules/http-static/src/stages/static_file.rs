@@ -986,16 +986,16 @@ impl Stage<HttpFileContext> for StaticFileStage {
         // Full file response: streaming I/O
         // Use the file handle from context (already opened during path resolution)
         // For precompressed files, the file_path may have changed, so we re-open
-        let file = if let Some(delta) = delta {
+        let file = if is_precompressed_file {
             // SAFETY: this file is discarded after use.
             unsafe { file.dont_rewind() };
-            delta.file
-        } else if is_precompressed_file {
-            // SAFETY: this file is discarded after use.
-            unsafe { file.dont_rewind() };
-            ReusedFile::open_with_symlink_mode(&file_path, &ctx.file_root, file.symlink_mode())
-                .await
-                .map_err(|e| PipelineError::custom(format!("failed to open file: {e}")))?
+            if let Some(delta) = delta {
+                delta.file
+            } else {
+                ReusedFile::open_with_symlink_mode(&file_path, &ctx.file_root, file.symlink_mode())
+                    .await
+                    .map_err(|e| PipelineError::custom(format!("failed to open file: {e}")))?
+            }
         } else {
             file
         };
