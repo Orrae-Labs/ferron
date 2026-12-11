@@ -16,13 +16,17 @@
 
 #### Dynamic compression
 
-- **RFC 9842 dictionary compression for dynamic responses**: the new `compression_dictionary <file> <match>` directive serves a dictionary file over HTTPS with `Use-As-Dictionary`, adds a `Link: rel="compression-dictionary"` header to responses on paths the pattern matches, and compresses those responses with `dcz` or `dcb` when the client's `Available-Dictionary` hash matches. A delta's ETag carries the coding and the dictionary hash, for example `"v1-dynamic-dcz-<hash>"`. Ferron logs why a request got no dictionary compression, refuses a configuration with a missing or oversized dictionary, and `ferron doctor` reports a pattern that reaches outside its `location`. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1051))
+- **RFC 9842 dictionary compression for dynamic responses**: the new `compression_dictionary <file> <match>` directive serves a dictionary file over HTTPS with `Use-As-Dictionary`, adds a `Link: rel="compression-dictionary"` header to responses on paths the pattern matches, and compresses those responses with `dcz` or `dcb` when the client's `Available-Dictionary` hash matches. A delta's ETag carries the coding and the dictionary hash, for example `W/"v1-dynamic-dcz-<hash>"`. Ferron logs why a request got no dictionary compression, refuses a configuration with a missing or oversized dictionary, and `ferron doctor` reports a pattern that reaches outside its `location`. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1051))
 
 #### Reverse proxy
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
 
 ### Changed
+
+#### Dynamic compression
+
+- **Weak ETags for dynamically compressed responses**: a strong backend ETag now becomes weak when Ferron compresses the response, so `"v1"` becomes `W/"v1-dynamic-gzip"`. A strong ETag promises identical bytes (RFC 9110 section 8.8.1), which compression on the fly cannot keep across Ferron versions and settings. `If-None-Match` revalidation is unaffected. `If-Range` needs a strong ETag, so a range request with `If-Range` against a compressed ETag gets the full response.
 
 #### Reverse proxy
 
@@ -48,7 +52,7 @@
 
 #### Dynamic compression
 
-- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag. The suffix now goes inside the quotes (`"v1-dynamic-gzip"`), and a backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
+- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag. The suffix now goes inside the quotes (`W/"v1-dynamic-gzip"`), and a backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
 - **Partial responses are no longer compressed**: a `206 Partial Content` response, for example from a proxied backend that handled a `Range` request, was compressed while its `Content-Range` still counted uncompressed bytes. Dynamic compression now passes `206` responses through unchanged.
 
 #### Forwarded authentication

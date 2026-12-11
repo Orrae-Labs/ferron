@@ -451,17 +451,19 @@ fn prepare_encoded_parts(
     );
 }
 
-/// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
-/// an entity-tag (RFC 9110 section 8.8.3).
+/// `etag` as a weak tag with `suffix` added inside its quotes, or `None` when
+/// `etag` is not an entity-tag (RFC 9110 section 8.8.3).
+///
+/// A strong tag promises identical bytes (RFC 9110 section 8.8.1). Compression
+/// on the fly cannot keep that promise across encoder versions, levels and
+/// dictionary windows, so the result is always weak.
 fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
-    let (weak, opaque): (&[u8], &[u8]) = etag
-        .strip_prefix(b"W/")
-        .map_or((b"", etag), |opaque| (b"W/", opaque));
+    let opaque = etag.strip_prefix(b"W/").unwrap_or(etag);
     let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
     if !tag.iter().copied().all(is_etagc) {
         return None;
     }
-    Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
+    Some([b"W/\"", tag, suffix.as_bytes(), b"\""].concat())
 }
 
 /// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
@@ -655,10 +657,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_suffix_goes_inside_the_quotes() {
+    fn the_suffix_goes_inside_the_quotes_and_the_tag_is_weak() {
+        // RFC 9110 section 8.8.1: a strong tag promises identical bytes, which
+        // compression on the fly cannot, so a strong tag becomes weak.
         assert_eq!(
             suffixed_etag(b"\"v1\"", "-dynamic-gzip").as_deref(),
-            Some(&b"\"v1-dynamic-gzip\""[..])
+            Some(&b"W/\"v1-dynamic-gzip\""[..])
         );
         assert_eq!(
             suffixed_etag(b"W/\"v1\"", "-dynamic-zstd").as_deref(),
@@ -666,17 +670,17 @@ mod tests {
         );
         assert_eq!(
             suffixed_etag(b"\"\"", "-dynamic-br").as_deref(),
-            Some(&b"\"-dynamic-br\""[..])
+            Some(&b"W/\"-dynamic-br\""[..])
         );
         // `obs-text`: bytes from 0x80, here the UTF-8 of "é".
         assert_eq!(
             suffixed_etag("\"v\u{e9}1\"".as_bytes(), "-dynamic-gzip").as_deref(),
-            Some("\"v\u{e9}1-dynamic-gzip\"".as_bytes())
+            Some("W/\"v\u{e9}1-dynamic-gzip\"".as_bytes())
         );
         // The ends of the `etagc` ranges.
         assert_eq!(
             suffixed_etag(b"\"!#~\"", "-dynamic-gzip").as_deref(),
-            Some(&b"\"!#~-dynamic-gzip\""[..])
+            Some(&b"W/\"!#~-dynamic-gzip\""[..])
         );
     }
 

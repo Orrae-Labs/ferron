@@ -236,7 +236,7 @@ fn a_client_holding_the_dictionary_gets_dcz() {
     // A distinct validator per coding and per dictionary.
     assert_eq!(
         header_text(&response, header::ETAG),
-        [format!("\"v1-dynamic-dcz-{}\"", fixture.hash)]
+        [format!("W/\"v1-dynamic-dcz-{}\"", fixture.hash)]
     );
     assert!(response.headers().get(header::CONTENT_LENGTH).is_none());
     // RFC 9842 section 6.2, plus the headers section 9.3.3 reads.
@@ -283,7 +283,7 @@ fn the_client_weight_can_choose_dcb() {
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["dcb"]);
     assert_eq!(
         header_text(&response, header::ETAG),
-        [format!("\"v1-dynamic-dcb-{}\"", fixture.hash)]
+        [format!("W/\"v1-dynamic-dcb-{}\"", fixture.hash)]
     );
 }
 
@@ -299,7 +299,7 @@ fn a_client_without_the_dictionary_gets_the_link_and_plain_compression() {
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["zstd"]);
     assert_eq!(
         header_text(&response, header::ETAG),
-        ["\"v1-dynamic-zstd\""]
+        ["W/\"v1-dynamic-zstd\""]
     );
     assert_eq!(
         header_text(&response, header::LINK),
@@ -337,7 +337,7 @@ fn an_etag_with_obs_text_keeps_its_bytes_and_gets_the_suffix() {
             .headers()
             .get(header::ETAG)
             .map(HeaderValue::as_bytes),
-        Some(&b"\"v\xe91-dynamic-gzip\""[..])
+        Some(&b"W/\"v\xe91-dynamic-gzip\""[..])
     );
 }
 
