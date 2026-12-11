@@ -624,26 +624,23 @@ fn brotli_lgwin(dictionary_len: u64, content_len: u64) -> io::Result<i32> {
 /// Writes to a temporary file in the same directory, then renames it, so a
 /// server never reads a half-written delta.
 ///
-/// Each call gets its own temporary file (`.tmp-<pid>-<n>`), so two workers
-/// writing the same delta, as when overlapping inputs list one asset twice,
-/// never rename each other's file away. The last rename wins, and both
-/// write the same bytes.
+/// Each call creates its own temporary file (`.tmp-<pid>-<attempt>`, the
+/// first attempt number not already taken), so two workers writing the
+/// same delta, as when overlapping inputs list one asset twice, never
+/// rename each other's file away. The last rename wins, and both write the
+/// same bytes.
 fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
     use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
-
+    let mut attempt = 0_u64;
     let (temporary, mut file) = loop {
         let mut temporary_name = path.as_os_str().to_owned();
-        temporary_name.push(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
-        ));
+        temporary_name.push(format!(".tmp-{}-{attempt}", std::process::id()));
+        attempt += 1;
         let temporary = PathBuf::from(temporary_name);
-        // `create_new`: never write through a file left by an earlier run
-        // that had the same process ID.
+        // `create_new` makes the file this call's alone: a name taken by
+        // another worker, or left by an earlier run that had the same
+        // process ID, moves on to the next attempt.
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
