@@ -79,8 +79,15 @@ impl Fixture {
         }
     }
 
+    /// `<directory>.dictionary/<content hash>-<first 16 hex digits of the
+    /// pattern's SHA-256>`.
     fn url(&self) -> String {
-        format!("/articles/.dictionary/{}", self.hash)
+        let pattern_hash = DictionaryHash::of_content(b"/articles/*").to_string();
+        format!(
+            "/articles/.dictionary/{}-{}",
+            self.hash,
+            &pattern_hash[..16]
+        )
     }
 
     fn offer(&self) -> String {
@@ -185,11 +192,14 @@ fn span_text(ctx: &mut HttpContext, name: &str) -> Option<String> {
     }
 }
 
-const DICTIONARY_VARY: [&str; 4] = [
+/// RFC 9842 section 6.2, plus the request headers the section 9.3.3 check
+/// reads, `Origin` included.
+const DICTIONARY_VARY: [&str; 5] = [
     "accept-encoding",
     "available-dictionary",
     "sec-fetch-mode",
     "sec-fetch-site",
+    "origin",
 ];
 
 #[test]
@@ -471,4 +481,55 @@ fn the_serving_stage_runs_after_the_stages_that_refuse_requests() {
     for stage in ["reverse_proxy", "fcgi_pass", "scgi", "cgi_inject"] {
         assert!(has(false, stage), "before {stage}");
     }
+}
+
+#[test]
+fn an_identity_response_on_a_matching_path_still_varies() {
+    let fixture = Fixture::new();
+    let offer = fixture.offer();
+    // The client accepts no coding, so the body goes out as is; a cache
+    // must still not give it to a client that would get dcz or zstd.
+    let mut ctx = fixture.context(
+        "/articles/1",
+        &[
+            ("available-dictionary", offer.as_str()),
+            ("accept-encoding", "identity"),
+        ],
+        true,
+    );
+    let response = fixture.respond(&mut ctx, &[]);
+    assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(vary_names(&response), DICTIONARY_VARY);
+    assert_eq!(body_bytes(response), PAGE);
+
+    // Off the pattern, only Accept-Encoding chose the body.
+    let mut ctx = fixture.context("/shop/1", &[("accept-encoding", "identity")], true);
+    let response = fixture.respond(&mut ctx, &[]);
+    assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(vary_names(&response), ["accept-encoding"]);
+}
+
+#[test]
+fn two_origins_get_different_codings_and_the_response_varies_on_origin() {
+    let fixture = Fixture::new();
+    let offer = fixture.offer();
+    let allowed = [("access-control-allow-origin", "https://app.example")];
+    let mut codings = Vec::new();
+    for origin in ["https://app.example", "https://other.example"] {
+        let mut ctx = fixture.context(
+            "/articles/1",
+            &[
+                ("available-dictionary", offer.as_str()),
+                ("accept-encoding", "zstd, dcz"),
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-mode", "cors"),
+                ("origin", origin),
+            ],
+            true,
+        );
+        let response = fixture.respond(&mut ctx, &allowed);
+        assert_eq!(vary_names(&response), DICTIONARY_VARY, "{origin}");
+        codings.push(header_text(&response, header::CONTENT_ENCODING));
+    }
+    assert_eq!(codings, [["dcz"], ["zstd"]]);
 }

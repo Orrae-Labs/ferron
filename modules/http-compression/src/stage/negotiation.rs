@@ -20,8 +20,10 @@ use crate::dictionary::ConfiguredDictionary;
 
 /// Browsers keep a dictionary for as long as the response stays fresh.
 /// The URL holds the content hash, so the response never changes.
+/// `private`: the dictionary may be served after authentication, so a
+/// shared cache must not answer later requests with it.
 const DICTIONARY_CACHE_CONTROL: HeaderValue =
-    HeaderValue::from_static("public, max-age=31536000, immutable");
+    HeaderValue::from_static("private, max-age=31536000, immutable");
 
 /// The configured dictionaries whose pattern matches a request, and what
 /// the request offered.
@@ -342,15 +344,21 @@ mod tests {
     fn the_dictionary_is_served_at_its_url_over_https() {
         let dictionaries = [configured("/articles/*", CONTENT)];
         let url = dictionaries[0].url.clone();
-        assert_eq!(
-            url,
-            format!(
-                "/articles/.dictionary/{}",
+        assert!(
+            url.starts_with(&format!(
+                "/articles/.dictionary/{}-",
                 DictionaryHash::of_content(CONTENT)
-            )
+            )),
+            "{url}"
         );
         let response = dictionary_response(&dictionaries, &Method::GET, &url, true).unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        // Shared caches must not keep it: it may be served after
+        // authentication (RFC 9111 section 5.2.2.7).
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=31536000, immutable"
+        );
         // RFC 9842 section 2.1: the dictionary response names its pattern.
         assert_eq!(
             response.headers().get(USE_AS_DICTIONARY).unwrap(),
@@ -374,5 +382,29 @@ mod tests {
         assert!(dictionary_response(&dictionaries, &Method::POST, &url, true).is_none());
         assert!(dictionary_response(&dictionaries, &Method::GET, &url, false).is_none());
         assert!(dictionary_response(&dictionaries, &Method::GET, "/articles/1", true).is_none());
+    }
+
+    #[test]
+    fn one_file_under_two_patterns_is_served_at_two_urls() {
+        let dictionaries = [
+            configured("/pages/a*", CONTENT),
+            configured("/pages/b*", CONTENT),
+        ];
+        assert_ne!(dictionaries[0].url, dictionaries[1].url);
+        for (dictionary, pattern) in dictionaries.iter().zip(["/pages/a*", "/pages/b*"]) {
+            assert!(
+                dictionary.url.starts_with("/pages/.dictionary/"),
+                "{}",
+                dictionary.url
+            );
+            let response =
+                dictionary_response(&dictionaries, &Method::GET, &dictionary.url, true).unwrap();
+            // The dictionary a `Link` from a `/pages/b...` page leads to must
+            // be usable there.
+            assert_eq!(
+                response.headers().get(USE_AS_DICTIONARY).unwrap(),
+                &format!("match=\"{pattern}\""),
+            );
+        }
     }
 }

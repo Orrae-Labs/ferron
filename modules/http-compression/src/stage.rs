@@ -368,6 +368,9 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         let (Some(algorithm), Some(etag_suffix)) =
             (compression.header_value(), compression.etag_suffix())
         else {
+            // The request headers chose the identity body as much as any
+            // other, so a cache must key on them here too.
+            add_negotiation_vary(&mut parts.headers, varies_on_dictionary);
             ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
                 parts, body,
             )));
@@ -386,9 +389,16 @@ impl Stage<HttpContext> for DynamicCompressionStage {
     }
 }
 
-/// Request headers a dictionary-compressed response depends on, besides
-/// `Accept-Encoding` (RFC 9842 sections 6.2 and 9.3.3).
-const DICTIONARY_VARY: [&str; 3] = ["Available-Dictionary", "Sec-Fetch-Mode", "Sec-Fetch-Site"];
+/// Request headers a response on a dictionary's path depends on, besides
+/// `Accept-Encoding` (RFC 9842 sections 6.2 and 9.3.3). The section 9.3.3
+/// check compares `Origin` with the response's
+/// `Access-Control-Allow-Origin`.
+const DICTIONARY_VARY: [&str; 4] = [
+    "Available-Dictionary",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-Site",
+    "Origin",
+];
 
 /// Sets the headers of a response whose body is about to be encoded with
 /// `encoding`.
@@ -401,12 +411,7 @@ fn prepare_encoded_parts(
     // Prevent zerocopy from interfering with the module
     parts.extensions.clear();
 
-    update_vary_header(&mut parts.headers, "Accept-Encoding");
-    if varies_on_dictionary {
-        for name in DICTIONARY_VARY {
-            update_vary_header(&mut parts.headers, name);
-        }
-    }
+    add_negotiation_vary(&mut parts.headers, varies_on_dictionary);
 
     // Remove Content-Length (compressed size differs from original)
     parts.headers.remove(header::CONTENT_LENGTH);
@@ -424,6 +429,16 @@ fn prepare_encoded_parts(
         header::CONTENT_ENCODING,
         http::HeaderValue::from_static(encoding),
     );
+}
+
+/// Adds the request headers that chose the response's coding to `Vary`.
+fn add_negotiation_vary(headers: &mut http::HeaderMap, varies_on_dictionary: bool) {
+    update_vary_header(headers, "Accept-Encoding");
+    if varies_on_dictionary {
+        for name in DICTIONARY_VARY {
+            update_vary_header(headers, name);
+        }
+    }
 }
 
 /// The response's `Content-Length`, when it has one valid value.

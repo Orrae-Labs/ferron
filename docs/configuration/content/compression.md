@@ -109,7 +109,7 @@ example.com {
 
 Over HTTPS, Ferron does three things:
 
-1. It serves the dictionary at `<directory>.dictionary/<hash in hex>`, where `<directory>` is the part of the pattern up to the last `/` before the first `*`. For `/articles/*` that is `/articles/.dictionary/<hash>`. The response carries `Use-As-Dictionary: match="<match>"` and `Cache-Control: public, max-age=31536000, immutable`, because the URL changes whenever the file does. It may itself get ordinary compression.
+1. It serves the dictionary at `<directory>.dictionary/<hash in hex>-<pattern id>`, where `<directory>` is the part of the pattern up to the last `/` before the first `*`, and `<pattern id>` is the first 16 hex digits of the SHA-256 of the pattern. For `/articles/*` that is `/articles/.dictionary/<hash>-<pattern id>`. The pattern id gives one file configured under two patterns two URLs, each answering with its own pattern. The response carries `Use-As-Dictionary: match="<match>"` and `Cache-Control: private, max-age=31536000, immutable`. The URL changes whenever the file does, so browsers can keep it. It is `private` because the dictionary may be served after authentication, and a shared cache must not hand it to later clients. It may itself get ordinary compression.
 2. It adds `Link: <dictionary URL>; rel="compression-dictionary"` to compressible responses on matching paths, so the browser fetches the dictionary when idle.
 3. When a request on a matching path sends `Available-Dictionary` with the dictionary's hash, it compresses the response with `dcz` or `dcb` against it.
 
@@ -160,7 +160,7 @@ With `If-None-Match`, Ferron checks both the base ETag and the compressed varian
 
 ## Vary header
 
-When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding. With `precompressed_dictionaries`, Ferron also adds `Available-Dictionary`, as RFC 9842 section 6.2 requires, and `Sec-Fetch-Mode` and `Sec-Fetch-Site`, because the fetch metadata check reads them. A shared cache then cannot give a delta to a request that Ferron would have refused one. `compression_dictionary` adds the same three names to compressed responses on paths its pattern matches, over HTTPS.
+When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding. With `precompressed_dictionaries`, Ferron also adds `Available-Dictionary`, as RFC 9842 section 6.2 requires, and `Sec-Fetch-Mode` and `Sec-Fetch-Site`, because the fetch metadata check reads them. A shared cache then cannot give a delta to a request that Ferron would have refused one. `compression_dictionary` adds the same three names, and `Origin`, to responses on paths its pattern matches, over HTTPS, whichever coding Ferron picks, identity included. `Origin` is there because the check for a cross-origin `cors` request compares it with the response's `Access-Control-Allow-Origin`.
 
 ## Browser compatibility
 

@@ -145,18 +145,24 @@ pub(crate) fn check_len(file: &str, len: u64) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// The path a dictionary is served at: `.dictionary/<hex hash>` in the
-/// directory part of the pattern's literal prefix. For `/articles/*` that
-/// is `/articles/.dictionary/<hex>`. Every request a `location` block
-/// covering the pattern sees also reaches this path, and the hash in it
-/// changes whenever the file does.
+/// The path a dictionary is served at:
+/// `.dictionary/<content hash>-<pattern id>` in the directory part of the
+/// pattern's literal prefix. For `/articles/*` that is
+/// `/articles/.dictionary/<hex>-<id>`. Every request a `location` block
+/// covering the pattern sees also reaches this path. The content hash
+/// changes whenever the file does. The pattern id, the first 16 hex digits
+/// of the pattern's SHA-256, keeps apart one file configured under two
+/// patterns in the same directory: each URL answers with its own
+/// `Use-As-Dictionary` pattern.
 pub(crate) fn dictionary_url(pattern: &MatchPattern, hash: &DictionaryHash) -> String {
     let prefix = pattern.literal_prefix();
     let directory = prefix
         .rfind('/')
         .and_then(|slash| prefix.get(..=slash))
         .unwrap_or("/");
-    format!("{directory}.dictionary/{hash}")
+    let pattern_hash = DictionaryHash::of_content(pattern.as_str().as_bytes()).to_string();
+    let pattern_id = pattern_hash.get(..16).unwrap_or(&pattern_hash);
+    format!("{directory}.dictionary/{hash}-{pattern_id}")
 }
 
 /// Every configured dictionary, keyed by the entry's file and pattern as
@@ -359,15 +365,23 @@ mod tests {
             global.dictionary.hash,
             DictionaryHash::of_content(b"shared template")
         );
+        let pattern_id = |pattern: &str| {
+            DictionaryHash::of_content(pattern.as_bytes()).to_string()[..16].to_owned()
+        };
         assert_eq!(
             global.url,
-            format!("/.dictionary/{}", global.dictionary.hash)
+            format!(
+                "/.dictionary/{}-{}",
+                global.dictionary.hash,
+                pattern_id("/*.html")
+            )
         );
         assert_eq!(
             nested.link,
             format!(
-                "</articles/.dictionary/{}>; rel=\"compression-dictionary\"",
-                nested.dictionary.hash
+                "</articles/.dictionary/{}-{}>; rel=\"compression-dictionary\"",
+                nested.dictionary.hash,
+                pattern_id("/articles/*")
             )
         );
         assert_eq!(nested.use_as_dictionary, r#"match="/articles/*""#);
@@ -421,10 +435,23 @@ mod tests {
     fn the_url_sits_in_the_patterns_literal_directory() {
         let hash = DictionaryHash::of_content(b"template");
         let url = |pattern: &str| dictionary_url(&MatchPattern::parse(pattern).unwrap(), &hash);
-        assert_eq!(url("/articles/*"), format!("/articles/.dictionary/{hash}"));
-        assert_eq!(url("/a/b*"), format!("/a/.dictionary/{hash}"));
-        assert_eq!(url("/a/*/b/*"), format!("/a/.dictionary/{hash}"));
-        assert_eq!(url("/*.html"), format!("/.dictionary/{hash}"));
-        assert_eq!(url("/page"), format!("/.dictionary/{hash}"));
+        let id = |pattern: &str| {
+            DictionaryHash::of_content(pattern.as_bytes()).to_string()[..16].to_owned()
+        };
+        for (pattern, directory) in [
+            ("/articles/*", "/articles/"),
+            ("/a/b*", "/a/"),
+            ("/a/*/b/*", "/a/"),
+            ("/*.html", "/"),
+            ("/page", "/"),
+        ] {
+            assert_eq!(
+                url(pattern),
+                format!("{directory}.dictionary/{hash}-{}", id(pattern)),
+                "{pattern}"
+            );
+        }
+        // SHA-256("/articles/*") starts with these 16 hex digits.
+        assert_eq!(id("/articles/*").len(), 16);
     }
 }

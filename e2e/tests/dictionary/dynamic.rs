@@ -36,6 +36,25 @@ fn template(seed: u64, len: usize) -> Vec<u8> {
     text
 }
 
+/// `<directory>.dictionary/<content hash>-<first 16 hex digits of the
+/// pattern's SHA-256>`.
+fn dictionary_path(directory: &str, hash: &[u8], pattern: &str) -> String {
+    let pattern_hash = hex(&Sha256::digest(pattern.as_bytes()));
+    format!(
+        "{directory}.dictionary/{}-{}",
+        hex(hash),
+        &pattern_hash[..16]
+    )
+}
+
+/// RFC 9842 section 6.2 and section 9.3.3 headers, plus `Origin`, which the
+/// dynamic check compares with `Access-Control-Allow-Origin`.
+fn assert_dynamic_vary(headers: &HeaderMap) {
+    assert_dictionary_vary(headers);
+    let vary = header(headers, "vary").to_ascii_lowercase();
+    assert!(vary.split(", ").any(|name| name == "origin"), "{vary}");
+}
+
 struct Fixture {
     ferron: ContainerAsync<GenericImage>,
     _backend: ContainerAsync<GenericImage>,
@@ -188,7 +207,7 @@ impl Fixture {
     }
 
     fn dictionary_path(&self) -> String {
-        format!("/.dictionary/{}", hex(&self.hash))
+        dictionary_path("/", &self.hash, PATTERN)
     }
 
     async fn base_url(&self, scheme: &str, port: u16) -> String {
@@ -204,7 +223,7 @@ impl Fixture {
     /// a streamed body, and that the body decodes to the page.
     fn assert_delta(&self, token: &str, headers: &HeaderMap, body: &[u8]) {
         assert_eq!(header(headers, "content-encoding"), token);
-        assert_dictionary_vary(headers);
+        assert_dynamic_vary(headers);
         assert_eq!(
             header(headers, "link"),
             format!(
@@ -316,7 +335,7 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
         let (status, _, response, body) = get(&client, https.clone(), &headers).await;
         assert_eq!(status, StatusCode::OK, "{case}");
         assert_eq!(header(&response, "content-encoding"), "zstd", "{case}");
-        assert_dictionary_vary(&response);
+        assert_dynamic_vary(&response);
         assert!(response.get("link").is_some(), "{case}");
         assert_eq!(
             zstd::decode_all(body.as_slice()).unwrap(),
@@ -324,6 +343,19 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
             "{case}"
         );
     }
+    // A client that accepts no coding gets the page as is, still keyed on
+    // the negotiation headers.
+    let identity = [
+        page.clone(),
+        offer.clone(),
+        ("accept-encoding", "identity".to_string()),
+    ];
+    let (status, _, response, body) = get(&client, https.clone(), &identity).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(response.get("content-encoding").is_none());
+    assert_dynamic_vary(&response);
+    assert_eq!(body, fixture.page);
+
     // Control: the same client and URL get dcz with a valid offer.
     let valid = [page.clone(), offer.clone(), accept.clone()];
     let (_, _, response, _) = get(&client, https, &valid).await;
@@ -378,7 +410,7 @@ async fn the_dictionary_is_served_at_its_link_url_over_https_only() {
     );
     assert_eq!(
         header(&response, "cache-control"),
-        "public, max-age=31536000, immutable"
+        "private, max-age=31536000, immutable"
     );
     assert!(response.get("content-encoding").is_none());
     assert_eq!(body, fixture.dictionary);
@@ -414,9 +446,9 @@ async fn the_dictionary_url_is_behind_the_same_authentication_as_its_location() 
     )
     .await;
     let url = format!(
-        "{}/admin/.dictionary/{}",
+        "{}{}",
         fixture.base_url("https", 443).await,
-        hex(&fixture.hash)
+        dictionary_path("/admin/", &fixture.hash, "/admin/*")
     );
     let client = client(Version::HTTP_11);
 
