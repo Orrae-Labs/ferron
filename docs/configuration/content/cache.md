@@ -152,6 +152,18 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Responses with `206 Partial Content` bypass the cache when the request has a `Range` header.
 - Built-in error responses generated after the main pipeline are not stored.
 
+### `Cache-Control` parsing
+
+Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
+
+- Every `Cache-Control` line of a request or response counts, as if the lines were joined with commas.
+- A directive argument can be a token or a quoted string, so `max-age="60"` means `max-age=60`. Commas inside a quoted string do not start a new directive.
+- Directive names are case-insensitive. A malformed element, such as `max-age = 60` with spaces around `=`, is skipped, and the rest of the line is still read.
+- When a directive appears more than once, the first occurrence counts.
+- A `max-age` or `s-maxage` value that is not a whole number of seconds makes the response stale, so it is revalidated before reuse. Values over 2147483648 seconds are capped at that value.
+- `no-cache="Set-Cookie"` (or `no-cache=Set-Cookie`) stores the response without the listed fields. `private="Set-Cookie"` is treated as plain `private`.
+- `Pragma: no-cache` on a request is used only when the request has no `Cache-Control` header (RFC 9111 section 5.4).
+
 ### Cache zones
 
 A zone decides which hosts share one physical cache store. There are three zone types:

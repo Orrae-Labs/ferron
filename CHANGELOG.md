@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **Spec-compliant `Cache-Control` parsing**: the cache split `Cache-Control` on every comma and skipped a whole line that held a non-ASCII byte. A directive inside a quoted string, such as `ext="a, no-store"`, counted as a directive, and a valid `no-store` next to `obs-text` was missed. Ferron now parses the field as RFC 9111 section 5.2 defines it. Request headers are read on every line, not only the first. `no-cache=Set-Cookie` (token form) and `private="Set-Cookie"` are now honored, where they were ignored before. Quoted `max-age="60"` is accepted, the first of duplicate directives wins, an invalid `max-age` makes the response stale, and `Pragma: no-cache` is ignored when the request has `Cache-Control`.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).

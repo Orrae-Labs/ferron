@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ferron_http::cache_control;
 use http::{header, HeaderMap, StatusCode};
 
 use crate::lscache::LiteSpeedCacheControl;
@@ -64,51 +65,29 @@ pub(crate) struct StandardCacheControl {
 }
 
 pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
-    let cache_control = headers
-        .get(header::CACHE_CONTROL)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    let pragma = headers
-        .get(header::PRAGMA)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
+    let cache_control = cache_control::parse_lines(headers.get_all(header::CACHE_CONTROL));
 
-    let mut max_age = None;
-    let mut min_fresh = None;
-    let mut only_if_cached = false;
+    // RFC 9111 section 4.2.1: with more than one value for a directive, the
+    // first occurrence is used.
+    // An invalid `max-age` asks for nothing older than zero seconds, the
+    // restrictive reading.
+    let max_age = first_lifetime(&cache_control, "max-age");
+    let min_fresh = first_delta_seconds(&cache_control, "min-fresh");
+    let only_if_cached = has_directive(&cache_control, "only-if-cached");
+    // `no-transform` is accepted and has no effect: Ferron never transforms
+    // stored responses. `max-stale` is not supported; without it, stale
+    // responses are not served to the request, which RFC 9111 allows.
 
-    for part in cache_control.split(',') {
-        let directive = part.trim();
-        if directive.is_empty() {
-            continue;
-        }
-        let lower = directive.to_ascii_lowercase();
-        match lower.as_str() {
-            "only-if-cached" => only_if_cached = true,
-            // `no-transform` is accepted and has no effect: Ferron never
-            // transforms stored responses.
-            "no-transform" => {}
-            _ => {
-                if let Some((name, value)) = lower.split_once('=') {
-                    match name.trim() {
-                        "max-age" => {
-                            if let Ok(seconds) = value.trim().parse::<u64>() {
-                                max_age = Some(Duration::from_secs(seconds));
-                            }
-                        }
-                        "min-fresh" => {
-                            if let Ok(seconds) = value.trim().parse::<u64>() {
-                                min_fresh = Some(Duration::from_secs(seconds));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
+    // RFC 9111 section 5.4: `Pragma: no-cache` counts only when the request
+    // has no `Cache-Control` field, and it means the same as
+    // `Cache-Control: no-cache`.
+    let pragma_no_cache = !headers.contains_key(header::CACHE_CONTROL)
+        && has_directive(
+            &cache_control::parse_lines(headers.get_all(header::PRAGMA)),
+            "no-cache",
+        );
 
-    if contains_token(cache_control, "no-store") {
+    if has_directive(&cache_control, "no-store") {
         // RFC 9111 section 5.2.1.5: request `no-store` forbids storing the
         // request and its response, but does not forbid serving a stored
         // response.
@@ -122,9 +101,9 @@ pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
         };
     }
 
-    if contains_token(cache_control, "no-cache")
-        || contains_token(cache_control, "max-age=0")
-        || contains_token(pragma, "no-cache")
+    if has_directive(&cache_control, "no-cache")
+        || max_age == Some(Duration::ZERO)
+        || pragma_no_cache
     {
         return RequestCachePolicy {
             allow_lookup: true,
@@ -315,87 +294,87 @@ pub fn evaluate_response_policy(
     }
 }
 
+/// The response directives of RFC 9111 section 5.2.2 that Ferron uses.
+///
+/// Directives that only restrict caching (`no-store`, `no-cache`, `private`,
+/// `must-revalidate`, `proxy-revalidate`) are honored even when they carry an
+/// argument they do not define, since ignoring them could store or serve
+/// what the origin forbade. `public` grants permission, so an unexpected
+/// argument makes it unrecognized and it is ignored (RFC 9111 section 5.2.3).
 pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
-    let mut parsed = StandardCacheControl::default();
-    for value in headers.get_all(header::CACHE_CONTROL) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        parse_no_cache_field_names(text, &mut parsed);
-        for part in text.split(',') {
-            let directive = part.trim();
-            if directive.is_empty() {
-                continue;
-            }
-            match directive.to_ascii_lowercase().as_str() {
-                "public" => parsed.public = true,
-                "private" => parsed.private = true,
-                "no-cache" => parsed.no_cache = true,
-                "no-store" => parsed.no_store = true,
-                "must-revalidate" => parsed.must_revalidate = true,
-                "proxy-revalidate" => parsed.proxy_revalidate = true,
-                _ => {
-                    if let Some((name, value)) = directive.split_once('=') {
-                        match name.trim().to_ascii_lowercase().as_str() {
-                            "max-age" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.max_age = Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            "s-maxage" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.s_maxage = Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            "stale-while-revalidate" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.stale_while_revalidate =
-                                        Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            "stale-if-error" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.stale_if_error = Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
+    let directives = cache_control::parse_lines(headers.get_all(header::CACHE_CONTROL));
+    let mut parsed = StandardCacheControl {
+        public: directives
+            .iter()
+            .any(|directive| directive.is("public") && directive.argument.is_none()),
+        // RFC 9111 section 5.2.2.7: the qualified form, `private="field"`,
+        // lets a shared cache store the rest of the response. Ferron treats
+        // it as unqualified, which is always allowed and never leaks the
+        // listed fields.
+        private: has_directive(&directives, "private"),
+        no_store: has_directive(&directives, "no-store"),
+        must_revalidate: has_directive(&directives, "must-revalidate"),
+        proxy_revalidate: has_directive(&directives, "proxy-revalidate"),
+        max_age: first_lifetime(&directives, "max-age"),
+        s_maxage: first_lifetime(&directives, "s-maxage"),
+        stale_while_revalidate: first_delta_seconds(&directives, "stale-while-revalidate"),
+        stale_if_error: first_delta_seconds(&directives, "stale-if-error"),
+        ..StandardCacheControl::default()
+    };
+    // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
+    // the response be stored without those fields. The argument is usually a
+    // quoted string, but the token form is valid for one name. An argument
+    // that names no field (`no-cache=""`) means unqualified `no-cache`.
+    for directive in directives
+        .iter()
+        .filter(|directive| directive.is("no-cache"))
+    {
+        let names = directive
+            .argument
+            .as_deref()
+            .map(cache_control::field_names)
+            .unwrap_or_default();
+        if names.is_empty() {
+            parsed.no_cache = true;
+        } else {
+            parsed.no_cache_field_names.extend(
+                names
+                    .into_iter()
+                    .map(|name| String::from_utf8_lossy(name).to_ascii_lowercase()),
+            );
         }
     }
     parsed
 }
 
-/// Extract field names from `no-cache="field-names"` directives.
-///
-/// RFC 9111 section 5.2.2.3: when the directive carries field names, the response
-/// may still be stored, but the stored copy must not include those fields. The
-/// quoted list can contain commas, so this runs before the header is split on
-/// commas. `no-cache=""` is treated like bare `no-cache`.
-fn parse_no_cache_field_names(text: &str, parsed: &mut StandardCacheControl) {
-    let lower = text.to_ascii_lowercase();
-    let mut rest = lower.as_str();
-    while let Some(start) = rest.find("no-cache=\"") {
-        let after = &rest[start + "no-cache=\"".len()..];
-        let Some(end) = after.find('"') else {
-            break;
-        };
-        let list = &after[..end];
-        let names: Vec<String> = list
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .collect();
-        if names.is_empty() {
-            parsed.no_cache = true;
-        } else {
-            parsed.no_cache_field_names.extend(names);
-        }
-        rest = &after[end + 1..];
-    }
+fn has_directive(directives: &[cache_control::Directive<'_>], name: &str) -> bool {
+    directives.iter().any(|directive| directive.is(name))
+}
+
+/// A freshness lifetime directive (`max-age`, `s-maxage`): the value of
+/// its first occurrence (RFC 9111 section 4.2.1). A first occurrence with a
+/// missing or invalid argument, such as `max-age=1.5`, gives zero, so the
+/// response is stale, as that section encourages; it does not fall back to
+/// a later occurrence, `Expires` or the heuristic.
+fn first_lifetime(directives: &[cache_control::Directive<'_>], name: &str) -> Option<Duration> {
+    let directive = directives.iter().find(|directive| directive.is(name))?;
+    Some(Duration::from_secs(directive.delta_seconds().unwrap_or(0)))
+}
+
+/// The `delta-seconds` value of the first `name` directive. A first
+/// occurrence whose argument is missing or not `delta-seconds` gives `None`
+/// rather than falling back to a later one. Used for directives whose
+/// absence is the restrictive reading: `stale-while-revalidate` and
+/// `stale-if-error` grant leeway, and `min-fresh` cannot be guessed.
+fn first_delta_seconds(
+    directives: &[cache_control::Directive<'_>],
+    name: &str,
+) -> Option<Duration> {
+    directives
+        .iter()
+        .find(|directive| directive.is(name))?
+        .delta_seconds()
+        .map(Duration::from_secs)
 }
 
 pub(crate) fn choose_ttl(
@@ -537,14 +516,6 @@ fn cacheable_by_default(status: StatusCode) -> bool {
         status.as_u16(),
         200 | 203 | 204 | 206 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501
     )
-}
-
-#[inline]
-fn contains_token(value: &str, token: &str) -> bool {
-    value
-        .split(',')
-        .map(str::trim)
-        .any(|directive| directive.eq_ignore_ascii_case(token))
 }
 
 #[cfg(test)]
