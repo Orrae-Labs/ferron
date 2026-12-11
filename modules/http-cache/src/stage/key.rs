@@ -129,22 +129,21 @@ pub(super) fn build_vary_rule(
     no_vary: bool,
 ) -> Result<Option<VaryRule>, PipelineError> {
     let mut header_names: AHashSet<HeaderName> = config.vary_headers.iter().cloned().collect();
-    for value in headers.get_all(http::header::VARY) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for token in text.split(',') {
-            let token = token.trim();
-            if token == "*" {
-                return Ok(None);
-            }
-            if token.is_empty() {
-                continue;
-            }
-            let name = HeaderName::from_bytes(token.as_bytes())
-                .map_err(|error| PipelineError::custom(error.to_string()))?;
-            header_names.insert(name);
+    // `Vary = #( "*" / field-name )` (RFC 9110 section 12.5.5), read from
+    // every line. `*` means the response varies on more than request
+    // fields, so it is not stored. An element that is neither `*` nor a
+    // field name leaves the cache unable to tell what the response varies
+    // on, so the response is not stored either, rather than being keyed on
+    // too few fields (or failing the request, as it did before).
+    for element in ferron_http::field_list::token_list_of_lines(headers.get_all(http::header::VARY))
+    {
+        if element == b"*" || !ferron_http::field_list::is_token(element) {
+            return Ok(None);
         }
+        let Ok(name) = HeaderName::from_bytes(element) else {
+            return Ok(None);
+        };
+        header_names.insert(name);
     }
     let mut header_names: Vec<_> = header_names.into_iter().collect();
     header_names.sort_by(|left, right| left.as_str().cmp(right.as_str()));
@@ -233,6 +232,48 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vary_names(lines: &[&[u8]]) -> Option<Vec<String>> {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(
+                http::header::VARY,
+                http::HeaderValue::from_bytes(line).unwrap(),
+            );
+        }
+        let config = CacheConfig::default();
+        let vary = crate::lscache::LiteSpeedVary::default();
+        build_vary_rule(&headers, &config, &vary, false)
+            .unwrap()
+            .map(|rule| {
+                rule.header_names
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect()
+            })
+    }
+
+    #[test]
+    fn vary_follows_rfc_9110() {
+        // Every line, case-insensitive names, OWS and empty elements.
+        assert_eq!(
+            vary_names(&[b" Accept-Encoding ,, ", b"\tx-device"]),
+            Some(vec!["accept-encoding".to_owned(), "x-device".to_owned()])
+        );
+        // `*` anywhere, on any line, means not stored.
+        assert_eq!(vary_names(&[b"accept-encoding", b" * "]), None);
+        // A line with obs-text is no longer skipped: the response cannot be
+        // keyed correctly, so it is not stored.
+        assert_eq!(vary_names(&[b"accept-encoding, caf\xe9"]), None);
+        // A quote does not hide what follows it: the response is not stored
+        // because `"x` is not a field name, not because the parser lost track.
+        assert_eq!(vary_names(&[b"\"x, accept-encoding"]), None);
+        // An element that is not a field name: not stored, and no error.
+        for invalid in [&b"accept encoding"[..], b"\"accept-encoding\"", b"a/b"] {
+            assert_eq!(vary_names(&[invalid]), None, "{invalid:?}");
+        }
+        assert_eq!(vary_names(&[]), Some(Vec::new()));
+    }
 
     #[test]
     fn vary_rule_records_no_vary_opt_out() {

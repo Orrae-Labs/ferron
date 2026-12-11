@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **Spec-compliant `Vary` parsing in the cache**: a `Vary` line with a non-UTF-8 byte was skipped, so the response was keyed on too few headers, and an element that is not a header name failed the request. `Vary` is now read as a token list on every line (RFC 9110 section 12.5.5), and a response whose `Vary` names something that is not a header name is not stored.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).
