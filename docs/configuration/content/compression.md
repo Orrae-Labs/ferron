@@ -144,8 +144,8 @@ Each dictionary-compressed response loads the dictionary into a new encoder, whi
 | Brotli    | `br`               | `.br`             | `-br`, `-dynamic-br` for dynamic responses         | Quality 4, window 17, block 18                 |
 | gzip      | `gzip`             | `.gz`             | `-gzip`, `-dynamic-gzip` for dynamic responses     | Quality 4                                      |
 | Deflate   | `deflate`          | `.deflate`        | `-deflate`, `-dynamic-deflate` for dynamic responses | Quality 4                                    |
-| Zstandard with a dictionary | `dcz` | `.<hash>.dcz` | `-precompress-dcz-<hash>`, `-dynamic-dcz` for dynamic responses | Level 4 for dynamic responses; window covers the dictionary |
-| Brotli with a dictionary | `dcb` | `.<hash>.dcb` | `-precompress-dcb-<hash>`, `-dynamic-dcb` for dynamic responses | Quality 4 for dynamic responses; window covers the dictionary |
+| Zstandard with a dictionary | `dcz` | `.<hash>.dcz` | `-precompress-dcz-<hash>`, `-dynamic-dcz-<hash in hex>` for dynamic responses | Level 4 for dynamic responses; window covers the dictionary |
+| Brotli with a dictionary | `dcb` | `.<hash>.dcb` | `-precompress-dcb-<hash>`, `-dynamic-dcb-<hash in hex>` for dynamic responses | Quality 4 for dynamic responses; window covers the dictionary |
 
 ## ETag handling
 
@@ -155,7 +155,7 @@ Ferron changes the ETag so each encoding has a distinct validator.
 - Pre-compressed sidecar files get their own ETag, derived from the sidecar metadata.
 - Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`.
 - A dynamic response whose ETag is not a valid entity tag, such as `abc123` without quotes, loses the ETag when it is compressed.
-- Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"`.
+- Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"` for a static file and `W/"abc123-dynamic-dcz-<hash in hex>"` for a dynamic response.
 
 With `If-None-Match`, Ferron checks both the base ETag and the compressed variant before it returns `304 Not Modified`. A dictionary delta ETag never matches, so revalidating a delta gets a full `200` response.
 

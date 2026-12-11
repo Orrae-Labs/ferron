@@ -218,14 +218,10 @@ fn a_client_holding_the_dictionary_gets_dcz() {
     );
     let response = fixture.respond(&mut ctx, &[]);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["dcz"]);
-    // A distinct validator per coding. The exact form follows the module's
-    // `-dynamic-<coding>` suffix rule for every coding, so it is not pinned
-    // here.
-    let etag = header_text(&response, header::ETAG);
-    assert_eq!(etag.len(), 1);
-    assert!(
-        etag[0].starts_with("\"v1") && etag[0].contains("-dynamic-dcz"),
-        "{etag:?}"
+    // A distinct validator per coding and per dictionary.
+    assert_eq!(
+        header_text(&response, header::ETAG),
+        [format!("\"v1-dynamic-dcz-{}\"", fixture.hash)]
     );
     assert!(response.headers().get(header::CONTENT_LENGTH).is_none());
     // RFC 9842 section 6.2, plus the headers section 9.3.3 reads.
@@ -270,8 +266,10 @@ fn the_client_weight_can_choose_dcb() {
     );
     let response = fixture.respond(&mut ctx, &[]);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["dcb"]);
-    let etag = header_text(&response, header::ETAG);
-    assert!(etag[0].contains("-dynamic-dcb"), "{etag:?}");
+    assert_eq!(
+        header_text(&response, header::ETAG),
+        [format!("\"v1-dynamic-dcb-{}\"", fixture.hash)]
+    );
 }
 
 #[test]

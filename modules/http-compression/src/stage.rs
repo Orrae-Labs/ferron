@@ -343,7 +343,11 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                                 .unwrap_or(u64::MAX)
                         });
                     let token = delta.coding.token();
-                    prepare_encoded_parts(&mut parts, &format!("-dynamic-{token}"), token, true);
+                    // Deltas against different dictionaries are different
+                    // bodies, so the hash is part of the validator.
+                    let etag_suffix =
+                        format!("-dynamic-{token}-{}", delta.dictionary.dictionary.hash);
+                    prepare_encoded_parts(&mut parts, &etag_suffix, token, true);
                     let body = delta::compress_with_dictionary(
                         body,
                         Arc::clone(&delta.dictionary.dictionary),

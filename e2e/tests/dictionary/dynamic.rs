@@ -219,9 +219,32 @@ impl Fixture {
         format!("{scheme}://localhost:{port}")
     }
 
+    /// The backend's ETag for the page, from a response with no coding.
+    async fn identity_etag(&self) -> String {
+        let url = format!("{}{PAGE_PATH}", self.base_url("https", 443).await);
+        let headers = [
+            self.page_header(),
+            ("accept-encoding", "identity".to_string()),
+        ];
+        let (status, _, response, _) = get(&client(Version::HTTP_11), url, &headers).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(response.get("content-encoding").is_none());
+        let etag = header(&response, "etag").to_string();
+        assert!(etag.starts_with("W/\"") && etag.ends_with('"'), "{etag}");
+        etag
+    }
+
+    /// `identity_etag` with `suffix` inside its quotes.
+    fn encoded_etag(identity_etag: &str, suffix: &str) -> String {
+        let tag = identity_etag
+            .strip_suffix('"')
+            .unwrap_or_else(|| panic!("{identity_etag}"));
+        format!("{tag}{suffix}\"")
+    }
+
     /// Asserts a `dcz` or `dcb` response: the headers RFC 9842 requires,
     /// a streamed body, and that the body decodes to the page.
-    fn assert_delta(&self, token: &str, headers: &HeaderMap, body: &[u8]) {
+    fn assert_delta(&self, token: &str, identity_etag: &str, headers: &HeaderMap, body: &[u8]) {
         assert_eq!(header(headers, "content-encoding"), token);
         assert_dynamic_vary(headers);
         assert_eq!(
@@ -231,8 +254,14 @@ impl Fixture {
                 self.dictionary_path()
             )
         );
-        let etag = header(headers, "etag");
-        assert!(etag.contains(&format!("-dynamic-{token}")), "{etag}");
+        // One validator per coding and dictionary, inside the quotes.
+        assert_eq!(
+            header(headers, "etag"),
+            Self::encoded_etag(
+                identity_etag,
+                &format!("-dynamic-{token}-{}", hex(&self.hash))
+            )
+        );
         // Encoded while streaming, so the length is not known up front.
         assert!(headers.get("content-length").is_none());
         assert_eq!(decode(token, body, &self.dictionary, &self.hash), self.page);
@@ -244,6 +273,7 @@ impl Fixture {
 #[tokio::test]
 async fn dcz_over_http_1_1_and_http_2() {
     let fixture = Fixture::new("dcz-h1-h2").await;
+    let identity_etag = fixture.identity_etag().await;
     let url = format!("{}{PAGE_PATH}", fixture.base_url("https", 443).await);
     let headers = [
         fixture.page_header(),
@@ -255,13 +285,14 @@ async fn dcz_over_http_1_1_and_http_2() {
             get(&client(version), url.clone(), &headers).await;
         assert_eq!(status, StatusCode::OK, "{version:?}");
         assert_eq!(served_version, version);
-        fixture.assert_delta("dcz", &response, &body);
+        fixture.assert_delta("dcz", &identity_etag, &response, &body);
     }
 }
 
 #[tokio::test]
 async fn dcz_over_http_3() {
     let fixture = Fixture::new("dcz-h3").await;
+    let identity_etag = fixture.identity_etag().await;
     let port = fixture
         .ferron
         .get_host_port_ipv4(ContainerPort::Udp(443))
@@ -274,12 +305,13 @@ async fn dcz_over_http_3() {
     ];
     let (status, response, body) = get_h3(port, PAGE_PATH, &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcz", &response, &body);
+    fixture.assert_delta("dcz", &identity_etag, &response, &body);
 }
 
 #[tokio::test]
 async fn dcb_when_only_brotli_is_accepted() {
     let fixture = Fixture::new("dcb").await;
+    let identity_etag = fixture.identity_etag().await;
     let url = format!("{}{PAGE_PATH}", fixture.base_url("https", 443).await);
     let headers = [
         fixture.page_header(),
@@ -288,12 +320,14 @@ async fn dcb_when_only_brotli_is_accepted() {
     ];
     let (status, _, response, body) = get(&client(Version::HTTP_11), url, &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcb", &response, &body);
+    fixture.assert_delta("dcb", &identity_etag, &response, &body);
 }
 
 #[tokio::test]
 async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
     let fixture = Fixture::new("fallback").await;
+    let identity_etag = fixture.identity_etag().await;
+    let zstd_etag = Fixture::encoded_etag(&identity_etag, "-dynamic-zstd");
     let https = format!("{}{PAGE_PATH}", fixture.base_url("https", 443).await);
     let client = client(Version::HTTP_11);
     let page = fixture.page_header();
@@ -335,6 +369,7 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
         let (status, _, response, body) = get(&client, https.clone(), &headers).await;
         assert_eq!(status, StatusCode::OK, "{case}");
         assert_eq!(header(&response, "content-encoding"), "zstd", "{case}");
+        assert_eq!(header(&response, "etag"), zstd_etag, "{case}");
         assert_dynamic_vary(&response);
         assert!(response.get("link").is_some(), "{case}");
         assert_eq!(
@@ -353,6 +388,7 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
     let (status, _, response, body) = get(&client, https.clone(), &identity).await;
     assert_eq!(status, StatusCode::OK);
     assert!(response.get("content-encoding").is_none());
+    assert_eq!(header(&response, "etag"), identity_etag);
     assert_dynamic_vary(&response);
     assert_eq!(body, fixture.page);
 
@@ -366,6 +402,7 @@ async fn requests_that_must_not_get_dictionary_compression_fall_back_to_zstd() {
     let (status, _, response, body) = get(&client, http, &valid).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(header(&response, "content-encoding"), "zstd");
+    assert_eq!(header(&response, "etag"), zstd_etag);
     assert!(response.get("link").is_none());
     assert_eq!(
         header(&response, "vary").to_ascii_lowercase(),
