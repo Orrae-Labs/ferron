@@ -180,8 +180,10 @@ pub fn evaluate_response_policy(
     litespeed_override_cache_control: bool,
 ) -> ResponseCacheDecision {
     let standard = parse_standard_cache_control(headers);
-    let litespeed_overrides_response_policy =
-        litespeed_override_cache_control && ls_control.is_some();
+    // Only a LiteSpeed field that decides policy replaces the standard rules;
+    // otherwise the origin's `private`, `no-store` and lifetimes stay.
+    let litespeed_overrides_response_policy = litespeed_override_cache_control
+        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
 
     if (!litespeed_overrides_response_policy && standard.no_store)
         || ls_control.is_some_and(|control| control.no_store)
@@ -489,7 +491,8 @@ pub(crate) fn recalculate_freshness(
     litespeed_override_cache_control: bool,
 ) -> (Duration, Option<Duration>, Option<Duration>, bool) {
     let standard = parse_standard_cache_control(headers);
-    let litespeed_overrides = litespeed_override_cache_control && ls_control.is_some();
+    let litespeed_overrides = litespeed_override_cache_control
+        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
 
     // A stored entry whose merged headers carry no explicit freshness (for
     // example must-revalidate without a lifetime) becomes perpetually stale:

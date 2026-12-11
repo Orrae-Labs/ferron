@@ -64,7 +64,7 @@ fn token_list(value: &[u8]) -> Vec<&[u8]> {
 /// `value` without leading and trailing `OWS` (SP and HTAB, RFC 9110
 /// section 5.6.3).
 #[must_use]
-pub(crate) const fn trim_ows(value: &[u8]) -> &[u8] {
+pub const fn trim_ows(value: &[u8]) -> &[u8] {
     let mut value = value;
     while let [b' ' | b'\t', rest @ ..] = value {
         value = rest;
