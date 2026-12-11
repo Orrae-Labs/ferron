@@ -119,6 +119,8 @@ With `If-None-Match`, Ferron checks both the base ETag and the compressed varian
 
 When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding. With `precompressed_dictionaries`, Ferron also adds `Available-Dictionary`, as RFC 9842 section 6.2 requires, and `Sec-Fetch-Mode` and `Sec-Fetch-Site`, because the fetch metadata check reads them. A shared cache then cannot give a delta to a request that Ferron would have refused one.
 
+With `dynamic_compressed`, Ferron adds `Accept-Encoding` to `Vary` whenever it chooses a coding from `Accept-Encoding`, including when that choice is no compression, unless `Vary` already names it or is `*`.
+
 ## Browser compatibility
 
 Ferron handles browsers with known compression bugs:
