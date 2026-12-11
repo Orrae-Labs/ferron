@@ -452,18 +452,34 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
 /// Adds `Accept-Encoding` to `Vary` unless the field already names it or is
 /// `*`. `Vary` is a token list (RFC 9110 section 12.5.5) read from every
 /// line as bytes, so a second line or a non-UTF-8 element doesn't hide an
-/// existing `Accept-Encoding` or stop Ferron from adding one. The name goes
-/// on a line of its own, which means the same as joining it with a comma
-/// (section 5.3).
+/// existing `Accept-Encoding` or stop Ferron from adding one. The name is
+/// joined to the last line with a comma, which keeps the field one line
+/// when it was one (section 5.3).
 fn update_vary_header(headers: &mut http::HeaderMap) {
+    const NAME: &str = "Accept-Encoding";
     let already_varies = field_list::token_list_of_lines(headers.get_all(header::VARY))
         .iter()
-        .any(|element| *element == b"*" || element.eq_ignore_ascii_case(b"accept-encoding"));
-    if !already_varies {
-        headers.append(
-            header::VARY,
-            http::HeaderValue::from_static("Accept-Encoding"),
-        );
+        .any(|element| *element == b"*" || element.eq_ignore_ascii_case(NAME.as_bytes()));
+    if already_varies {
+        return;
+    }
+    let mut lines: Vec<http::HeaderValue> = headers.get_all(header::VARY).iter().cloned().collect();
+    let name = http::HeaderValue::from_static(NAME);
+    match lines.pop() {
+        None => lines.push(name),
+        Some(last) => {
+            match http::HeaderValue::from_bytes(&[last.as_bytes(), b", ", NAME.as_bytes()].concat())
+            {
+                Ok(joined) => lines.push(joined),
+                // Not reachable for a valid `last`; a line of its own means
+                // the same.
+                Err(_) => lines.extend([last, name]),
+            }
+        }
+    }
+    headers.remove(header::VARY);
+    for line in lines {
+        headers.append(header::VARY, line);
     }
 }
 
