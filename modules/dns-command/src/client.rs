@@ -96,26 +96,33 @@ impl DnsClient for CommandDnsClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     /// Write a helper script into a fresh unique temp dir.
     ///
     /// Each test gets its own directory so parallel test execution can never
     /// observe another test's script or log files. The returned `TempDir`
     /// must be kept alive for the duration of the test.
+    ///
+    /// A child `sh` writes the script, not this process. A file this process
+    /// held open for writing would be inherited by a child another test thread
+    /// forks at that moment, and until that child execs, running the script
+    /// fails with `ETXTBSY` ("Text file busy").
+    #[cfg(unix)]
     fn write_script(body: &str) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sh");
-        let mut file = std::fs::File::create(&path).unwrap();
-        writeln!(file, "#!/bin/sh").unwrap();
-        writeln!(file, "{body}").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&path, perms).unwrap();
-        }
+        let script_written = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#)
+            .arg(&path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(
+            script_written.success(),
+            "writing {} failed",
+            path.display()
+        );
         let program = path.to_string_lossy().to_string();
         (dir, program)
     }
