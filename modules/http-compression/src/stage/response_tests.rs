@@ -83,11 +83,17 @@ fn respond(
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
     headers.insert(header::ETAG, HeaderValue::from_static("\"v1\""));
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(PAGE.len()));
+    // A name's first entry replaces the default above; later entries add
+    // lines, so a test can send a field on several lines.
+    let mut sent = Vec::new();
     for (name, value) in response_headers {
-        headers.insert(
-            HeaderName::from_bytes(name.as_bytes()).unwrap(),
-            value.clone(),
-        );
+        let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
+        if sent.contains(&name) {
+            headers.append(name, value.clone());
+        } else {
+            headers.insert(name.clone(), value.clone());
+            sent.push(name);
+        }
     }
     ctx.res = Some(HttpResponse::Custom(response));
     block_on(stage.run_inverse(&mut ctx)).unwrap();
@@ -534,4 +540,68 @@ fn a_cache_control_field_that_cannot_be_read_whole_is_not_transformed() {
         )],
     );
     assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+}
+
+fn vary(response: &http::Response<Body>) -> Vec<&[u8]> {
+    response
+        .headers()
+        .get_all(header::VARY)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect()
+}
+
+#[test]
+fn an_identity_response_varies_on_accept_encoding() {
+    // RFC 9110 section 12.5.5: `Accept-Encoding` chose this body too, so a
+    // cache must not give it to clients that ask for a coding.
+    for request_headers in [&[][..], &[("accept-encoding", "identity")]] {
+        let response = respond(request_headers, StatusCode::OK, &[]);
+        assert_eq!(content_encoding(&response), None);
+        assert_eq!(vary(&response), [&b"Accept-Encoding"[..]]);
+    }
+}
+
+#[test]
+fn accept_encoding_is_added_to_vary_once() {
+    // Already named, in any case and next to other names: not added again.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_static("Origin, accept-encoding"))],
+    );
+    assert_eq!(vary(&response), [&b"Origin, accept-encoding"[..]]);
+    // `*` already varies on everything.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_static("*"))],
+    );
+    assert_eq!(vary(&response), [&b"*"[..]]);
+    // A non-UTF-8 element doesn't stop Ferron from adding it.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_bytes(b"x-caf\xe9").unwrap())],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+    assert_eq!(vary(&response), [&b"x-caf\xe9, Accept-Encoding"[..]]);
+}
+
+#[test]
+fn accept_encoding_joins_the_last_of_several_vary_lines() {
+    // Ferron has always joined the name to the existing field. Every earlier
+    // line is kept as sent and the name goes on the last one.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[
+            ("vary", HeaderValue::from_static("Origin")),
+            ("vary", HeaderValue::from_static("Cookie")),
+        ],
+    );
+    assert_eq!(
+        vary(&response),
+        [&b"Origin"[..], b"Cookie, Accept-Encoding"]
+    );
 }

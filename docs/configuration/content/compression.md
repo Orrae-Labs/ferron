@@ -145,6 +145,8 @@ example.com {
 }
 ```
 
+With `dynamic_compressed`, Ferron adds `Accept-Encoding` to `Vary` whenever it chooses a coding from `Accept-Encoding`, including when that choice is no compression, unless `Vary` already names it or is `*`.
+
 ## Browser compatibility
 
 Ferron handles browsers with known compression bugs:
