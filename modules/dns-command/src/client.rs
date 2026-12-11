@@ -94,9 +94,29 @@ impl DnsClient for CommandDnsClient {
 }
 
 #[cfg(test)]
+// Each `#[tokio::test]` runs on its own current-thread runtime, so holding the
+// std `SCRIPT_LOCK` guard across `.await` cannot deadlock another task.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::{RwLock, RwLockReadGuard};
+
+    /// Guards against `ETXTBSY` ("Text file busy") when spawning helper scripts.
+    ///
+    /// Tests run on parallel threads of one process. While one test holds its
+    /// script open for writing, another test may fork to spawn its own script;
+    /// the child inherits a copy of the writable descriptor until it calls
+    /// `exec`. If the first test then executes its script during that window,
+    /// the kernel refuses with `ETXTBSY`. Writing a script takes this lock
+    /// exclusively; spawning takes it shared, so no fork can happen while any
+    /// script is open for writing.
+    static SCRIPT_LOCK: RwLock<()> = RwLock::new(());
+
+    /// Hold this for as long as the test may spawn its helper script.
+    fn spawn_guard() -> RwLockReadGuard<'static, ()> {
+        SCRIPT_LOCK.read().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// Write a helper script into a fresh unique temp dir.
     ///
@@ -104,11 +124,15 @@ mod tests {
     /// observe another test's script or log files. The returned `TempDir`
     /// must be kept alive for the duration of the test.
     fn write_script(body: &str) -> (tempfile::TempDir, String) {
+        let _write_guard = SCRIPT_LOCK.write().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sh");
-        let mut file = std::fs::File::create(&path).unwrap();
-        writeln!(file, "#!/bin/sh").unwrap();
-        writeln!(file, "{body}").unwrap();
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            writeln!(file, "#!/bin/sh").unwrap();
+            writeln!(file, "{body}").unwrap();
+            file.sync_all().unwrap();
+        } // Close the writable descriptor before the lock is released.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -131,6 +155,7 @@ mod tests {
         ));
 
         let client = CommandDnsClient::new(script, 60);
+        let _spawn = spawn_guard();
         let record = DnsRecord {
             name: "_acme-challenge.example.com".to_string(),
             record_type: DnsRecordType::TXT,
@@ -159,6 +184,7 @@ mod tests {
         ));
 
         let client = CommandDnsClient::new(script, 60);
+        let _spawn = spawn_guard();
         client
             .delete_record("_acme-challenge.example.com", DnsRecordType::TXT)
             .await
@@ -174,6 +200,7 @@ mod tests {
     async fn non_zero_exit_is_an_error() {
         let (_script_dir, script) = write_script("exit 3");
         let client = CommandDnsClient::new(script, 60);
+        let _spawn = spawn_guard();
         let record = DnsRecord {
             name: "x.example.com".to_string(),
             record_type: DnsRecordType::TXT,
