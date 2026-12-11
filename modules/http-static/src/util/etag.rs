@@ -166,9 +166,120 @@ pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>>
     None
 }
 
+/// Whether the `If-None-Match` field lines list an entity tag whose opaque
+/// value is `opaque`, by weak comparison (RFC 9110 sections 8.8.3.2 and
+/// 13.1.2). The lines are parsed as one `#entity-tag` list. A line that is
+/// not a valid list, or a `*`, makes the whole field unusable here, so
+/// nothing matches; `*` on its own is answered before a representation is
+/// selected.
+pub fn if_none_match_lists<'a>(
+    lines: impl IntoIterator<Item = &'a HeaderValue>,
+    opaque: &str,
+) -> bool {
+    let mut listed = false;
+    for line in lines {
+        match entity_tag_opaques(line.as_bytes()) {
+            Some(opaques) => listed |= opaques.contains(&opaque.as_bytes()),
+            None => return false,
+        }
+    }
+    listed
+}
+
+/// The opaque values of an `#entity-tag` list line, or `None` if the line
+/// does not match the grammar. Empty list elements are allowed (RFC 9110
+/// section 5.6.1.2).
+fn entity_tag_opaques(line: &[u8]) -> Option<Vec<&[u8]>> {
+    let is_ows = |byte: u8| byte == b' ' || byte == b'\t';
+    // etagc = %x21 / %x23-7E / obs-text
+    let is_etagc = |byte: u8| byte == 0x21 || (0x23..=0x7e).contains(&byte) || byte >= 0x80;
+    let mut opaques = Vec::new();
+    let mut pos = 0;
+    loop {
+        while pos < line.len() && (is_ows(line[pos]) || line[pos] == b',') {
+            pos += 1;
+        }
+        if pos == line.len() {
+            return Some(opaques);
+        }
+        if line[pos..].starts_with(b"W/") {
+            pos += 2;
+        }
+        if line.get(pos) != Some(&b'"') {
+            return None;
+        }
+        pos += 1;
+        let start = pos;
+        while pos < line.len() && is_etagc(line[pos]) {
+            pos += 1;
+        }
+        if line.get(pos) != Some(&b'"') {
+            return None;
+        }
+        opaques.push(&line[start..pos]);
+        pos += 1;
+        while pos < line.len() && is_ows(line[pos]) {
+            pos += 1;
+        }
+        if pos < line.len() && line[pos] != b',' {
+            return None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lines(values: &[&'static [u8]]) -> Vec<HeaderValue> {
+        values
+            .iter()
+            .map(|value| HeaderValue::from_bytes(value).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn if_none_match_lists_uses_weak_comparison_across_lines() {
+        let tag = "abc-precompress-dcb-00ff";
+        assert!(if_none_match_lists(
+            &lines(&[b"W/\"abc-precompress-dcb-00ff\""]),
+            tag
+        ));
+        assert!(if_none_match_lists(
+            &lines(&[b"\"abc-precompress-dcb-00ff\""]),
+            tag
+        ));
+        assert!(if_none_match_lists(
+            &lines(&[b"\"x\"", b" , W/\"y,z\",  W/\"abc-precompress-dcb-00ff\" ,"]),
+            tag
+        ));
+        assert!(!if_none_match_lists(
+            &lines(&[b"W/\"abc-precompress-dcz-00ff\""]),
+            tag
+        ));
+        assert!(!if_none_match_lists(&lines(&[b"W/\"abc\""]), tag));
+        assert!(!if_none_match_lists(&lines(&[]), tag));
+    }
+
+    #[test]
+    fn if_none_match_lists_ignores_an_invalid_field() {
+        let tag = "abc";
+        for bad in [
+            &b"W/\"abc\", *"[..],
+            b"*",
+            b"W/\"abc\" W/\"def\"",
+            b"abc",
+            b"W/\"abc",
+            b"w/\"abc\"",
+            b"W/\"a\\\"bc\"",
+        ] {
+            assert!(!if_none_match_lists(&lines(&[bad]), tag), "{bad:?}");
+            assert!(
+                !if_none_match_lists(&lines(&[b"W/\"abc\"", bad]), tag),
+                "{bad:?}"
+            );
+        }
+    }
 
     #[test]
     fn split_etag_multiple() {
