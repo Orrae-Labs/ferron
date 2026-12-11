@@ -7,7 +7,9 @@ use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
 
 use std::io::Write as _;
 
-use crate::dictionary::{DeltaOutcome, DeltaReport, DictionarySources, PlainSizes, PreviousBuild};
+use crate::dictionary::{
+    DeltaOutcome, DeltaReport, DictionarySources, DirectoryIndexes, PlainSizes, PreviousBuild,
+};
 
 /// Default number of earlier versions to build deltas against.
 const DEFAULT_MAX_DICTIONARIES: &str = "3";
@@ -307,7 +309,7 @@ enum CompressError {
     /// cannot be compared with it.
     SidecarTooLarge { len: u64 },
     /// Building a dictionary delta failed.
-    Delta(dictionary::PathError),
+    Delta(dictionary::DeltaError),
     /// Writing the delta report to standard output failed.
     Report(std::io::Error),
 }
@@ -338,22 +340,22 @@ impl std::error::Error for CompressError {
 }
 
 /// Compresses an asset using multiple compression algorithms, then builds
-/// dictionary deltas when `dictionary_sources` is set.
+/// dictionary deltas when `dictionaries` is set.
 fn compress_asset(
     path: &PathBuf,
-    dictionary_sources: Option<&DictionarySources>,
+    dictionaries: Option<(&DictionarySources, &DirectoryIndexes)>,
 ) -> Result<(), CompressError> {
     compress_asset_gzip(path).map_err(CompressError::Sidecar)?;
     compress_asset_deflate(path).map_err(CompressError::Sidecar)?;
     compress_asset_brotli(path).map_err(CompressError::Sidecar)?;
     compress_asset_zstd(path).map_err(CompressError::Sidecar)?;
-    if let Some(sources) = dictionary_sources {
+    if let Some((sources, indexes)) = dictionaries {
         let plain_sizes = PlainSizes {
             zstd: sidecar_len(path, "zst")?,
             brotli: sidecar_len(path, "br")?,
         };
-        let reports =
-            dictionary::build_deltas(path, sources, plain_sizes).map_err(CompressError::Delta)?;
+        let reports = dictionary::build_deltas(path, sources, plain_sizes, indexes)
+            .map_err(CompressError::Delta)?;
         match write_delta_reports(path, &reports) {
             // Standard output was closed, as by `| head`. The deltas are
             // already written; only their report stops.
@@ -505,7 +507,7 @@ struct SourceConflict {
 #[derive(Debug)]
 enum CheckError {
     /// Reading an asset or its deltas failed.
-    Delta(dictionary::PathError),
+    Delta(dictionary::DeltaError),
     /// Writing the report to standard output failed.
     Report(std::io::Error),
 }
@@ -513,13 +515,21 @@ enum CheckError {
 /// `--check`: prints what is wrong with the existing deltas of `paths`, and
 /// returns how many of the findings are problems.
 fn run_check(paths: &[(PathBuf, DictionarySources)]) -> Result<usize, CheckError> {
+    let indexes = DirectoryIndexes::of_assets(
+        paths
+            .iter()
+            .map(|(path, sources)| (path.as_path(), sources)),
+    )
+    .map_err(|error| CheckError::Delta(error.into()))?;
     let mut problem_count = 0_usize;
     let mut stdout = std::io::stdout().lock();
     // Once standard output is closed, as by `| head`, the check goes on
     // without printing, so the exit status still counts every problem.
     let mut stdout_open = true;
     for (path, sources) in paths {
-        for finding in dictionary::check_deltas(path, sources).map_err(CheckError::Delta)? {
+        for finding in
+            dictionary::check_deltas(path, sources, &indexes).map_err(CheckError::Delta)?
+        {
             if stdout_open {
                 match writeln!(stdout, "{finding}") {
                     Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
@@ -632,14 +642,32 @@ fn main() {
         }
     };
 
+    // Each directory that assets look in is listed once, before any
+    // delta is built.
+    let indexes = if build_dictionaries {
+        let assets = paths
+            .iter()
+            .map(|(path, sources)| (path.as_path(), sources));
+        match DirectoryIndexes::of_assets(assets) {
+            Ok(indexes) => Some(indexes),
+            Err(err) => {
+                eprintln!("Error listing directories: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let indexes = indexes.as_ref();
+
     // Use multithreading with rayon for better CPU utilization,
     // so the assets get compressed faster.
     thread_pool.scope(move |scope| {
         for (path, sources) in paths {
             println!("Compressing asset at {}...", path.display());
             scope.spawn(move |_| {
-                let dictionary_sources = build_dictionaries.then_some(&sources);
-                if let Err(err) = compress_asset(&path, dictionary_sources) {
+                let dictionaries = indexes.map(|indexes| (&sources, indexes));
+                if let Err(err) = compress_asset(&path, dictionaries) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
                     std::process::exit(1);
                 }

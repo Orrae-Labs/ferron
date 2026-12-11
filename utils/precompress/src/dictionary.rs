@@ -6,6 +6,7 @@
 //! is written to `app.<new>.js.<sha256-hex of app.<old>.js>.dcz` (and
 //! `.dcb`), which is where the static file module looks for it.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -117,14 +118,19 @@ impl fmt::Display for CheckFinding {
 /// `plain_sizes` are the sizes of the asset compressed without a dictionary,
 /// with Zstandard and Brotli. A delta that is not smaller is not kept.
 ///
+/// `indexes` must come from [`DirectoryIndexes::of_assets`] with this asset
+/// and `sources` among its assets.
+///
 /// # Errors
 ///
-/// Returns an I/O error naming the path that failed.
+/// Returns an I/O error naming the path that failed, or
+/// [`DeltaError::NotIndexed`] if `indexes` lacks a directory.
 pub fn build_deltas(
     asset: &Path,
     sources: &DictionarySources,
     plain_sizes: PlainSizes,
-) -> Result<Vec<DeltaReport>, PathError> {
+    indexes: &DirectoryIndexes,
+) -> Result<Vec<DeltaReport>, DeltaError> {
     let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
         return Ok(Vec::new());
     };
@@ -133,7 +139,7 @@ pub fn build_deltas(
     }
     let content = fs::read(asset).map_err(|source| PathError::new(asset, source))?;
     let content_hash = DictionaryHash::of_content(&content);
-    let dictionaries = load_dictionaries(asset, file_name, sources)?;
+    let dictionaries = load_dictionaries(asset, file_name, sources, indexes)?;
 
     let mut reports = Vec::new();
     for dictionary in dictionaries
@@ -178,15 +184,18 @@ impl PlainSizes {
     }
 }
 
-/// Checks the deltas of `asset` without writing anything.
+/// Checks the deltas of `asset` without writing anything. `indexes` is as
+/// for [`build_deltas`].
 ///
 /// # Errors
 ///
-/// Returns an I/O error naming the path that failed.
+/// Returns an I/O error naming the path that failed, or
+/// [`DeltaError::NotIndexed`] if `indexes` lacks a directory.
 pub fn check_deltas(
     asset: &Path,
     sources: &DictionarySources,
-) -> Result<Vec<CheckFinding>, PathError> {
+    indexes: &DirectoryIndexes,
+) -> Result<Vec<CheckFinding>, DeltaError> {
     let Some(file_name) = asset.file_name().and_then(|name| name.to_str()) else {
         return Ok(Vec::new());
     };
@@ -194,22 +203,28 @@ pub fn check_deltas(
         return Ok(Vec::new());
     }
     let asset_modified = modified(asset)?;
-    let deltas = existing_deltas(asset, file_name)?;
+    let deltas = indexes
+        .get(asset_directory(asset))?
+        .deltas
+        .get(file_name)
+        .map_or(&[][..], Vec::as_slice);
     let mut findings = Vec::new();
-    if deltas.is_empty() && !find_earlier_versions(asset, file_name, sources)?.is_empty() {
+    if deltas.is_empty() && !find_earlier_versions(asset, file_name, sources, indexes)?.is_empty() {
         findings.push(CheckFinding::NoDeltas {
             asset: asset.to_path_buf(),
         });
     }
-    for (delta, hash_in_name, coding) in deltas {
-        if modified(&delta)? < asset_modified {
+    for delta in deltas {
+        if modified(&delta.path)? < asset_modified {
             findings.push(CheckFinding::Stale {
-                delta: delta.clone(),
+                delta: delta.path.clone(),
             });
         }
-        let header = read_prefix(&delta, coding.header_len())?;
-        if coding.parse_header(&header) != Ok(hash_in_name) {
-            findings.push(CheckFinding::HeaderMismatch { delta });
+        let header = read_prefix(&delta.path, delta.coding.header_len())?;
+        if delta.coding.parse_header(&header) != Ok(delta.hash) {
+            findings.push(CheckFinding::HeaderMismatch {
+                delta: delta.path.clone(),
+            });
         }
     }
     Ok(findings)
@@ -243,15 +258,189 @@ impl std::error::Error for PathError {
     }
 }
 
+/// Why deltas could not be built or checked.
+#[derive(Debug)]
+pub enum DeltaError {
+    Io(PathError),
+    /// The [`DirectoryIndexes`] passed in did not list this directory, so
+    /// the asset was not among the assets it was built from.
+    NotIndexed {
+        directory: PathBuf,
+    },
+}
+
+impl From<PathError> for DeltaError {
+    fn from(error: PathError) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl fmt::Display for DeltaError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(formatter),
+            Self::NotIndexed { directory } => write!(
+                formatter,
+                "{}: directory was not indexed",
+                directory.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeltaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::NotIndexed { .. } => None,
+        }
+    }
+}
+
+/// The directories that assets look in for earlier versions and deltas,
+/// each listed once however many assets it holds.
+#[derive(Debug, Default)]
+pub struct DirectoryIndexes {
+    by_directory: HashMap<PathBuf, DirectoryIndex>,
+}
+
+impl DirectoryIndexes {
+    /// Lists every directory that a versioned asset among `assets` looks in:
+    /// its own, and the matching directory of the previous build.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error naming the directory that could not be listed.
+    /// A previous build need not have a directory; a missing one is empty.
+    pub fn of_assets<'a>(
+        assets: impl IntoIterator<Item = (&'a Path, &'a DictionarySources)>,
+    ) -> Result<Self, PathError> {
+        let mut by_directory = HashMap::new();
+        for (asset, sources) in assets {
+            let is_versioned = asset
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(VersionedName::parse)
+                .is_some();
+            if !is_versioned {
+                continue;
+            }
+            for (directory, role) in version_directories(asset, sources) {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    by_directory.entry(directory)
+                {
+                    let index = DirectoryIndex::read(slot.key(), role)?;
+                    slot.insert(index);
+                }
+            }
+        }
+        Ok(Self { by_directory })
+    }
+
+    fn get(&self, directory: &Path) -> Result<&DirectoryIndex, DeltaError> {
+        self.by_directory
+            .get(directory)
+            .ok_or_else(|| DeltaError::NotIndexed {
+                directory: directory.to_path_buf(),
+            })
+    }
+}
+
+/// The versioned files and delta sidecars in one directory.
+#[derive(Debug, Default)]
+struct DirectoryIndex {
+    /// Regular files with a version in their name, keyed by the text
+    /// before and after the version ([`VersionedName::is_same_asset_as`]).
+    versions: HashMap<(String, String), Vec<VersionedFile>>,
+    /// Delta sidecars, keyed by the file name of the asset they encode,
+    /// sorted by path.
+    deltas: HashMap<String, Vec<ExistingDelta>>,
+}
+
+#[derive(Debug)]
+struct VersionedFile {
+    version: String,
+    path: PathBuf,
+}
+
+/// A delta sidecar, with the hash and coding from its name.
+#[derive(Debug)]
+struct ExistingDelta {
+    path: PathBuf,
+    hash: DictionaryHash,
+    coding: DictionaryCoding,
+}
+
+impl DirectoryIndex {
+    fn read(directory: &Path, role: VersionDirectory) -> Result<Self, PathError> {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match role {
+                VersionDirectory::Asset => return Err(PathError::new(directory, error)),
+                VersionDirectory::PreviousBuild => return Ok(Self::default()),
+            },
+            Err(error) => return Err(PathError::new(directory, error)),
+        };
+        let mut index = Self::default();
+        for entry in entries {
+            let entry = entry.map_err(|source| PathError::new(directory, source))?;
+            let path = entry.path();
+            let is_file = entry
+                .file_type()
+                .map_err(|source| PathError::new(&path, source))?
+                .is_file();
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if let Some((asset_name, hash, coding)) = parse_delta_name(&name) {
+                index
+                    .deltas
+                    .entry(asset_name.to_owned())
+                    .or_default()
+                    .push(ExistingDelta {
+                        path: path.clone(),
+                        hash,
+                        coding,
+                    });
+            }
+            if let Some(versioned) = VersionedName::parse(&name).filter(|_| is_file) {
+                index
+                    .versions
+                    .entry((versioned.prefix().to_owned(), versioned.suffix().to_owned()))
+                    .or_default()
+                    .push(VersionedFile {
+                        version: versioned.version().to_owned(),
+                        path,
+                    });
+            }
+        }
+        for deltas in index.deltas.values_mut() {
+            deltas.sort_by(|left, right| left.path.cmp(&right.path));
+        }
+        Ok(index)
+    }
+}
+
+/// Splits a delta sidecar name, `<asset>.<sha256 hex>.<dcz|dcb>`, into the
+/// asset's file name, the hash and the coding.
+fn parse_delta_name(name: &str) -> Option<(&str, DictionaryHash, DictionaryCoding)> {
+    let (rest, token) = name.rsplit_once('.')?;
+    let coding = DictionaryCoding::from_token(token)?;
+    let (asset_name, hex) = rest.rsplit_once('.')?;
+    let hash = hex.parse::<DictionaryHash>().ok()?;
+    Some((asset_name, hash, coding))
+}
+
 /// Earlier versions of the asset, newest first, at most
 /// `sources.max_dictionaries`, with duplicate content dropped.
 fn load_dictionaries(
     asset: &Path,
     file_name: &str,
     sources: &DictionarySources,
-) -> Result<Vec<Dictionary>, PathError> {
+    indexes: &DirectoryIndexes,
+) -> Result<Vec<Dictionary>, DeltaError> {
     let mut dictionaries: Vec<Dictionary> = Vec::new();
-    for path in find_earlier_versions(asset, file_name, sources)? {
+    for path in find_earlier_versions(asset, file_name, sources, indexes)? {
         if dictionaries.len() == sources.max_dictionaries {
             break;
         }
@@ -283,11 +472,46 @@ fn find_earlier_versions(
     asset: &Path,
     file_name: &str,
     sources: &DictionarySources,
-) -> Result<Vec<PathBuf>, PathError> {
+    indexes: &DirectoryIndexes,
+) -> Result<Vec<PathBuf>, DeltaError> {
     let Some(current) = VersionedName::parse(file_name) else {
         return Ok(Vec::new());
     };
     let asset_modified = modified(asset)?;
+    let same_asset = (current.prefix().to_owned(), current.suffix().to_owned());
+    let mut candidates = Vec::new();
+    for (directory, role) in version_directories(asset, sources) {
+        let Some(versions) = indexes.get(&directory)?.versions.get(&same_asset) else {
+            continue;
+        };
+        for other in versions {
+            if other.version == current.version() {
+                continue;
+            }
+            let candidate_modified = modified(&other.path)?;
+            let counts = match role {
+                VersionDirectory::Asset => candidate_modified <= asset_modified,
+                VersionDirectory::PreviousBuild => true,
+            };
+            if counts {
+                candidates.push((candidate_modified, other.path.clone()));
+            }
+        }
+    }
+    candidates.sort_by(|(left_time, left_path), (right_time, right_path)| {
+        right_time
+            .cmp(left_time)
+            .then_with(|| left_path.cmp(right_path))
+    });
+    Ok(candidates.into_iter().map(|(_time, path)| path).collect())
+}
+
+/// The directories to look in for other versions of `asset`: its own, and
+/// the matching directory of the previous build when there is one.
+fn version_directories(
+    asset: &Path,
+    sources: &DictionarySources,
+) -> Vec<(PathBuf, VersionDirectory)> {
     let directory = asset_directory(asset);
     let mut directories = vec![(directory.to_path_buf(), VersionDirectory::Asset)];
     if let Some(previous_build) = &sources.previous_build {
@@ -298,47 +522,7 @@ fn find_earlier_versions(
             ));
         }
     }
-
-    let mut candidates = Vec::new();
-    for (directory, role) in directories {
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            // A previous build need not have this directory.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(PathError::new(&directory, error)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|source| PathError::new(&directory, source))?;
-            let path = entry.path();
-            let is_other_version = entry
-                .file_name()
-                .to_str()
-                .and_then(VersionedName::parse)
-                .is_some_and(|other| {
-                    other.is_same_asset_as(&current) && other.version() != current.version()
-                });
-            let is_file = entry
-                .file_type()
-                .map_err(|source| PathError::new(&path, source))?
-                .is_file();
-            if is_other_version && is_file {
-                let candidate_modified = modified(&path)?;
-                let counts = match role {
-                    VersionDirectory::Asset => candidate_modified <= asset_modified,
-                    VersionDirectory::PreviousBuild => true,
-                };
-                if counts {
-                    candidates.push((candidate_modified, path));
-                }
-            }
-        }
-    }
-    candidates.sort_by(|(left_time, left_path), (right_time, right_path)| {
-        right_time
-            .cmp(left_time)
-            .then_with(|| left_path.cmp(right_path))
-    });
-    Ok(candidates.into_iter().map(|(_time, path)| path).collect())
+    directories
 }
 
 /// A directory that [`find_earlier_versions`] looks in.
@@ -358,40 +542,6 @@ pub fn asset_directory(asset: &Path) -> &Path {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     }
-}
-
-/// Delta sidecars that exist for `asset`, with the hash and coding from
-/// their names.
-fn existing_deltas(
-    asset: &Path,
-    file_name: &str,
-) -> Result<Vec<(PathBuf, DictionaryHash, DictionaryCoding)>, PathError> {
-    let directory = asset_directory(asset);
-    let entries = fs::read_dir(directory).map_err(|source| PathError::new(directory, source))?;
-    let mut deltas = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| PathError::new(directory, source))?;
-        let name = entry.file_name();
-        let Some(rest) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(file_name))
-            .and_then(|rest| rest.strip_prefix('.'))
-        else {
-            continue;
-        };
-        let Some((hex, token)) = rest.split_once('.') else {
-            continue;
-        };
-        let (Ok(hash), Some(coding)) = (
-            hex.parse::<DictionaryHash>(),
-            DictionaryCoding::from_token(token),
-        ) else {
-            continue;
-        };
-        deltas.push((entry.path(), hash, coding));
-    }
-    deltas.sort_by(|(left, ..), (right, ..)| left.cmp(right));
-    Ok(deltas)
 }
 
 /// Encodes `content` against `dictionary`, header included.
@@ -591,6 +741,24 @@ mod tests {
         new
     }
 
+    /// [`build_deltas`] with the directories it needs indexed as they are
+    /// now.
+    fn build(
+        asset: &Path,
+        sources: &DictionarySources,
+        plain_sizes: PlainSizes,
+    ) -> Result<Vec<DeltaReport>, DeltaError> {
+        let indexes = DirectoryIndexes::of_assets([(asset, sources)])?;
+        build_deltas(asset, sources, plain_sizes, &indexes)
+    }
+
+    /// [`check_deltas`] with the directories it needs indexed as they are
+    /// now.
+    fn check(asset: &Path, sources: &DictionarySources) -> Result<Vec<CheckFinding>, DeltaError> {
+        let indexes = DirectoryIndexes::of_assets([(asset, sources)])?;
+        check_deltas(asset, sources, &indexes)
+    }
+
     fn sources() -> DictionarySources {
         DictionarySources {
             previous_build: None,
@@ -673,7 +841,7 @@ mod tests {
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, &new).expect("write new");
 
-        let reports = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        let reports = build(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2);
 
         let old_hash = DictionaryHash::of_content(&old);
@@ -730,7 +898,7 @@ mod tests {
         fs::write(&stale, b"old delta").expect("write stale");
 
         let tiny_plain = PlainSizes { zstd: 1, brotli: 1 };
-        let reports = build_deltas(&asset, &sources(), tiny_plain).expect("built");
+        let reports = build(&asset, &sources(), tiny_plain).expect("built");
 
         assert_eq!(reports.len(), 2);
         assert!(reports
@@ -747,7 +915,7 @@ mod tests {
         let content = pseudo_random(CONTENT_LEN, 1);
         let plain = directory.path().join("app.js");
         fs::write(&plain, &content).expect("write");
-        assert!(build_deltas(&plain, &sources(), ANY_DELTA_IS_SMALLER)
+        assert!(build(&plain, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
 
@@ -756,7 +924,7 @@ mod tests {
         fs::write(directory.path().join(OLD_NAME), &content).expect("write old");
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, &content).expect("write new");
-        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
     }
@@ -787,7 +955,7 @@ mod tests {
             previous_build: None,
             max_dictionaries: 2,
         };
-        let reports = build_deltas(&asset, &limited, ANY_DELTA_IS_SMALLER).expect("built");
+        let reports = build(&asset, &limited, ANY_DELTA_IS_SMALLER).expect("built");
 
         let mut dictionaries: Vec<String> = reports
             .iter()
@@ -809,7 +977,7 @@ mod tests {
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
 
-        let reports = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        let reports = build(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2, "one dcz and one dcb");
     }
 
@@ -830,12 +998,12 @@ mod tests {
             .expect("set mtime");
 
         // The old version is the asset now; the new one is newer than it.
-        assert!(build_deltas(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
+        assert!(build(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
         // Control: the new version still builds against the old one.
         assert_eq!(
-            build_deltas(
+            build(
                 &directory.path().join(NEW_NAME),
                 &sources(),
                 ANY_DELTA_IS_SMALLER
@@ -876,7 +1044,7 @@ mod tests {
             }),
             max_dictionaries: 3,
         };
-        let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
+        let reports = build(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2);
         assert!(reports.iter().all(|report| report.dictionary == restored));
 
@@ -887,7 +1055,7 @@ mod tests {
             &sibling,
             SystemTime::now() + std::time::Duration::from_secs(60),
         );
-        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
     }
@@ -912,16 +1080,88 @@ mod tests {
             }),
             max_dictionaries: 3,
         };
-        let reports = build_deltas(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
+        let reports = build(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2);
         assert!(reports
             .iter()
             .all(|report| report.dictionary == previous.path().join("js").join(OLD_NAME)));
 
         // Control: without --previous there is nothing to build against.
-        assert!(build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
             .expect("built")
             .is_empty());
+    }
+
+    #[test]
+    fn indexes_each_directory_once_and_only_for_versioned_assets() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let nested = directory.path().join("js");
+        let unversioned = directory.path().join("plain");
+        fs::create_dir(&nested).expect("mkdir");
+        fs::create_dir(&unversioned).expect("mkdir");
+        let assets = [
+            directory.path().join("app.0000aaaa.js"),
+            directory.path().join("app.1111bbbb.js"),
+            directory.path().join("vendor.2222cccc.js"),
+            nested.join("app.3333dddd.js"),
+            unversioned.join("app.js"),
+        ];
+        let sources = sources();
+        let indexes =
+            DirectoryIndexes::of_assets(assets.iter().map(|asset| (asset.as_path(), &sources)))
+                .expect("indexed");
+        let mut listed_directories: Vec<&PathBuf> = indexes.by_directory.keys().collect();
+        listed_directories.sort();
+        assert_eq!(
+            listed_directories,
+            [&directory.path().to_path_buf(), &nested]
+        );
+    }
+
+    #[test]
+    fn refuses_an_asset_whose_directory_was_not_indexed() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let old = pseudo_random(CONTENT_LEN, 1);
+        fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
+        let asset = directory.path().join(NEW_NAME);
+        fs::write(&asset, edited(&old)).expect("write new");
+
+        let empty = DirectoryIndexes::default();
+        let refused = build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER, &empty);
+        assert!(
+            matches!(
+                &refused,
+                Err(DeltaError::NotIndexed { directory: refused_directory })
+                    if refused_directory.as_path() == directory.path()
+            ),
+            "{refused:?}"
+        );
+        // Control: the same asset with its directory indexed.
+        assert_eq!(
+            build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn parses_delta_names_into_asset_hash_and_coding() {
+        let hash = DictionaryHash::of_content(b"abc");
+        let dcz = sidecar_file_name(NEW_NAME, &hash, DictionaryCoding::Zstandard);
+        assert_eq!(
+            parse_delta_name(&dcz),
+            Some((NEW_NAME, hash, DictionaryCoding::Zstandard))
+        );
+        let dcb = sidecar_file_name(NEW_NAME, &hash, DictionaryCoding::Brotli);
+        assert_eq!(
+            parse_delta_name(&dcb),
+            Some((NEW_NAME, hash, DictionaryCoding::Brotli))
+        );
+        // Not deltas: another sidecar, a short hash, no asset name.
+        assert_eq!(parse_delta_name(&format!("{NEW_NAME}.br")), None);
+        assert_eq!(parse_delta_name(&format!("{NEW_NAME}.abc.dcz")), None);
+        assert_eq!(parse_delta_name(&format!("{hash}.dcz")), None);
     }
 
     #[test]
@@ -931,9 +1171,9 @@ mod tests {
         fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
-        build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        build(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
 
-        assert_eq!(check_deltas(&asset, &sources()).expect("checked"), []);
+        assert_eq!(check(&asset, &sources()).expect("checked"), []);
     }
 
     #[test]
@@ -944,7 +1184,7 @@ mod tests {
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
 
-        let findings = check_deltas(&asset, &sources()).expect("checked");
+        let findings = check(&asset, &sources()).expect("checked");
         assert_eq!(findings, [CheckFinding::NoDeltas { asset }]);
         // A build skips deltas that are not smaller, so this is a note.
         assert!(!findings.iter().any(CheckFinding::is_problem));
@@ -957,7 +1197,7 @@ mod tests {
         fs::write(directory.path().join(OLD_NAME), &old).expect("write old");
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, edited(&old)).expect("write new");
-        build_deltas(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
+        build(&asset, &sources(), ANY_DELTA_IS_SMALLER).expect("built");
         let old_hash = DictionaryHash::of_content(&old);
         let dcz = directory.path().join(sidecar_file_name(
             NEW_NAME,
@@ -989,7 +1229,7 @@ mod tests {
             .set_modified(later)
             .expect("set mtime");
 
-        let findings = check_deltas(&asset, &sources()).expect("checked");
+        let findings = check(&asset, &sources()).expect("checked");
         assert_eq!(
             findings,
             [
