@@ -36,7 +36,7 @@ A named host does not inherit `compressed` from the wildcard `*` host. It still 
 
 `dynamic_compressed [bool]` (`http-compression`) enables on-the-fly compression for dynamic bodies, such as reverse proxy, FastCGI, and CGI responses. Use it when a backend returns compressible text without compressing it itself. Default: `dynamic_compressed false`.
 
-Ferron never compresses `101 Switching Protocols`, `206 Partial Content` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged. A `206` body is a byte range of the uncompressed content, and its `Content-Range` counts uncompressed bytes, so it is passed through as is.
+Ferron never compresses `101 Switching Protocols` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged.
 
 ### Pre-compressed sidecar files
 
@@ -111,10 +111,9 @@ Ferron changes the ETag so each encoding has a distinct validator.
 - Pre-compressed sidecar files get their own ETag, derived from the sidecar metadata.
 - Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`.
 - A dynamic response whose ETag is not a valid entity tag, such as `abc123` without quotes or `"release 1"` with a space, loses the ETag when it is compressed. Bytes from 0x80 up are valid in an ETag and are kept.
-
 - Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"`.
 
-With `If-None-Match`, Ferron checks both the base ETag and the compressed variant before it returns `304 Not Modified`. A dictionary delta has its own ETag, which names its coding and dictionary. Ferron compares it after it picks the delta, so revalidating an unchanged delta with the same dictionary and coding returns `304`, and a tag for another dictionary or coding gets the full delta.
+With `If-None-Match`, Ferron checks both the base ETag and the compressed variant before it returns `304 Not Modified`. A dictionary delta has its own ETag, which names its coding and dictionary. When a request selects a delta, `If-None-Match` is compared with that ETag only: the delta's own ETag or `*` gives `304 Not Modified` (`412 Precondition Failed` for methods other than `GET` and `HEAD`), and the plain file's ETag or a tag for another dictionary or coding gets the full delta.
 
 ## Vary header
 

@@ -566,8 +566,15 @@ async fn a_range_request_gets_identity_bytes() {
     assert_eq!(body, fixture.new[..100]);
 }
 
+/// RFC 9110 section 13.1.2: `If-None-Match` is evaluated against the
+/// selected representation. With a usable offer that is the delta, so the
+/// delta's own ETag matches and the plain file's does not.
+///
+/// This replaces a test that expected a full `200` for the delta's own ETag,
+/// which pinned the bug: the precondition was checked before the delta was
+/// chosen.
 #[tokio::test]
-async fn revalidating_an_unchanged_delta_returns_304() {
+async fn revalidation_compares_with_the_selected_delta() {
     let fixture = Fixture::new().await;
     let url = format!("{}{NEW_PATH}", fixture.https_url().await);
     let client = client(Version::HTTP_11);
@@ -575,30 +582,68 @@ async fn revalidating_an_unchanged_delta_returns_304() {
         ("available-dictionary", fixture.available_dictionary()),
         ("accept-encoding", "dcz".to_string()),
     ];
-    let (_, _, first, _) = get(&client, url.clone(), &offer).await;
-    let etag = header(&first, "etag").to_string();
-
-    // The exact tag, alone or in a list, names the selected delta.
-    for if_none_match in [etag.clone(), format!("W/\"other\", {etag}")] {
+    let with = |etag: &str| {
         let mut headers = offer.clone();
-        headers.push(("if-none-match", if_none_match.clone()));
-        let (status, _, response, body) = get(&client, url.clone(), &headers).await;
+        headers.push(("if-none-match", etag.to_string()));
+        headers
+    };
+
+    let (_, _, first, _) = get(&client, url.clone(), &offer).await;
+    let delta_etag = header(&first, "etag").to_string();
+    let (_, _, plain, _) = get(&client, url.clone(), &[]).await;
+    let plain_etag = header(&plain, "etag").to_string();
+    assert_ne!(delta_etag, plain_etag);
+
+    // The delta's own ETag, alone or in a list, and `*`: not modified, with
+    // the delta's ETag.
+    for if_none_match in [
+        delta_etag.clone(),
+        format!("W/\"other\", {delta_etag}"),
+        "*".to_string(),
+    ] {
+        let (status, _, response, body) = get(&client, url.clone(), &with(&if_none_match)).await;
         assert_eq!(status, StatusCode::NOT_MODIFIED, "{if_none_match}");
-        assert_eq!(header(&response, "etag"), etag);
+        assert_eq!(header(&response, "etag"), delta_etag);
         assert_dictionary_vary(&response);
         assert!(body.is_empty());
     }
 
-    // The tag of the dcz delta doesn't name the dcb delta, so a client that
-    // now only accepts dcb gets the full dcb delta.
+    // The same condition on POST fails.
+    let mut post = client.post(url.clone());
+    for (name, value) in with(&delta_etag) {
+        post = post.header(name, value);
+    }
+    assert_eq!(
+        post.send().await.unwrap().status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+
+    // The plain file's ETag does not name the delta, so the delta is sent.
+    let (status, _, response, body) = get(&client, url.clone(), &with(&plain_etag)).await;
+    assert_eq!(status, StatusCode::OK);
+    fixture.assert_delta("dcz", &response, &body);
+
+    // The dcz delta's ETag does not name the dcb delta, so a client that now
+    // only accepts dcb gets the full dcb delta.
     let headers = [
         ("available-dictionary", fixture.available_dictionary()),
         ("accept-encoding", "dcb".to_string()),
-        ("if-none-match", etag.clone()),
+        ("if-none-match", delta_etag.clone()),
     ];
-    let (status, _, response, body) = get(&client, url, &headers).await;
+    let (status, _, response, body) = get(&client, url.clone(), &headers).await;
     assert_eq!(status, StatusCode::OK);
     fixture.assert_delta("dcb", &response, &body);
+
+    // Control: without an offer the plain file is selected, and its ETag
+    // matches.
+    let (status, _, response, _) = get(
+        &client,
+        url,
+        &[("if-none-match", plain_etag.clone())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&response, "etag"), plain_etag);
 }
 
 #[tokio::test]

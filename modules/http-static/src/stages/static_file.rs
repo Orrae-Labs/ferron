@@ -239,6 +239,124 @@ impl Stage<HttpFileContext> for StaticFileStage {
 
         let mdate = metadata.modified().ok();
 
+        let mut used_compression = Compression::Identity;
+        let mut precompressed_exts: Vec<&str> = Vec::new();
+        let mut compression_allowed = false;
+
+        if compression_possible {
+            let user_agent = request
+                .headers()
+                .get(header::USER_AGENT)
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or("");
+            let (broken_html, broken_compression) =
+                if let Some(rest) = user_agent.strip_prefix("Mozilla/4.") {
+                    if user_agent.contains(" MSIE ") {
+                        (false, false)
+                    } else {
+                        (
+                            true,
+                            matches!(rest.chars().nth(0), Some('0'))
+                                && matches!(rest.chars().nth(1), Some('6') | Some('7') | Some('8')),
+                        )
+                    }
+                } else {
+                    (false, false)
+                };
+
+            let is_text_html = content_type.as_deref() == Some("text/html");
+            let skip_compression = (is_text_html
+                && (broken_html || user_agent.starts_with("w3m/")))
+                || broken_compression;
+
+            compression_allowed = !skip_compression;
+            if !skip_compression {
+                if let Some(accept_enc) = request
+                    .headers()
+                    .get(header::ACCEPT_ENCODING)
+                    .and_then(|h| h.to_str().ok())
+                {
+                    // Had to use Box<dyn Iterator>, since impl Iterator wouldn't be allowed
+                    // in value bindings...
+                    let encs: Box<dyn Iterator<Item = std::collections::BTreeSet<String>>> =
+                        if accept_enc == "*" {
+                            Box::new(std::iter::once(std::collections::BTreeSet::from_iter(
+                                PREFERRED_CONTENT_ENCODING.iter().map(|s| (*s).to_owned()),
+                            )))
+                        } else {
+                            Box::new(parse_q_value_header_grouped(accept_enc).into_iter())
+                        };
+                    for enc in encs {
+                        let mut compression_found = false;
+                        for penc in PREFERRED_CONTENT_ENCODING {
+                            if enc.contains(*penc) {
+                                let compression = Compression::from_header_value(penc);
+                                if let Some(compression) = compression {
+                                    if !compression_found {
+                                        used_compression = compression;
+                                        compression_found = true;
+                                    }
+                                    if precompressed {
+                                        precompressed_exts
+                                            .push(compression.precompressed_ext().unwrap_or(""));
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if !precompressed && compression_found {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut delta: Option<SelectedDelta> = None;
+
+        // Chosen before the preconditions, which are evaluated against the
+        // selected representation (RFC 9110 section 13.1). A range request is
+        // served from the file itself, so it never selects a delta.
+        if dictionaries && compression_allowed && !request.headers().contains_key(header::RANGE) {
+            if let Some(offer) = delta_request(request.headers(), ctx.http.encrypted) {
+                let selected = match offer {
+                    Ok(offer) => {
+                        log_dictionary_field(
+                            ctx,
+                            "ferron.static.dictionary_hash",
+                            offer.hash.to_string(),
+                        );
+                        open_delta(
+                            &ctx.file_path,
+                            &ctx.file_root,
+                            file.symlink_mode(),
+                            mdate,
+                            &offer,
+                        )
+                        .await
+                    }
+                    Err(reason) => Err(reason),
+                };
+                match selected {
+                    Ok(selected) => {
+                        log_dictionary_field(
+                            ctx,
+                            "ferron.static.dictionary_encoding",
+                            selected.coding.token().to_owned(),
+                        );
+                        log_dictionary_field(
+                            ctx,
+                            "ferron.static.file_path_precompressed",
+                            selected.path.to_string_lossy().to_string(),
+                        );
+                        delta = Some(selected);
+                    }
+                    Err(reason) => log_dictionary_skip(ctx, reason),
+                }
+            }
+        }
+
         // If-Match -> If-Unmodified-Since -> If-None-Match -> If-Modified-Since
         // (RFC 7232 compliant order)
 
@@ -343,7 +461,54 @@ impl Stage<HttpFileContext> for StaticFileStage {
         }
 
         let mut had_if_none_match = false;
-        if let Some(etag) = &etag_value {
+        // With a delta selected, the condition is evaluated against the
+        // delta's own ETag only: the plain file's ETag or another coding's
+        // names a different representation.
+        if let (Some(etag), Some(delta)) = (&etag_value, &delta) {
+            if request.headers().contains_key(header::IF_NONE_MATCH) {
+                had_if_none_match = true;
+                let opaque = delta_etag_opaque(etag, delta);
+                if if_none_match_lists(request.headers().get_all(header::IF_NONE_MATCH), &opaque) {
+                    if !matches!(request.method(), &Method::GET | &Method::HEAD) {
+                        let header_map = build_etag_header_map(
+                            Some(etag),
+                            Some(vary_header),
+                            None,
+                            cache_control.as_deref(),
+                        );
+                        return respond_with_builtin(
+                            ctx,
+                            request,
+                            412,
+                            Some(header_map),
+                            "precondition_failed",
+                        );
+                    }
+                    let mut builder = Response::builder()
+                        .status(StatusCode::NOT_MODIFIED)
+                        .header(header::ETAG, construct_etag(&opaque, None, true))
+                        .header(header::VARY, vary_header);
+                    if let Some(cc) = cache_control.as_deref() {
+                        builder = builder.header(
+                            header::CACHE_CONTROL,
+                            HeaderValue::from_str(cc)
+                                .unwrap_or_else(|_| HeaderValue::from_static("")),
+                        );
+                    }
+                    let Ok(response) =
+                        builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
+                    else {
+                        return respond_with_build_failure(ctx, request);
+                    };
+                    ctx.http.req = Some(request);
+                    ctx.http.res = Some(HttpResponse::Custom(response));
+                    emit_static_response_metric(ctx, 304, "not_modified");
+                    ctx.get_span_attributes()
+                        .insert("http.response.status_code", TraceAttributeValue::I64(304));
+                    return Ok(false);
+                }
+            }
+        } else if let Some(etag) = &etag_value {
             if let Some(if_none_match) = request.headers().get(header::IF_NONE_MATCH) {
                 had_if_none_match = true;
                 if let Ok(val) = if_none_match.to_str() {
@@ -435,80 +600,6 @@ impl Stage<HttpFileContext> for StaticFileStage {
                     }
                     // RFC 9110 13.1.3: ignore
                     _ => {}
-                }
-            }
-        }
-
-        let mut used_compression = Compression::Identity;
-        let mut precompressed_exts: Vec<&str> = Vec::new();
-        let mut compression_allowed = false;
-
-        if compression_possible {
-            let user_agent = request
-                .headers()
-                .get(header::USER_AGENT)
-                .and_then(|h| h.to_str().ok())
-                .unwrap_or("");
-            let (broken_html, broken_compression) =
-                if let Some(rest) = user_agent.strip_prefix("Mozilla/4.") {
-                    if user_agent.contains(" MSIE ") {
-                        (false, false)
-                    } else {
-                        (
-                            true,
-                            matches!(rest.chars().nth(0), Some('0'))
-                                && matches!(rest.chars().nth(1), Some('6') | Some('7') | Some('8')),
-                        )
-                    }
-                } else {
-                    (false, false)
-                };
-
-            let is_text_html = content_type.as_deref() == Some("text/html");
-            let skip_compression = (is_text_html
-                && (broken_html || user_agent.starts_with("w3m/")))
-                || broken_compression;
-
-            compression_allowed = !skip_compression;
-            if !skip_compression {
-                if let Some(accept_enc) = request
-                    .headers()
-                    .get(header::ACCEPT_ENCODING)
-                    .and_then(|h| h.to_str().ok())
-                {
-                    // Had to use Box<dyn Iterator>, since impl Iterator wouldn't be allowed
-                    // in value bindings...
-                    let encs: Box<dyn Iterator<Item = std::collections::BTreeSet<String>>> =
-                        if accept_enc == "*" {
-                            Box::new(std::iter::once(std::collections::BTreeSet::from_iter(
-                                PREFERRED_CONTENT_ENCODING.iter().map(|s| (*s).to_owned()),
-                            )))
-                        } else {
-                            Box::new(parse_q_value_header_grouped(accept_enc).into_iter())
-                        };
-                    for enc in encs {
-                        let mut compression_found = false;
-                        for penc in PREFERRED_CONTENT_ENCODING {
-                            if enc.contains(*penc) {
-                                let compression = Compression::from_header_value(penc);
-                                if let Some(compression) = compression {
-                                    if !compression_found {
-                                        used_compression = compression;
-                                        compression_found = true;
-                                    }
-                                    if precompressed {
-                                        precompressed_exts
-                                            .push(compression.precompressed_ext().unwrap_or(""));
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if !precompressed && compression_found {
-                            break;
-                        }
-                    }
                 }
             }
         }
@@ -746,84 +837,10 @@ impl Stage<HttpFileContext> for StaticFileStage {
         }
 
         let mut is_precompressed_file = false;
-        let mut delta: Option<SelectedDelta> = None;
-
-        if dictionaries && compression_allowed {
-            if let Some(offer) = delta_request(request.headers(), ctx.http.encrypted) {
-                let selected = match offer {
-                    Ok(offer) => {
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.dictionary_hash",
-                            offer.hash.to_string(),
-                        );
-                        open_delta(
-                            &ctx.file_path,
-                            &ctx.file_root,
-                            file.symlink_mode(),
-                            mdate,
-                            &offer,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason),
-                };
-                match selected {
-                    Ok(selected) => {
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.dictionary_encoding",
-                            selected.coding.token().to_owned(),
-                        );
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.file_path_precompressed",
-                            selected.path.to_string_lossy().to_string(),
-                        );
-                        file_path.clone_from(&selected.path);
-                        file_length = selected.len;
-                        is_precompressed_file = true;
-                        delta = Some(selected);
-                    }
-                    Err(reason) => log_dictionary_skip(ctx, reason),
-                }
-            }
-        }
-
-        // The delta's ETag names its coding and dictionary, so it is only
-        // known once the delta is selected. An exact match then gets a 304
-        // (RFC 9110 section 13.1.2); a tag for another dictionary or coding
-        // does not, because it names a different representation.
-        let delta_etag = match (&etag_value, &delta) {
-            (Some(etag), Some(delta)) => Some(delta_etag_opaque(etag, delta)),
-            _ => None,
-        };
-        if let Some(delta_etag) = &delta_etag {
-            if matches!(request.method(), &Method::GET | &Method::HEAD)
-                && if_none_match_lists(request.headers().get_all(header::IF_NONE_MATCH), delta_etag)
-            {
-                let mut builder = Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header(header::ETAG, construct_etag(delta_etag, None, true))
-                    .header(header::VARY, vary_header);
-                if let Some(cc) = cache_control.as_deref() {
-                    builder = builder.header(
-                        header::CACHE_CONTROL,
-                        HeaderValue::from_str(cc).unwrap_or_else(|_| HeaderValue::from_static("")),
-                    );
-                }
-                let Ok(response) =
-                    builder.body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                else {
-                    return respond_with_build_failure(ctx, request);
-                };
-                ctx.http.req = Some(request);
-                ctx.http.res = Some(HttpResponse::Custom(response));
-                emit_static_response_metric(ctx, 304, "not_modified");
-                ctx.get_span_attributes()
-                    .insert("http.response.status_code", TraceAttributeValue::I64(304));
-                return Ok(false);
-            }
+        if let Some(selected) = &delta {
+            file_path.clone_from(&selected.path);
+            file_length = selected.len;
+            is_precompressed_file = true;
         }
 
         if precompressed && delta.is_none() {
@@ -887,8 +904,13 @@ impl Stage<HttpFileContext> for StaticFileStage {
             builder = builder.header(header::LAST_MODIFIED, httpdate::fmt_http_date(*mdate));
         }
 
-        if let Some(delta_etag) = &delta_etag {
-            builder = builder.header(header::ETAG, construct_etag(delta_etag, None, true));
+        if let (Some(etag), Some(delta)) = (&etag_value, &delta) {
+            // Distinct per coding and dictionary, so a client holding another
+            // representation does not get a 304 for this body.
+            builder = builder.header(
+                header::ETAG,
+                construct_etag(&delta_etag_opaque(etag, delta), None, true),
+            );
         } else if let Some(ref etag) = etag_value {
             let etag_suffix = used_compression.etag_suffix().unwrap_or("");
             let precompressed_suffix = if is_precompressed_file {
@@ -1039,6 +1061,12 @@ impl Stage<HttpFileContext> for StaticFileStage {
     }
 }
 
+/// The opaque ETag of a dictionary delta: the asset's ETag plus the coding
+/// and the dictionary hash, so each dictionary gets its own validator.
+fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
+    format!("{etag}-precompress-{}-{}", delta.coding.token(), delta.hash)
+}
+
 /// The `Vary` value for a static file response.
 ///
 /// `available_dictionary` adds `Available-Dictionary` (RFC 9842 section
@@ -1046,12 +1074,6 @@ impl Stage<HttpFileContext> for StaticFileStage {
 /// check also decides on them. `Origin` is not added: without the
 /// response's `Access-Control-Allow-Origin`, the check refuses every
 /// cross-origin `cors` request whatever its `Origin`.
-/// The opaque ETag of a dictionary delta: the asset's ETag plus the coding
-/// and the dictionary hash, so each dictionary gets its own validator.
-fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
-    format!("{etag}-precompress-{}-{}", delta.coding.token(), delta.hash)
-}
-
 const fn vary_value(etag: bool, accept_encoding: bool, available_dictionary: bool) -> &'static str {
     match (etag, accept_encoding, available_dictionary) {
         (true, true, true) => "Accept-Encoding, Available-Dictionary, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site",

@@ -167,21 +167,19 @@ pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>>
     None
 }
 
-/// Whether the `If-None-Match` field lines list an entity tag whose opaque
-/// value is `opaque`, by weak comparison (RFC 9110 sections 8.8.3.2 and
-/// 13.1.2). The lines are parsed as one `#entity-tag` list with
-/// [`ferron_http::entity_tag`]. A field that is not a valid list, or a `*`,
-/// is unusable here, so nothing matches; `*` on its own is answered before
-/// a representation is selected.
+/// Whether the `If-None-Match` field lines name the representation whose
+/// opaque tag is `opaque`: a listed entity tag matches by weak comparison
+/// (RFC 9110 sections 8.8.3.2 and 13.1.2), and `*` matches any current
+/// representation. The lines are parsed as one `#entity-tag` list with
+/// [`ferron_http::entity_tag`]; a field that is not a valid list matches
+/// nothing.
 pub fn if_none_match_lists<'a>(
     lines: impl IntoIterator<Item = &'a HeaderValue>,
     opaque: &str,
 ) -> bool {
     match EntityTagCondition::parse_lines(lines) {
-        Ok(Some(condition @ EntityTagCondition::Tags(_))) => {
-            condition.matches_weak(Some(opaque.as_bytes()))
-        }
-        Ok(Some(EntityTagCondition::Any) | None) | Err(InvalidEntityTagList) => false,
+        Ok(Some(condition)) => condition.matches_weak(Some(opaque.as_bytes())),
+        Ok(None) | Err(InvalidEntityTagList) => false,
     }
 }
 
@@ -217,6 +215,7 @@ mod tests {
         ));
         assert!(!if_none_match_lists(&lines(&[b"W/\"abc\""]), tag));
         assert!(!if_none_match_lists(&lines(&[]), tag));
+        assert!(if_none_match_lists(&lines(&[b"*"]), tag));
     }
 
     #[test]
@@ -224,7 +223,6 @@ mod tests {
         let tag = "abc";
         for bad in [
             &b"W/\"abc\", *"[..],
-            b"*",
             b"W/\"abc\" W/\"def\"",
             b"abc",
             b"W/\"abc",
