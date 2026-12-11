@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **Spec-compliant conditional requests from the cache**: `If-None-Match` split entity tags on every comma, although a tag may contain one, and read only the first line. A malformed field could still match. `If-None-Match: *` counted even when repeated or combined with tags. Now the field is parsed as RFC 9110 section 13.1.2 defines it, an invalid one never produces a `304`, and `*` counts only on its own. `If-Modified-Since` with several values is now ignored (section 13.1.3).
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).

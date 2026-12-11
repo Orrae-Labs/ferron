@@ -152,6 +152,8 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Responses with `206 Partial Content` bypass the cache when the request has a `Range` header.
 - Built-in error responses generated after the main pipeline are not stored.
 
+When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
+
 ### Cache zones
 
 A zone decides which hosts share one physical cache store. There are three zone types:
