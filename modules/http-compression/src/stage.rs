@@ -373,15 +373,18 @@ impl Stage<HttpContext> for DynamicCompressionStage {
     }
 }
 
-/// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
-/// an entity-tag (RFC 9110 section 8.8.3).
+/// `etag` as a weak tag with `suffix` added inside its quotes, or `None` when
+/// `etag` is not an entity-tag (RFC 9110 section 8.8.3).
+///
+/// A strong tag promises identical bytes (RFC 9110 section 8.8.1).
+/// Compression on the fly cannot keep that promise across encoder versions
+/// and levels, so the result is always weak, as for static files.
 fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
     let tag = EntityTag::parse(etag)?;
     if !suffix.bytes().all(entity_tag::is_etagc) {
         return None;
     }
-    let weak: &[u8] = if tag.is_weak() { b"W/" } else { b"" };
-    Some([weak, b"\"", tag.opaque(), suffix.as_bytes(), b"\""].concat())
+    Some([b"W/\"", tag.opaque(), suffix.as_bytes(), b"\""].concat())
 }
 
 /// Check if the client has known broken HTTP compression handling.

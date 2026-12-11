@@ -34,6 +34,7 @@
 
 - **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag (Ferron 2 put it inside the quotes). The suffix now goes inside the quotes (`"v1-dynamic-gzip"`). A backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
 - **Partial responses are no longer compressed**: a `206 Partial Content` response, for example from a proxied backend that handled a `Range` request, was compressed while its `Content-Range` still counted uncompressed bytes. Dynamic compression now passes `206` responses through unchanged.
+- **Weak ETags for dynamically compressed responses**: a strong backend ETag stayed strong after Ferron compressed the response, so `"v1"` became `"v1-dynamic-gzip"`. A strong ETag promises identical bytes (RFC 9110 section 8.8.1), which compression on the fly can't keep across Ferron versions and settings. It now becomes weak (`W/"v1-dynamic-gzip"`), as the documentation already showed and as static files already were. `If-None-Match` revalidation is unaffected. `If-Range` needs a strong ETag, so a range request with `If-Range` against a compressed ETag gets the full response.
 
 #### Precompression utility
 

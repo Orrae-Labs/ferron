@@ -101,11 +101,13 @@ fn content_encoding(response: &http::Response<Body>) -> Option<&[u8]> {
 #[test]
 fn the_coding_suffix_goes_inside_the_etag_quotes() {
     // RFC 9110 section 8.8.3: entity-tag = [ "W/" ] DQUOTE *etagc DQUOTE.
+    // The backend's tag is strong; the encoded one is weak (section 8.8.1:
+    // compression on the fly can't promise identical bytes).
     for (coding, expected) in [
-        ("gzip", &b"\"v1-dynamic-gzip\""[..]),
-        ("br", &b"\"v1-dynamic-br\""[..]),
-        ("zstd", &b"\"v1-dynamic-zstd\""[..]),
-        ("deflate", &b"\"v1-dynamic-deflate\""[..]),
+        ("gzip", &b"W/\"v1-dynamic-gzip\""[..]),
+        ("br", &b"W/\"v1-dynamic-br\""[..]),
+        ("zstd", &b"W/\"v1-dynamic-zstd\""[..]),
+        ("deflate", &b"W/\"v1-dynamic-deflate\""[..]),
     ] {
         let response = respond(&[("accept-encoding", coding)], StatusCode::OK, &[]);
         assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
@@ -129,13 +131,14 @@ fn an_etag_with_obs_text_keeps_its_bytes() {
         StatusCode::OK,
         &[("etag", HeaderValue::from_bytes(b"\"v\xe91\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"v\xe91-dynamic-gzip\""[..]));
+    assert_eq!(etag(&response), Some(&b"W/\"v\xe91-dynamic-gzip\""[..]));
 }
 
 #[test]
 fn each_coding_gets_its_own_entity_tag() {
     // RFC 9110 section 8.8.3: each content coding is a different
-    // representation, so each needs its own entity tag, still quoted.
+    // representation, so each needs its own entity tag, still quoted, and
+    // weak (section 8.8.1) because the encoded bytes are not promised.
     let codings = ["gzip", "br", "deflate", "zstd"];
     let tags: Vec<Vec<u8>> = codings
         .iter()
@@ -150,7 +153,10 @@ fn each_coding_gets_its_own_entity_tag() {
         })
         .collect();
     for (coding, tag) in codings.iter().zip(&tags) {
-        assert!(tag.starts_with(b"\"v1") && tag.ends_with(b"\""), "{coding}");
+        assert!(
+            tag.starts_with(b"W/\"v1") && tag.ends_with(b"\""),
+            "{coding}"
+        );
         assert_ne!(tag.as_slice(), b"\"v1\"", "{coding}");
     }
     let distinct: std::collections::BTreeSet<&Vec<u8>> = tags.iter().collect();
@@ -166,7 +172,10 @@ fn an_etag_with_the_edge_etagc_bytes_is_kept() {
         StatusCode::OK,
         &[("etag", HeaderValue::from_bytes(b"\"!#~\x80\xff\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"!#~\x80\xff-dynamic-gzip\""[..]));
+    assert_eq!(
+        etag(&response),
+        Some(&b"W/\"!#~\x80\xff-dynamic-gzip\""[..])
+    );
 }
 
 #[test]
