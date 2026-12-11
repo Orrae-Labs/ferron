@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
@@ -262,6 +262,44 @@ fn compress_asset(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// Where an asset's sidecars are written: the asset's own path with its
+/// directory resolved. Two inputs with the same key would write the same
+/// `.gz`, `.deflate`, `.br` and `.zst` files.
+///
+/// Only the directory is canonicalized. Sidecars go next to the name the
+/// asset was listed under, so a symbolic link to a file gets sidecars of its
+/// own and is a different asset from its target. A symbolic link to a
+/// directory, `.` and `..` all resolve to the same directory, and a bare file
+/// name is in the current directory.
+fn sidecar_key(path: &Path) -> PathBuf {
+    let canonical_parent = path
+        .parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .and_then(|parent| parent.canonicalize().ok());
+    match (canonical_parent, path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Drops every asset already listed, keeping the first entry for each
+/// sidecar location ([`sidecar_key`]), so overlapping arguments such as
+/// `dist dist/app.js` never schedule two jobs that write the same sidecars
+/// at once.
+fn without_duplicates(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(sidecar_key(path)))
+        .collect()
+}
+
 fn main() {
     let args = parse_arguments();
 
@@ -297,6 +335,10 @@ fn main() {
         });
     }
 
+    // Overlapping arguments list an asset more than once. Two jobs for one
+    // asset would truncate and write the same sidecars at the same time.
+    let paths = without_duplicates(paths);
+
     let thread_pool = match rayon::ThreadPoolBuilder::new()
         .num_threads(num_threads)
         .build()
@@ -321,4 +363,63 @@ fn main() {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_inputs_give_one_job_per_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let app = directory.path().join("app.js");
+        let other = directory.path().join("other.js");
+        std::fs::write(&app, b"x").expect("write");
+        std::fs::write(&other, b"x").expect("write");
+        let mut paths = get_paths(&directory.path().to_path_buf()).expect("listed");
+        paths.sort();
+        // `dist dist/app.js`, `dist/./app.js` and `../dist/other.js` name
+        // files the directory argument already listed.
+        paths.push(app.clone());
+        paths.push(directory.path().join(".").join("app.js"));
+        paths.push(
+            directory
+                .path()
+                .join("..")
+                .join(directory.path().file_name().expect("name"))
+                .join("other.js"),
+        );
+        assert_eq!(without_duplicates(paths), [app, other]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_is_its_own_asset_but_a_linked_directory_is_not() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let dist = directory.path().join("dist");
+        std::fs::create_dir(&dist).expect("mkdir");
+        let app = dist.join("app.js");
+        std::fs::write(&app, b"x").expect("write");
+        // Sidecars of `latest.js` are `latest.js.br` and so on, not those
+        // of `app.js`.
+        let latest = dist.join("latest.js");
+        std::os::unix::fs::symlink("app.js", &latest).expect("symlink");
+        // `public/app.js` and `dist/app.js` share their sidecars.
+        let public = directory.path().join("public");
+        std::os::unix::fs::symlink(&dist, &public).expect("symlink");
+        let paths = vec![
+            app.clone(),
+            latest.clone(),
+            public.join("app.js"),
+            public.join("latest.js"),
+        ];
+        assert_eq!(without_duplicates(paths), [app, latest]);
+    }
+
+    #[test]
+    fn a_bare_file_name_is_keyed_by_the_current_directory() {
+        let current = std::env::current_dir().expect("cwd");
+        assert_eq!(sidecar_key(Path::new("app.js")), current.join("app.js"));
+        assert_eq!(sidecar_key(Path::new("./app.js")), current.join("app.js"));
+    }
 }

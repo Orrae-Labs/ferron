@@ -44,6 +44,8 @@ Ferron never compresses `101 Switching Protocols` or `304 Not Modified` response
 
 A named host does not inherit `precompressed` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits from its host.
 
+The `ferron-precompress` utility writes these sidecar files for the files and directories you pass to it. When arguments overlap, such as `dist dist/app.js`, each file is compressed once.
+
 ```ferron
 example.com {
     root /srv/www/example
