@@ -343,6 +343,8 @@ fn an_etag_with_obs_text_keeps_its_bytes_and_gets_the_suffix() {
 
 #[test]
 fn a_partial_response_is_passed_through_unencoded() {
+    // RFC 9110 sections 14.4 and 15.3.7: `Content-Range` counts bytes of the
+    // selected representation, which an added coding would change.
     let fixture = Fixture::new();
     let offer = fixture.offer();
     let content_range = format!("bytes 0-{}/{}", PAGE.len() - 1, PAGE.len() * 2);
