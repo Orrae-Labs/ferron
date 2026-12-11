@@ -11,6 +11,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::cache_control;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use ferron_http::{HttpContext, HttpResponse};
@@ -276,6 +277,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
+        // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+        // content of a response marked `no-transform`, and adding a content
+        // coding is such a transformation (RFC 9110 section 7.7).
+        if has_no_transform(response.headers()) {
+            ctx.res = Some(HttpResponse::Custom(response));
+            return Ok(());
+        }
+
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -388,6 +397,20 @@ fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
 /// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
 const fn is_etagc(byte: u8) -> bool {
     matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff)
+}
+
+/// Whether any `Cache-Control` field line of `headers` holds the
+/// `no-transform` directive (RFC 9111 section 5.2.2.6), read with the RFC
+/// 9111 section 5.2 grammar so a `no-transform` inside a quoted string does
+/// not count and `obs-text` elsewhere on the line does not hide one.
+///
+/// The directive takes no argument. One sent with an argument anyway is
+/// still honored: skipping compression is always allowed, while
+/// compressing a response that forbids it is not.
+fn has_no_transform(headers: &http::HeaderMap) -> bool {
+    cache_control::parse_lines(headers.get_all(header::CACHE_CONTROL))
+        .iter()
+        .any(|directive| directive.is("no-transform"))
 }
 
 /// Check if the client has known broken HTTP compression handling.
@@ -525,6 +548,60 @@ compress!(compress_zstd, |reader| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_transform_is_found_in_any_cache_control_line() {
+        let mut headers = http::HeaderMap::new();
+        assert!(!has_no_transform(&headers));
+        headers.append(header::CACHE_CONTROL, "max-age=60".parse().unwrap());
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "no-transformed, private=\"x\"".parse().unwrap(),
+        );
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "public,  NO-TRANSFORM ".parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_is_found_next_to_obs_text() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_bytes(b"private=\"caf\xe9\", no-transform").unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_inside_a_quoted_string_is_not_a_directive() {
+        for value in [
+            r#"private="no-transform""#,
+            r#"private="x, no-transform""#,
+            r#"no-cache="a, \"b, no-transform""#,
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.append(header::CACHE_CONTROL, value.parse().unwrap());
+            assert!(!has_no_transform(&headers), "{value}");
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            r#"private="x, y", no-transform"#.parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_with_an_argument_is_still_honored() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(header::CACHE_CONTROL, "no-transform=1".parse().unwrap());
+        assert!(has_no_transform(&headers));
+    }
 
     #[test]
     fn test_has_broken_compression_netscape4_html() {

@@ -204,3 +204,34 @@ fn the_same_response_with_status_200_is_encoded() {
     );
     assert_eq!(content_encoding(&response), Some(&b"zstd"[..]));
 }
+
+#[test]
+fn a_no_transform_response_is_passed_through_unencoded() {
+    // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+    // content of a response marked `no-transform`.
+    for cache_control in [
+        "no-transform",
+        "max-age=60, NO-TRANSFORM",
+        "private=\"a, b\", no-transform",
+    ] {
+        let response = respond(
+            &[("accept-encoding", "gzip, br, zstd")],
+            StatusCode::OK,
+            &[("cache-control", HeaderValue::from_static(cache_control))],
+        );
+        assert_eq!(content_encoding(&response), None, "{cache_control}");
+        assert_eq!(etag(&response), Some(&b"\"v1\""[..]), "{cache_control}");
+        let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+        assert_eq!(body, PAGE, "{cache_control}");
+    }
+    // Inside a quoted string, `no-transform` is not a directive.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[(
+            "cache-control",
+            HeaderValue::from_static("private=\"no-transform\""),
+        )],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+}
