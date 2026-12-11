@@ -55,10 +55,33 @@ pub struct UncheckedOffer {
 /// be sent if the server has the dictionary with [`hash`](Self::hash).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionaryOffer {
+    hash: DictionaryHash,
+    codings: Vec<DictionaryCoding>,
+}
+
+impl DictionaryOffer {
+    /// An offer of the dictionary `hash` in `codings`, best first. `None`
+    /// when `codings` is empty, since an offer accepts at least one coding.
+    #[must_use]
+    pub fn new(hash: DictionaryHash, codings: Vec<DictionaryCoding>) -> Option<Self> {
+        if codings.is_empty() {
+            None
+        } else {
+            Some(Self { hash, codings })
+        }
+    }
+
     /// The dictionary the client holds.
-    pub hash: DictionaryHash,
+    #[must_use]
+    pub const fn hash(&self) -> &DictionaryHash {
+        &self.hash
+    }
+
     /// Accepted codings, best first. Never empty.
-    pub codings: Vec<DictionaryCoding>,
+    #[must_use]
+    pub const fn codings(&self) -> &[DictionaryCoding] {
+        self.codings.as_slice()
+    }
 }
 
 /// Reads the request headers that decide whether a dictionary-compressed
@@ -137,10 +160,7 @@ impl UncheckedOffer {
         {
             return Err(OfferRefusal::CrossOrigin);
         }
-        Ok(DictionaryOffer {
-            hash: self.hash,
-            codings: self.codings,
-        })
+        DictionaryOffer::new(self.hash, self.codings).ok_or(OfferRefusal::EncodingNotAccepted)
     }
 
     /// The dictionary the client holds.
@@ -196,10 +216,22 @@ mod tests {
         ];
         assert_eq!(
             offer(&request, true),
-            Some(Ok(DictionaryOffer {
-                hash: rfc_hash(),
-                codings: vec![DictionaryCoding::Zstandard, DictionaryCoding::Brotli],
-            }))
+            Some(Ok(DictionaryOffer::new(
+                rfc_hash(),
+                vec![DictionaryCoding::Zstandard, DictionaryCoding::Brotli]
+            )
+            .unwrap()))
+        );
+    }
+
+    #[test]
+    fn an_offer_needs_a_coding() {
+        assert_eq!(DictionaryOffer::new(rfc_hash(), Vec::new()), None);
+        // Control: one coding is enough.
+        assert_eq!(
+            DictionaryOffer::new(rfc_hash(), vec![DictionaryCoding::Brotli])
+                .map(|offer| offer.codings().to_vec()),
+            Some(vec![DictionaryCoding::Brotli])
         );
     }
 
@@ -212,10 +244,11 @@ mod tests {
         ];
         assert_eq!(
             offer(&request, true),
-            Some(Ok(DictionaryOffer {
-                hash: rfc_hash(),
-                codings: vec![DictionaryCoding::Brotli],
-            }))
+            Some(Ok(DictionaryOffer::new(
+                rfc_hash(),
+                vec![DictionaryCoding::Brotli]
+            )
+            .unwrap()))
         );
     }
 
@@ -290,10 +323,7 @@ mod tests {
         for allow_origin in &allowed {
             assert_eq!(
                 unchecked().check_origin(Some(allow_origin)),
-                Ok(DictionaryOffer {
-                    hash: rfc_hash(),
-                    codings: vec![DictionaryCoding::Zstandard],
-                }),
+                Ok(DictionaryOffer::new(rfc_hash(), vec![DictionaryCoding::Zstandard]).unwrap()),
                 "{allow_origin:?}"
             );
         }

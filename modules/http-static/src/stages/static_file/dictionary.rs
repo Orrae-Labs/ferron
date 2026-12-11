@@ -96,8 +96,8 @@ pub(super) async fn open_delta(
         return Err(SkipReason::NoSidecar);
     };
     let mut reason = SkipReason::NoSidecar;
-    for &coding in &request.codings {
-        let path = asset_path.with_file_name(sidecar_file_name(file_name, &request.hash, coding));
+    for &coding in request.codings() {
+        let path = asset_path.with_file_name(sidecar_file_name(file_name, request.hash(), coding));
         match open_sidecar(&path, root, symlink_mode, asset_modified, request, coding).await {
             Ok(file_and_len) => {
                 let (file, len) = file_and_len;
@@ -106,7 +106,7 @@ pub(super) async fn open_delta(
                     path,
                     len,
                     coding,
-                    hash: request.hash,
+                    hash: *request.hash(),
                 });
             }
             Err(this_reason) => {
@@ -153,7 +153,7 @@ async fn open_sidecar(
     }
     let header = read_prefix(&file, coding.header_len()).await?;
     match coding.parse_header(&header) {
-        Ok(hash) if hash == request.hash => Ok((file, metadata.len())),
+        Ok(hash) if hash == *request.hash() => Ok((file, metadata.len())),
         Ok(_) | Err(_) => Err(SkipReason::HeaderMismatch),
     }
 }
@@ -229,10 +229,11 @@ mod tests {
         ]);
         assert_eq!(
             delta_request(&request, true),
-            Some(Ok(DictionaryOffer {
-                hash: rfc_hash(),
-                codings: vec![DictionaryCoding::Zstandard, DictionaryCoding::Brotli],
-            }))
+            Some(Ok(DictionaryOffer::new(
+                rfc_hash(),
+                vec![DictionaryCoding::Zstandard, DictionaryCoding::Brotli]
+            )
+            .unwrap()))
         );
     }
 
@@ -323,10 +324,7 @@ mod tests {
             codings: &[DictionaryCoding],
             symlink_mode: SymlinkMode,
         ) -> Result<(PathBuf, u64, DictionaryCoding), SkipReason> {
-            let request = DictionaryOffer {
-                hash: rfc_hash(),
-                codings: codings.to_vec(),
-            };
+            let request = DictionaryOffer::new(rfc_hash(), codings.to_vec()).unwrap();
             open_delta(
                 &self.asset,
                 self.dir.path(),
@@ -508,10 +506,7 @@ mod tests {
         run(async {
             let fixture = Fixture::new();
             fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
-            let request = DictionaryOffer {
-                hash: rfc_hash(),
-                codings: ZSTANDARD.to_vec(),
-            };
+            let request = DictionaryOffer::new(rfc_hash(), ZSTANDARD.to_vec()).unwrap();
             let opened = open_delta(
                 &fixture.asset,
                 fixture.dir.path(),

@@ -325,7 +325,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
                         log_dictionary_field(
                             ctx,
                             "ferron.static.dictionary_hash",
-                            offer.hash.to_string(),
+                            offer.hash().to_string(),
                         );
                         open_delta(
                             &ctx.file_path,
