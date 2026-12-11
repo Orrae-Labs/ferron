@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **`Connection` options are always stripped from stored responses**: a `Connection` line with a non-UTF-8 byte was skipped, so the hop-by-hop fields it named were stored and replayed from the cache. `Connection` is now read as a token list on every line (RFC 9110 section 7.6.1), so one bad element can't hide the others.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).
