@@ -77,7 +77,7 @@ impl DictionaryHash {
     ///
     /// Returns an [`AvailableDictionaryError`] naming the first problem.
     pub fn from_available_dictionary(value: &[u8]) -> Result<Self, AvailableDictionaryError> {
-        let trimmed = value.trim_ascii_matches_space();
+        let trimmed = trim_space(value);
         let inner = trimmed
             .strip_prefix(b":")
             .and_then(|rest| rest.strip_suffix(b":"))
@@ -135,19 +135,14 @@ const fn lowercase_hex_digit(character: u8) -> Result<u8, HexError> {
 
 /// RFC 8941 section 4.2 strips leading and trailing SP only, not every
 /// ASCII whitespace byte.
-trait TrimSpace {
-    fn trim_ascii_matches_space(&self) -> &Self;
-}
-
-impl TrimSpace for [u8] {
-    fn trim_ascii_matches_space(&self) -> &Self {
-        let start = self.iter().position(|byte| *byte != b' ');
-        let end = self.iter().rposition(|byte| *byte != b' ');
-        match (start, end) {
-            (Some(start), Some(end)) => self.get(start..=end).unwrap_or_default(),
-            (None, _) | (_, None) => &[],
-        }
+const fn trim_space(mut value: &[u8]) -> &[u8] {
+    while let [b' ', rest @ ..] = value {
+        value = rest;
     }
+    while let [rest @ .., b' '] = value {
+        value = rest;
+    }
+    value
 }
 
 #[cfg(test)]
@@ -268,7 +263,7 @@ mod tests {
         );
     }
 
-    /// §6: every prefix and every single-byte change of a valid value
+    /// Every prefix and every single-byte change of a valid value
     /// returns a typed result without panicking, and only the full,
     /// unchanged value yields the original hash.
     #[test]
