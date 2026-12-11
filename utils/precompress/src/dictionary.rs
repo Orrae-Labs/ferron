@@ -280,15 +280,10 @@ fn find_earlier_versions(
     };
     let asset_modified = modified(asset)?;
     // (directory, whether it is the previous build)
-    let mut directories = Vec::new();
-    if let Some(directory) = asset.parent() {
-        directories.push((directory.to_path_buf(), false));
-    }
+    let directory = asset_directory(asset);
+    let mut directories = vec![(directory.to_path_buf(), false)];
     if let Some((root, previous_root)) = &sources.previous_build {
-        let relative_directory = asset
-            .parent()
-            .and_then(|directory| directory.strip_prefix(root).ok());
-        if let Some(relative_directory) = relative_directory {
+        if let Ok(relative_directory) = directory.strip_prefix(root) {
             directories.push((previous_root.join(relative_directory), true));
         }
     }
@@ -331,15 +326,22 @@ fn find_earlier_versions(
     Ok(candidates.into_iter().map(|(_time, path)| path).collect())
 }
 
+/// The directory that holds `asset`. A bare file name such as
+/// `app.3f9a1c2b.js` has an empty parent, which names the current directory.
+fn asset_directory(asset: &Path) -> &Path {
+    match asset.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 /// Delta sidecars that exist for `asset`, with the hash and coding from
 /// their names.
 fn existing_deltas(
     asset: &Path,
     file_name: &str,
 ) -> Result<Vec<(PathBuf, DictionaryHash, DictionaryCoding)>, PathError> {
-    let Some(directory) = asset.parent() else {
-        return Ok(Vec::new());
-    };
+    let directory = asset_directory(asset);
     let entries = fs::read_dir(directory).map_err(|source| PathError::new(directory, source))?;
     let mut deltas = Vec::new();
     for entry in entries {
