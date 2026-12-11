@@ -453,10 +453,15 @@ fn suffixed_etag(etag: &str, suffix: &str) -> Option<String> {
         None => ("", etag),
     };
     let tag = opaque.strip_prefix('"')?.strip_suffix('"')?;
-    if tag.contains('"') {
+    if !tag.bytes().all(is_etagc) {
         return None;
     }
     Some(format!("{weak}\"{tag}{suffix}\""))
+}
+
+/// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
+const fn is_etagc(byte: u8) -> bool {
+    matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff)
 }
 
 /// Adds the request headers that chose the response's coding to `Vary`.
@@ -658,12 +663,34 @@ mod tests {
             suffixed_etag("\"\"", "-dynamic-br").as_deref(),
             Some("\"-dynamic-br\"")
         );
+        // `obs-text`: bytes from 0x80, here the UTF-8 of "é".
+        assert_eq!(
+            suffixed_etag("\"v\u{e9}1\"", "-dynamic-gzip").as_deref(),
+            Some("\"v\u{e9}1-dynamic-gzip\"")
+        );
+        // The ends of the `etagc` ranges.
+        assert_eq!(
+            suffixed_etag("\"!#~\"", "-dynamic-gzip").as_deref(),
+            Some("\"!#~-dynamic-gzip\"")
+        );
     }
 
     #[test]
     fn a_value_that_is_not_an_entity_tag_gets_no_suffix() {
         for etag in [
-            "v1", "\"", "W/v1", "W/\"v1", "v1\"", "\"v\"1\"", "w/\"v1\"", "",
+            "v1",
+            "\"",
+            "W/v1",
+            "W/\"v1",
+            "v1\"",
+            "\"v\"1\"",
+            "w/\"v1\"",
+            "",
+            // RFC 9110 `etagc` excludes spaces and control characters.
+            "\"release 1\"",
+            "W/\"release 1\"",
+            "\"v\t1\"",
+            "\"v\u{7f}1\"",
         ] {
             assert_eq!(suffixed_etag(etag, "-dynamic-gzip"), None, "{etag}");
         }
