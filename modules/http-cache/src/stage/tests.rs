@@ -952,6 +952,10 @@ fn if_none_match_follows_rfc_9110() {
     for invalid in [&b"v1"[..], b"\"v1\" \"v2\"", b"*, \"v1\"", b"w/\"v1\""] {
         assert!(!not_modified(&[invalid], Some(b"\"v1\"")), "{invalid:?}");
     }
+    // `*` must stand alone: repeated, or across lines, it is invalid.
+    assert!(!not_modified(&[b"*, *"], Some(b"\"v1\"")));
+    assert!(!not_modified(&[b"*", b"*"], Some(b"\"v1\"")));
+    assert!(!not_modified(&[b"*", b"\"v1\""], Some(b"\"v1\"")));
     // A stored ETag that is not an entity tag matches no tag.
     assert!(!not_modified(&[b"\"v1\""], Some(b"v1")));
 }

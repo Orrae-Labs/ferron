@@ -69,11 +69,12 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
 #[inline]
 pub fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
     // `Connection = #connection-option`, `connection-option = token`
-    // (RFC 9110 section 7.6.1), read from every line as bytes, so one
-    // element with obs-text does not hide the other options on its line.
+    // (RFC 9110 section 7.6.1), read from every line as bytes. A token list
+    // holds no quoted strings, so every comma separates options: a stray
+    // `"` or obs-text in one element cannot hide the options after it.
     // Elements that are not tokens name no field and are skipped.
     let connection_names: Vec<http::header::HeaderName> =
-        ferron_http::field_list::elements_of_lines(headers.get_all(header::CONNECTION))
+        ferron_http::field_list::token_list_of_lines(headers.get_all(header::CONNECTION))
             .into_iter()
             .filter(|element| ferron_http::field_list::is_token(element))
             .filter_map(|element| http::header::HeaderName::from_bytes(element).ok())
@@ -114,7 +115,12 @@ mod hop_by_hop_tests {
             HeaderValue::from_bytes(b"x-a, caf\xe9 ,, X-B").unwrap(),
         );
         headers.append(header::CONNECTION, HeaderValue::from_static("x-c"));
-        for name in ["x-a", "x-b", "x-c", "x-kept"] {
+        // An unmatched quote in one member does not hide the members after it.
+        headers.append(
+            header::CONNECTION,
+            HeaderValue::from_static("\"x-d, x-e, bad\"x, X-F"),
+        );
+        for name in ["x-a", "x-b", "x-c", "x-d", "x-e", "x-f", "x-kept"] {
             headers.insert(name, HeaderValue::from_static("1"));
         }
         headers.insert(
@@ -122,9 +128,19 @@ mod hop_by_hop_tests {
             HeaderValue::from_static("chunked"),
         );
         remove_hop_by_hop_headers(&mut headers);
-        for name in ["x-a", "x-b", "x-c", "connection", "transfer-encoding"] {
+        // `"x-d` is not a token, so x-d stays; x-e and x-f are removed.
+        for name in [
+            "x-a",
+            "x-b",
+            "x-c",
+            "x-e",
+            "x-f",
+            "connection",
+            "transfer-encoding",
+        ] {
             assert!(!headers.contains_key(name), "{name}");
         }
         assert!(headers.contains_key("x-kept"));
+        assert!(headers.contains_key("x-d"));
     }
 }

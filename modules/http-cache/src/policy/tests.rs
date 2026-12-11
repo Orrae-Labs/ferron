@@ -181,13 +181,19 @@ fn authorization_rejected_when_litespeed_overrides_and_standard_must_revalidate(
         HeaderValue::from_static("must-revalidate, max-age=3600"),
     );
     // Under override, the standard directives are ignored; the LS control
-    // does not authorize shared caching, so the authorized response is rejected.
+    // decides the lifetime but does not authorize shared caching, so the
+    // authorized response is rejected. (An LS control that decides nothing
+    // does not override at all; see
+    // `an_unusable_litespeed_field_keeps_the_standard_restrictions`.)
     let decision = evaluate_response_policy(
         StatusCode::OK,
         &headers,
         true,
         false,
-        Some(&LiteSpeedCacheControl::default()),
+        Some(&LiteSpeedCacheControl {
+            max_age: Some(Duration::from_secs(60)),
+            ..LiteSpeedCacheControl::default()
+        }),
         true,
     );
     assert!(!decision.store);
@@ -969,4 +975,121 @@ fn pragma_is_ignored_when_the_request_has_cache_control() {
         request_with(&[], Some("x-ext=\"a, b\", no-cache")).reason,
         "request-revalidation"
     );
+}
+
+#[test]
+fn malformed_directives_restrict_but_never_authorize_shared_caching() {
+    // RFC 9111 section 3.5: only a well-formed public, must-revalidate,
+    // proxy-revalidate or s-maxage lets a shared cache store a response to
+    // an authorized request.
+    for value in [
+        &b"max-age=60, must-revalidate=1"[..],
+        b"max-age=60, proxy-revalidate=\"x\"",
+        b"max-age=60, public=yes",
+        b"max-age=60, s-maxage=soon",
+        b"max-age=60, s-maxage=+60",
+        b"max-age=60, s-maxage",
+    ] {
+        let decision = decide(&response_with(&[value]), true);
+        assert!(!decision.store, "{}", String::from_utf8_lossy(value));
+        assert_eq!(decision.reason, "authorization-public");
+    }
+    // The well-formed directives do authorize it.
+    for value in [
+        &b"max-age=60, must-revalidate"[..],
+        b"max-age=60, proxy-revalidate",
+        b"max-age=60, public",
+        b"s-maxage=60",
+        b"s-maxage=\"60\"",
+    ] {
+        let decision = decide(&response_with(&[value]), true);
+        assert!(decision.store, "{}", String::from_utf8_lossy(value));
+    }
+}
+
+#[test]
+fn malformed_revalidation_directives_still_restrict() {
+    // `must-revalidate=1` without a lifetime: no heuristic freshness
+    // (RFC 9111 section 4.2.4), so not storable, and must revalidate.
+    let mut headers = response_with(&[b"public, must-revalidate=1"]);
+    headers.insert(
+        header::LAST_MODIFIED,
+        HeaderValue::from_static("Thu, 01 Jan 2015 00:00:00 GMT"),
+    );
+    let decision = decide(&headers, false);
+    assert!(!decision.store);
+    let decision = decide(
+        &response_with(&[b"public, max-age=60, proxy-revalidate=x"]),
+        false,
+    );
+    assert!(decision.must_revalidate);
+}
+
+#[test]
+fn an_invalid_s_maxage_does_not_make_a_response_public() {
+    // Status 299 is not cacheable by default, so only an explicit
+    // permission could store it.
+    let decision = evaluate_response_policy(
+        StatusCode::from_u16(299).unwrap(),
+        &response_with(&[b"s-maxage=soon"]),
+        false,
+        false,
+        None,
+        false,
+    );
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "not-cacheable");
+    // A valid one does, and an invalid one on a default-cacheable status
+    // is stale for the shared cache.
+    let decision = evaluate_response_policy(
+        StatusCode::from_u16(299).unwrap(),
+        &response_with(&[b"s-maxage=60"]),
+        false,
+        false,
+        None,
+        false,
+    );
+    assert!(decision.store);
+    let decision = decide(&response_with(&[b"max-age=60, s-maxage=soon"]), false);
+    assert_eq!(decision.ttl, Some(Duration::ZERO));
+}
+
+#[test]
+fn an_unusable_litespeed_field_keeps_the_standard_restrictions() {
+    // With the override enabled, a LiteSpeed field that decides nothing must
+    // not replace the origin's `private` or `no-store`.
+    for ls_line in [&b"\xff\xfe"[..], b"esi=on", b"no-vary", b"max-age=soon"] {
+        let mut headers = response_with(&[b"private, max-age=60"]);
+        headers.insert(
+            crate::lscache::LS_CACHE_CONTROL,
+            HeaderValue::from_bytes(ls_line).unwrap(),
+        );
+        let ls_control = crate::lscache::parse_litespeed_cache_control(&headers);
+        let decision = evaluate_response_policy(
+            StatusCode::OK,
+            &headers,
+            false,
+            false,
+            ls_control.as_ref(),
+            true,
+        );
+        assert_eq!(decision.scope, Some(CacheScope::Private), "{ls_line:?}");
+
+        let mut headers = response_with(&[b"no-store"]);
+        headers.insert(
+            crate::lscache::LS_CACHE_CONTROL,
+            HeaderValue::from_bytes(ls_line).unwrap(),
+        );
+        let ls_control = crate::lscache::parse_litespeed_cache_control(&headers);
+        let decision = evaluate_response_policy(
+            StatusCode::OK,
+            &headers,
+            false,
+            false,
+            ls_control.as_ref(),
+            true,
+        );
+        assert!(!decision.store, "{ls_line:?}");
+        assert_eq!(decision.reason, "response-no-store");
+    }
 }

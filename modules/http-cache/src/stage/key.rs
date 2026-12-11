@@ -135,7 +135,8 @@ pub(super) fn build_vary_rule(
     // field name leaves the cache unable to tell what the response varies
     // on, so the response is not stored either, rather than being keyed on
     // too few fields (or failing the request, as it did before).
-    for element in ferron_http::field_list::elements_of_lines(headers.get_all(http::header::VARY)) {
+    for element in ferron_http::field_list::token_list_of_lines(headers.get_all(http::header::VARY))
+    {
         if element == b"*" || !ferron_http::field_list::is_token(element) {
             return Ok(None);
         }
@@ -264,6 +265,9 @@ mod tests {
         // A line with obs-text is no longer skipped: the response cannot be
         // keyed correctly, so it is not stored.
         assert_eq!(vary_names(&[b"accept-encoding, caf\xe9"]), None);
+        // A quote does not hide what follows it: the response is not stored
+        // because `"x` is not a field name, not because the parser lost track.
+        assert_eq!(vary_names(&[b"\"x, accept-encoding"]), None);
         // An element that is not a field name: not stored, and no error.
         for invalid in [&b"accept encoding"[..], b"\"accept-encoding\"", b"a/b"] {
             assert_eq!(vary_names(&[invalid]), None, "{invalid:?}");

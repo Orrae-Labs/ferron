@@ -160,6 +160,7 @@ Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - A directive argument can be a token or a quoted string, so `max-age="60"` means `max-age=60`. Commas inside a quoted string do not start a new directive.
 - Directive names are case-insensitive. A malformed element, such as `max-age = 60` with spaces around `=`, is skipped, and the rest of the line is still read.
 - When a directive appears more than once, the first occurrence counts.
+- A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferron store a response to an authorized request.
 - A `max-age` or `s-maxage` value that is not a whole number of seconds makes the response stale, so it is revalidated before reuse. Values over 2147483648 seconds are capped at that value.
 - `no-cache="Set-Cookie"` (or `no-cache=Set-Cookie`) stores the response without the listed fields. `private="Set-Cookie"` is treated as plain `private`.
 - `Pragma: no-cache` on a request is used only when the request has no `Cache-Control` header (RFC 9111 section 5.4).
@@ -403,7 +404,7 @@ Ferron reads these response headers from upstream applications and origin handle
 | `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferron converts it to `Set-Cookie` before sending the response.                                                              |
 | `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferron sets this header itself when enabled and ignores origin values.                                                       |
 
-`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`. As in LiteSpeed, directive names are case-insensitive. `max-age` and `s-maxage` take a whole number of seconds, optionally quoted, and other values are ignored. The LiteSpeed headers are plain comma-separated lists, with `;` between the parts of `X-LiteSpeed-Purge`. An element that is not valid UTF-8 is skipped on its own.
+`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`. As in LiteSpeed, directive names are case-insensitive. `max-age` and `s-maxage` take a whole number of seconds, optionally quoted, and other values are ignored. The LiteSpeed headers are plain comma-separated lists, with `;` between the parts of `X-LiteSpeed-Purge`. An element that is not valid UTF-8 is skipped on its own. With `litespeed_override_cache_control`, the override applies only when `X-LiteSpeed-Cache-Control` holds a directive that sets scope, storage or lifetime: `public`, `private`, `shared`, `no-cache`, `no-store`, `max-age` or `s-maxage`. Otherwise the standard rules, including `private` and `no-store`, still apply.
 
 `X-LiteSpeed-Vary: value=<name>` varies on the request variable `<name>`, resolved per request and empty when unset. Populate it with `set_var`, which runs before cache lookup:
 

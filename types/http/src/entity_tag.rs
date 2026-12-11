@@ -86,7 +86,8 @@ impl<'a> EntityTagCondition<'a> {
     /// must not all be empty where the field requires a value.
     pub fn parse_lines(values: impl IntoIterator<Item = &'a http::HeaderValue>) -> Option<Self> {
         let mut tags = Vec::new();
-        let mut any = false;
+        let mut stars = 0_usize;
+        let mut commas = 0_usize;
         let mut lines = 0_usize;
         for value in values {
             lines += 1;
@@ -97,11 +98,12 @@ impl<'a> EntityTagCondition<'a> {
                     break;
                 }
                 if let Some(after) = rest.strip_prefix(b",") {
+                    commas += 1;
                     rest = after;
                     continue;
                 }
                 let after = if let Some(after) = rest.strip_prefix(b"*") {
-                    any = true;
+                    stars += 1;
                     after
                 } else {
                     let (tag, after) = EntityTag::parse_prefix(rest)?;
@@ -111,18 +113,23 @@ impl<'a> EntityTagCondition<'a> {
                 rest = crate::field_list::trim_ows(after);
                 match rest.first() {
                     None => break,
-                    Some(b',') => rest = &rest[1..],
+                    Some(b',') => {
+                        commas += 1;
+                        rest = &rest[1..];
+                    }
                     Some(_) => return None,
                 }
             }
         }
-        match (lines, any, tags.is_empty()) {
-            (0, _, _) => None,
-            (_, true, true) => Some(Self::Any),
-            (_, false, false) => Some(Self::Tags(tags)),
-            // `*` with tags, or nothing at all.
-            _ => None,
+        // `"*" / #entity-tag`: `*` is valid only as the whole field value:
+        // one line holding `*` and nothing else. Two `*`s, a comma next to a
+        // `*`, or a second line (RFC 9110 section 5.3 joins lines with a
+        // comma) make a list, and a list may only hold entity tags.
+        if stars > 0 {
+            return (stars == 1 && tags.is_empty() && commas == 0 && lines == 1)
+                .then_some(Self::Any);
         }
+        (!tags.is_empty()).then_some(Self::Tags(tags))
     }
 
     /// Whether the condition matches a current representation whose entity
@@ -234,6 +241,12 @@ mod tests {
             &[b"\"a\" \"b\""],
             &[b"*, \"a\""],
             &[b"*", b"\"a\""],
+            &[b"*, *"],
+            &[b"*", b"*"],
+            &[&b"*,"[..], b" * "],
+            &[b"*,"],
+            &[b"*", b""],
+            &[b"**"],
             &[b", ,"],
             &[b"\"a"],
             &[b"\"a\"; x"],

@@ -1,8 +1,16 @@
 //! The list rule shared by many HTTP fields (RFC 9110 section 5.6.1):
 //! `#element` means elements separated by commas, with optional whitespace
 //! (`OWS`, section 5.6.3) around them. Recipients must accept and ignore
-//! empty elements (section 5.6.1.2). A comma inside a quoted string
-//! (section 5.6.4) does not separate elements.
+//! empty elements (section 5.6.1.2).
+//!
+//! This module splits lists whose elements cannot contain a quoted string,
+//! such as `Connection` (`#connection-option`, a token) and `Vary`
+//! (`#( "*" / field-name )`). In those, a comma always separates elements
+//! and a `"` is just an invalid byte in its own element: treating it as the
+//! start of a quoted string would let one malformed element hide every
+//! element after it. Fields whose elements can hold quoted strings need
+//! their own grammar, such as [`crate::cache_control`] and
+//! [`crate::entity_tag`].
 //!
 //! Values are read as bytes, so `obs-text` in one element does not make the
 //! other elements of the line unreadable.
@@ -10,40 +18,21 @@
 /// The non-empty elements of every line in `values`, in order, each trimmed
 /// of `OWS`. A field sent as several lines means the same as one line that
 /// joins them with commas (RFC 9110 section 5.3).
-pub fn elements_of_lines<'a>(
+pub fn token_list_of_lines<'a>(
     values: impl IntoIterator<Item = &'a http::HeaderValue>,
 ) -> Vec<&'a [u8]> {
     values
         .into_iter()
-        .flat_map(|value| elements(value.as_bytes()))
+        .flat_map(|value| token_list(value.as_bytes()))
         .collect()
 }
 
-/// The non-empty elements of one field line, each trimmed of `OWS`.
-///
-/// Quoted strings are skipped over with their quoted-pairs (`\x`), so a
-/// comma or an escaped quote inside one stays in its element. An
-/// unterminated quoted string runs to the end of the line.
-pub fn elements(value: &[u8]) -> Vec<&[u8]> {
-    let mut elements = Vec::new();
-    let mut start = 0;
-    let mut in_quotes = false;
-    let mut index = 0;
-    while index < value.len() {
-        match value[index] {
-            b'\\' if in_quotes => index += 1,
-            b'"' => in_quotes = !in_quotes,
-            b',' if !in_quotes => {
-                elements.push(&value[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    elements.push(&value[start..]);
-    elements
-        .into_iter()
+/// The non-empty elements of one line of a list whose elements are tokens,
+/// split on every comma and trimmed of `OWS`. The elements are not checked;
+/// use [`is_token`] on each.
+pub fn token_list(value: &[u8]) -> Vec<&[u8]> {
+    value
+        .split(|&byte| byte == b',')
         .map(trim_ows)
         .filter(|element| !element.is_empty())
         .collect()
@@ -96,32 +85,28 @@ mod tests {
 
     #[test]
     fn elements_are_split_on_commas_and_trimmed() {
-        assert_eq!(elements(b" a ,\tb,c\t"), [&b"a"[..], b"b", b"c"]);
+        assert_eq!(token_list(b" a ,\tb,c\t"), [&b"a"[..], b"b", b"c"]);
     }
 
     #[test]
     fn empty_elements_are_dropped() {
-        assert_eq!(elements(b",, a , ,b,"), [&b"a"[..], b"b"]);
-        assert!(elements(b"").is_empty());
-        assert!(elements(b" , \t, ").is_empty());
+        assert_eq!(token_list(b",, a , ,b,"), [&b"a"[..], b"b"]);
+        assert!(token_list(b"").is_empty());
+        assert!(token_list(b" , \t, ").is_empty());
     }
 
     #[test]
-    fn commas_and_escaped_quotes_inside_quoted_strings_stay() {
+    fn a_quote_does_not_hide_later_elements() {
         assert_eq!(
-            elements(br#"a="x, y", b="p\", q", c"#),
-            [&br#"a="x, y""#[..], br#"b="p\", q""#, b"c"]
+            token_list(br#"a, "b, c, d""#),
+            [&b"a"[..], br#""b"#, b"c", br#"d""#]
         );
-    }
-
-    #[test]
-    fn an_unterminated_quoted_string_runs_to_the_end() {
-        assert_eq!(elements(br#"a, b="x, c"#), [&b"a"[..], br#"b="x, c"#]);
+        assert_eq!(token_list(br#"x"y, z"#), [&br#"x"y"#[..], b"z"]);
     }
 
     #[test]
     fn obs_text_does_not_hide_other_elements() {
-        assert_eq!(elements(b"caf\xe9, b"), [&b"caf\xe9"[..], b"b"]);
+        assert_eq!(token_list(b"caf\xe9, b"), [&b"caf\xe9"[..], b"b"]);
     }
 
     #[test]
@@ -130,7 +115,7 @@ mod tests {
         headers.append(http::header::VARY, "a, b".parse().unwrap());
         headers.append(http::header::VARY, "c".parse().unwrap());
         assert_eq!(
-            elements_of_lines(headers.get_all(http::header::VARY)),
+            token_list_of_lines(headers.get_all(http::header::VARY)),
             [&b"a"[..], b"b", b"c"]
         );
     }

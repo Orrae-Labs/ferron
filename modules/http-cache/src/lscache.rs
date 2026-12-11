@@ -116,11 +116,9 @@ fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
 /// `no-cache-x` is not `no-cache`.
 pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCacheControl> {
     let mut parsed = LiteSpeedCacheControl::default();
-    let mut seen = false;
 
     for value in headers.get_all(&LS_CACHE_CONTROL) {
         for directive in litespeed_elements(value.as_bytes(), b',') {
-            seen = true;
             let (name, argument) = match directive.iter().position(|&byte| byte == b'=') {
                 Some(equals) => (
                     ferron_http::field_list::trim_ows(&directive[..equals]),
@@ -152,7 +150,26 @@ pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCac
         }
     }
 
-    seen.then_some(parsed)
+    // A field with no recognized directive, such as one that is not UTF-8
+    // or holds only unknown or invalid directives, is treated as absent.
+    (parsed.decides_policy() || parsed.no_vary).then_some(parsed)
+}
+
+impl LiteSpeedCacheControl {
+    /// Whether the field holds a directive that decides storage, scope or
+    /// lifetime. Only such a field may replace the standard `Cache-Control`
+    /// rules under `litespeed_override_cache_control`: a field with only
+    /// `no-vary`, or with nothing usable, must leave the origin's `private`,
+    /// `no-store` and lifetimes in force.
+    pub fn decides_policy(&self) -> bool {
+        self.public
+            || self.private
+            || self.shared
+            || self.no_cache
+            || self.no_store
+            || self.max_age.is_some()
+            || self.s_maxage.is_some()
+    }
 }
 
 pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
@@ -270,10 +287,36 @@ pub fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_field_with_nothing_usable_is_absent() {
+        for line in [
+            &b"caf\xe9"[..],
+            b"\xff\xfe, x-caf\xe9",
+            b"esi=on",
+            b"max-age=soon, s-maxage=+1",
+            b" , ,",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(&LS_CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+            assert!(
+                parse_litespeed_cache_control(&headers).is_none(),
+                "{line:?}"
+            );
+        }
+        // `no-vary` alone is kept, but decides no policy.
+        let control = ls_control(b"no-vary");
+        assert!(control.no_vary && !control.decides_policy());
+        assert!(ls_control(b"x-caf\xe9, max-age=60").decides_policy());
+    }
+
     fn ls_control(line: &[u8]) -> LiteSpeedCacheControl {
+        parsed_ls_control(line).unwrap()
+    }
+
+    fn parsed_ls_control(line: &[u8]) -> Option<LiteSpeedCacheControl> {
         let mut headers = HeaderMap::new();
         headers.insert(&LS_CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
-        parse_litespeed_cache_control(&headers).unwrap()
+        parse_litespeed_cache_control(&headers)
     }
 
     #[test]
@@ -305,8 +348,7 @@ mod tests {
         assert!(control.public && control.no_store);
         assert_eq!(control.max_age, Some(Duration::from_secs(60)));
         // Names match whole, not as prefixes.
-        let control = ls_control(b"no-cache-x, no-storeable");
-        assert!(!control.no_cache && !control.no_store);
+        assert!(parsed_ls_control(b"no-cache-x, no-storeable").is_none());
     }
 
     #[test]
@@ -329,7 +371,7 @@ mod tests {
             b"max-age=-5",
             b"max-age=",
         ] {
-            assert_eq!(ls_control(invalid).max_age, None, "{invalid:?}");
+            assert!(parsed_ls_control(invalid).is_none(), "{invalid:?}");
         }
     }
 

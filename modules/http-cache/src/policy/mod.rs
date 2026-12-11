@@ -62,6 +62,16 @@ pub(crate) struct StandardCacheControl {
     must_revalidate: bool,
     proxy_revalidate: bool,
     no_cache_field_names: Vec<String>,
+    /// Whether the response explicitly allows a shared cache to store it
+    /// for an authorized request (RFC 9111 section 3.5): a well-formed
+    /// `public`, `must-revalidate`, `proxy-revalidate` or `s-maxage`.
+    /// Malformed forms still restrict caching through the fields above, but
+    /// never grant this permission.
+    shared_cache_permitted: bool,
+    /// Whether the first `s-maxage` is valid `delta-seconds`. An invalid
+    /// one still sets `s_maxage` to zero (stale), but does not make the
+    /// response public.
+    s_maxage_valid: bool,
 }
 
 pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
@@ -159,8 +169,10 @@ pub fn evaluate_response_policy(
     litespeed_override_cache_control: bool,
 ) -> ResponseCacheDecision {
     let standard = parse_standard_cache_control(headers);
-    let litespeed_overrides_response_policy =
-        litespeed_override_cache_control && ls_control.is_some();
+    // Only a LiteSpeed field that decides policy replaces the standard rules;
+    // otherwise the origin's `private`, `no-store` and lifetimes stay.
+    let litespeed_overrides_response_policy = litespeed_override_cache_control
+        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
 
     if (!litespeed_overrides_response_policy && standard.no_store)
         || ls_control.is_some_and(|control| control.no_store)
@@ -200,8 +212,7 @@ pub fn evaluate_response_policy(
         || (!litespeed_overrides_response_policy && standard.private);
     let explicit_public = (litespeed_overrides_response_policy
         && ls_control.is_some_and(|control| control.public || control.shared))
-        || (!litespeed_overrides_response_policy
-            && (standard.public || standard.s_maxage.is_some()));
+        || (!litespeed_overrides_response_policy && (standard.public || standard.s_maxage_valid));
 
     let scope = if explicit_private {
         CacheScope::Private
@@ -228,10 +239,7 @@ pub fn evaluate_response_policy(
     let shared_cache_authorized = if litespeed_overrides_response_policy {
         explicit_public
     } else {
-        explicit_public
-            || standard.must_revalidate
-            || standard.proxy_revalidate
-            || standard.s_maxage.is_some()
+        explicit_public || standard.shared_cache_permitted
     };
 
     if has_authorization && scope == CacheScope::Public && !shared_cache_authorized {
@@ -296,11 +304,18 @@ pub fn evaluate_response_policy(
 
 /// The response directives of RFC 9111 section 5.2.2 that Ferron uses.
 ///
-/// Directives that only restrict caching (`no-store`, `no-cache`, `private`,
-/// `must-revalidate`, `proxy-revalidate`) are honored even when they carry an
-/// argument they do not define, since ignoring them could store or serve
-/// what the origin forbade. `public` grants permission, so an unexpected
-/// argument makes it unrecognized and it is ignored (RFC 9111 section 5.2.3).
+/// Directives are used in two ways, and malformed forms only count for one:
+///
+/// - As restrictions (`no-store`, `no-cache`, `private`, `must-revalidate`,
+///   `proxy-revalidate`, `s-maxage`), a directive counts even with an
+///   argument it does not define or an invalid value, since ignoring it
+///   could store or serve what the origin forbade.
+/// - As permissions (`public`, and the RFC 9111 section 3.5 permission to
+///   store a response to an authorized request), only the well-formed
+///   directive counts: `public`, `must-revalidate` and `proxy-revalidate`
+///   take no argument (sections 5.2.2.2, 5.2.2.8, 5.2.2.9), and `s-maxage`
+///   takes `delta-seconds` (section 5.2.2.10). A malformed one is an
+///   unrecognized directive for this purpose (section 5.2.3).
 pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     let directives = cache_control::parse_lines(headers.get_all(header::CACHE_CONTROL));
     let mut parsed = StandardCacheControl {
@@ -321,6 +336,19 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
         stale_if_error: first_delta_seconds(&directives, "stale-if-error"),
         ..StandardCacheControl::default()
     };
+    let bare = |name: &str| {
+        directives
+            .iter()
+            .any(|directive| directive.is(name) && directive.argument.is_none())
+    };
+    parsed.s_maxage_valid = directives
+        .iter()
+        .find(|directive| directive.is("s-maxage"))
+        .is_some_and(|directive| directive.delta_seconds().is_some());
+    parsed.shared_cache_permitted = parsed.public
+        || bare("must-revalidate")
+        || bare("proxy-revalidate")
+        || parsed.s_maxage_valid;
     // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
     // the response be stored without those fields. The argument is usually a
     // quoted string, but the token form is valid for one name. An argument
@@ -448,7 +476,8 @@ pub(crate) fn recalculate_freshness(
     litespeed_override_cache_control: bool,
 ) -> (Duration, Option<Duration>, Option<Duration>, bool) {
     let standard = parse_standard_cache_control(headers);
-    let litespeed_overrides = litespeed_override_cache_control && ls_control.is_some();
+    let litespeed_overrides = litespeed_override_cache_control
+        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
 
     // A stored entry whose merged headers carry no explicit freshness (for
     // example must-revalidate without a lifetime) becomes perpetually stale:
