@@ -109,7 +109,7 @@ Ferron changes the ETag so each encoding has a distinct validator.
 
 - Static files get a suffix, for example `W/"abc123-zstd"`.
 - Pre-compressed sidecar files get their own ETag, derived from the sidecar metadata.
-- Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`.
+- Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`. The ETag is always weak, even when the backend sent a strong one: a strong ETag promises identical bytes, and compression on the fly can produce different bytes after an upgrade or a settings change.
 - Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"`.
 - A dynamic response whose ETag is not a valid entity tag, such as `abc123` without quotes or `"release 1"` with a space, loses the ETag when it is compressed. Bytes from 0x80 up are valid in an ETag and are kept.
 

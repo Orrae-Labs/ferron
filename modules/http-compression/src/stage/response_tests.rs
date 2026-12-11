@@ -101,11 +101,13 @@ fn content_encoding(response: &http::Response<Body>) -> Option<&[u8]> {
 #[test]
 fn the_coding_suffix_goes_inside_the_etag_quotes() {
     // RFC 9110 section 8.8.3: entity-tag = [ "W/" ] DQUOTE *etagc DQUOTE.
+    // The backend's tag is strong; the encoded one is weak (section 8.8.1:
+    // compression on the fly can't promise identical bytes).
     for (coding, expected) in [
-        ("gzip", &b"\"v1-dynamic-gzip\""[..]),
-        ("br", &b"\"v1-dynamic-br\""[..]),
-        ("zstd", &b"\"v1-dynamic-zstd\""[..]),
-        ("deflate", &b"\"v1-dynamic-deflate\""[..]),
+        ("gzip", &b"W/\"v1-dynamic-gzip\""[..]),
+        ("br", &b"W/\"v1-dynamic-br\""[..]),
+        ("zstd", &b"W/\"v1-dynamic-zstd\""[..]),
+        ("deflate", &b"W/\"v1-dynamic-deflate\""[..]),
     ] {
         let response = respond(&[("accept-encoding", coding)], StatusCode::OK, &[]);
         assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
@@ -129,7 +131,7 @@ fn an_etag_with_obs_text_keeps_its_bytes() {
         StatusCode::OK,
         &[("etag", HeaderValue::from_bytes(b"\"v\xe91\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"v\xe91-dynamic-gzip\""[..]));
+    assert_eq!(etag(&response), Some(&b"W/\"v\xe91-dynamic-gzip\""[..]));
 }
 
 #[test]

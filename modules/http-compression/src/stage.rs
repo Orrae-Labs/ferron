@@ -381,17 +381,19 @@ impl Stage<HttpContext> for DynamicCompressionStage {
     }
 }
 
-/// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
-/// an entity-tag (RFC 9110 section 8.8.3).
+/// `etag` as a weak tag with `suffix` added inside its quotes, or `None` when
+/// `etag` is not an entity-tag (RFC 9110 section 8.8.3).
+///
+/// A strong tag promises identical bytes (RFC 9110 section 8.8.1).
+/// Compression on the fly cannot keep that promise across encoder versions
+/// and levels, so the result is always weak, as for static files.
 fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
-    let (weak, opaque): (&[u8], &[u8]) = etag
-        .strip_prefix(b"W/")
-        .map_or((b"", etag), |opaque| (b"W/", opaque));
+    let opaque = etag.strip_prefix(b"W/").unwrap_or(etag);
     let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
     if !tag.iter().copied().all(is_etagc) {
         return None;
     }
-    Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
+    Some([b"W/\"", tag, suffix.as_bytes(), b"\""].concat())
 }
 
 /// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
