@@ -31,6 +31,27 @@ pub fn token_list_of_lines<'a>(
         .collect()
 }
 
+/// Every non-empty element of every line, trimmed of `OWS`, including
+/// elements that are not tokens.
+///
+/// [`token_list_of_lines`] drops those elements. A caller that must not
+/// ignore an element it cannot understand, such as `Vary`, uses this and
+/// decides what an invalid element means.
+pub fn elements_of_lines<'a>(
+    values: impl IntoIterator<Item = &'a http::HeaderValue>,
+) -> Vec<&'a [u8]> {
+    values
+        .into_iter()
+        .flat_map(|value| {
+            value
+                .as_bytes()
+                .split(|&byte| byte == b',')
+                .map(trim_ows)
+                .filter(|element| !element.is_empty())
+        })
+        .collect()
+}
+
 /// The tokens of one line, split on every comma and trimmed of `OWS`.
 fn token_list(value: &[u8]) -> Vec<&[u8]> {
     value
@@ -125,6 +146,19 @@ mod tests {
         assert_eq!(
             token_list_of_lines(headers.get_all(http::header::VARY)),
             [&b"a"[..], b"b", b"c"]
+        );
+    }
+
+    #[test]
+    fn elements_of_lines_keeps_values_that_are_not_tokens() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::VARY,
+            http::HeaderValue::from_bytes(b"Accept-Encoding, a b, *").unwrap(),
+        );
+        assert_eq!(
+            elements_of_lines(headers.get_all(http::header::VARY)),
+            [&b"Accept-Encoding"[..], b"a b", b"*"]
         );
     }
 

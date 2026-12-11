@@ -147,7 +147,7 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Only `GET` and `HEAD` requests trigger cache lookups.
 - `HEAD` reuses cached `GET` representations and returns headers only.
 - Non-`GET` responses are not stored. They may still trigger LSCache-compatible purge headers.
-- Responses with `Vary: *` are never stored.
+- Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferron can't tell what they vary on.
 - Responses with `no-store` in `Cache-Control` are never stored.
 - Responses with `no-cache` in `Cache-Control` are not stored. A qualified `no-cache="X-Request-Id"` lets Ferron store the response without the listed fields, unless the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`. The stored body can't be served correctly without those, so Ferron then treats the directive as plain `no-cache`.
 - Responses with `206 Partial Content` bypass the cache when the request has a `Range` header.
