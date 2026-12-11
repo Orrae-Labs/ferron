@@ -5,9 +5,20 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x01 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x03 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
+//!
+//! The `Put` kind also carries the cache policy generation that admitted
+//! the entry. `0x01` is a `Put` written by a release whose policy is now
+//! known to admit responses the current one rejects: it parsed
+//! `Cache-Control` loosely and let `proxy-revalidate` or a malformed
+//! `public` authorize storing a response to a request with `Authorization`.
+//! A record does not say whether the original request carried
+//! `Authorization`, so such entries can't be re-checked. They decode as
+//! [`DecodedRecord::LegacyPut`] and restore drops them. When a later policy
+//! change again admits less than before, give `Put` a new kind and treat the
+//! previous one as legacy in the same way.
 //!
 //! A `Put` payload carries every `StoredEntry` field. `created_at: Instant`
 //! is stored as a Unix epoch millisecond timestamp and re-derived on decode.
@@ -31,7 +42,11 @@ use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
-pub const RECORD_PUT: u8 = 0x01;
+/// `Put` admitted under the current cache policy.
+pub const RECORD_PUT: u8 = 0x03;
+/// `Put` admitted under the policy before spec-compliant `Cache-Control`
+/// parsing and the RFC 9111 section 3.5 fixes. Decoded, never written.
+pub const RECORD_PUT_LEGACY: u8 = 0x01;
 pub const RECORD_DELETE: u8 = 0x02;
 
 /// Hard sanity cap for a single record's total length. Legitimate records
@@ -59,6 +74,11 @@ pub enum DecodedRecord {
         entry: Box<StoredEntry>,
     },
     Delete {
+        key: String,
+    },
+    /// A well-formed `Put` from an older cache policy. The entry must not be
+    /// served: restore treats it as removing `key`.
+    LegacyPut {
         key: String,
     },
 }
@@ -170,6 +190,17 @@ pub fn decode_next(data: &[u8], pos: usize) -> Result<Option<(DecodedRecord, usi
                 key,
                 entry: Box::new(entry),
             }
+        }
+        RECORD_PUT_LEGACY => {
+            // Decode the whole entry so a damaged record is still reported
+            // as corruption rather than silently skipped.
+            let mut dec = Decoder::new(payload);
+            let key = dec.str()?;
+            decode_entry(&mut dec)?;
+            if !dec.is_done() {
+                return Err(DecodeError::Payload);
+            }
+            DecodedRecord::LegacyPut { key }
         }
         RECORD_DELETE => {
             let mut dec = Decoder::new(payload);
@@ -555,8 +586,8 @@ mod tests {
     use crate::store::types::{StoredEntry, VaryRule};
 
     use super::{
-        decode_next, encode_delete, encode_put, DecodeError, DecodedRecord, RECORD_DELETE,
-        RECORD_PUT,
+        decode_next, encode_delete, encode_entry_payload, encode_put, frame, DecodeError,
+        DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY,
     };
 
     fn test_entry() -> StoredEntry {
@@ -759,6 +790,10 @@ mod tests {
                     kinds.push(RECORD_DELETE);
                     keys.push(key);
                 }
+                DecodedRecord::LegacyPut { key } => {
+                    kinds.push(RECORD_PUT_LEGACY);
+                    keys.push(key);
+                }
             }
             pos = next;
         }
@@ -826,6 +861,40 @@ mod tests {
             decode_next(&blob, pos),
             Err(DecodeError::Eof) | Err(DecodeError::Crc) | Err(DecodeError::BadLength)
         ));
+    }
+
+    /// A `Put` framed with the legacy kind byte, as an older release wrote it.
+    fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
+        let mut payload = Vec::new();
+        encode_entry_payload(&mut payload, key, entry);
+        frame(RECORD_PUT_LEGACY, &payload)
+    }
+
+    #[test]
+    fn put_is_written_with_the_current_policy_kind() {
+        let blob = encode_put("k1", &test_entry());
+        assert_eq!(blob[8], RECORD_PUT);
+        assert_ne!(RECORD_PUT, RECORD_PUT_LEGACY);
+    }
+
+    #[test]
+    fn legacy_put_decodes_as_legacy_without_its_entry() {
+        let mut blob = legacy_put("old", &test_entry());
+        blob.extend_from_slice(&encode_put("new", &test_entry()));
+        let (first, pos) = decode_next(&blob, 0).unwrap().unwrap();
+        assert_eq!(first, DecodedRecord::LegacyPut { key: "old".into() });
+        let (second, end) = decode_next(&blob, pos).unwrap().unwrap();
+        assert!(matches!(second, DecodedRecord::Put { key, .. } if key == "new"));
+        assert_eq!(end, blob.len());
+    }
+
+    #[test]
+    fn damaged_legacy_put_is_still_corruption() {
+        let mut payload = Vec::new();
+        encode_entry_payload(&mut payload, "old", &test_entry());
+        payload.truncate(payload.len() - 3);
+        let blob = frame(RECORD_PUT_LEGACY, &payload);
+        assert_eq!(decode_next(&blob, 0), Err(DecodeError::Payload));
     }
 
     #[test]

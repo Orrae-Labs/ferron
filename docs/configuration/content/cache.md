@@ -263,6 +263,8 @@ Ferron stores each zone under `<persist dir>/<zone>`. Global zones use `global`,
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferron replays the snapshot and then the journal.
 
+Each stored entry records which version of the cache rules admitted it. When an upgrade makes those rules stricter, Ferron drops the entries that older rules admitted, because it can't re-check them: the stored record doesn't say whether the original request carried `Authorization`. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+
 Settings apply per zone in this order:
 
 1. The host `cache` block, when the host has its own zone.
