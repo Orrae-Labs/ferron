@@ -77,14 +77,19 @@ fn file_problem(file: &str) -> Option<String> {
         }
         .to_string()
     };
-    let metadata = match std::fs::File::open(file).and_then(|opened| opened.metadata()) {
+    // `metadata` rather than `File::open`: opening a FIFO blocks until a
+    // writer appears.
+    let metadata = match std::fs::metadata(file) {
         Ok(metadata) => metadata,
         Err(io_error) => return Some(read_error(io_error)),
     };
     if !metadata.is_file() {
-        return Some(format!(
-            "compression dictionary `{file}` is not a regular file"
-        ));
+        return Some(
+            LoadError::NotAFile {
+                file: file.to_owned(),
+            }
+            .to_string(),
+        );
     }
     check_len(file, metadata.len())
         .err()

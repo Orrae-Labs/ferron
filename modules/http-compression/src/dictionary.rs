@@ -72,6 +72,8 @@ impl<'config> DictionarySource<'config> {
 pub(crate) enum LoadError {
     /// The file could not be read.
     Read { file: String, source: io::Error },
+    /// The path is not a regular file, such as a directory or a FIFO.
+    NotAFile { file: String },
     /// The file is empty.
     Empty { file: String },
     /// The file is longer than [`MAX_DICTIONARY_LEN`].
@@ -96,6 +98,10 @@ impl fmt::Display for LoadError {
                     "cannot read compression dictionary `{file}`: {source}"
                 )
             }
+            Self::NotAFile { file } => write!(
+                formatter,
+                "compression dictionary `{file}` is not a regular file"
+            ),
             Self::Empty { file } => write!(formatter, "compression dictionary `{file}` is empty"),
             Self::TooLarge { file, len } => write!(
                 formatter,
@@ -120,7 +126,10 @@ impl std::error::Error for LoadError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Pattern { source, .. } => Some(source),
-            Self::Empty { .. } | Self::TooLarge { .. } | Self::Header { .. } => None,
+            Self::NotAFile { .. }
+            | Self::Empty { .. }
+            | Self::TooLarge { .. }
+            | Self::Header { .. } => None,
         }
     }
 }
@@ -252,11 +261,37 @@ fn collect_sources<'config>(
     }
 }
 
+/// Reads a dictionary file, never buffering more than
+/// [`MAX_DICTIONARY_LEN`] + 1 bytes of it.
 fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
-    let content = std::fs::read(file).map_err(|source| LoadError::Read {
+    use std::io::Read as _;
+
+    let read_error = |source| LoadError::Read {
         file: file.to_owned(),
         source,
-    })?;
+    };
+    let not_a_file = || LoadError::NotAFile {
+        file: file.to_owned(),
+    };
+    // Check the type before opening: opening a FIFO for reading blocks
+    // until a writer appears, and a device can be read without end.
+    if !std::fs::metadata(file).map_err(read_error)?.is_file() {
+        return Err(not_a_file());
+    }
+    let opened = std::fs::File::open(file).map_err(read_error)?;
+    // The path can be replaced between the two checks; this one is about
+    // the file that is actually read.
+    let metadata = opened.metadata().map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(not_a_file());
+    }
+    check_len(file, metadata.len())?;
+    // The file can still grow after `metadata`, so the read is capped too.
+    let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    opened
+        .take(MAX_DICTIONARY_LEN + 1)
+        .read_to_end(&mut content)
+        .map_err(read_error)?;
     check_len(file, u64::try_from(content.len()).unwrap_or(u64::MAX))?;
     let hash = DictionaryHash::of_content(&content);
     Ok(LoadedDictionary {
@@ -408,6 +443,10 @@ mod tests {
         assert!(matches!(load(missing, "/*"), Err(LoadError::Read { .. })));
         assert!(matches!(load(empty, "/*"), Err(LoadError::Empty { .. })));
         assert!(matches!(
+            load(dir.path().to_str().unwrap(), "/*"),
+            Err(LoadError::NotAFile { .. })
+        ));
+        assert!(matches!(
             load(good, "/a:b"),
             Err(LoadError::Pattern {
                 source: PatternError::UnsupportedByte { offset: 2 },
@@ -415,6 +454,40 @@ mod tests {
             })
         ));
         assert!(load(good, "/*").is_ok());
+    }
+
+    #[test]
+    fn an_oversized_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("large.dict");
+        // Sparse, so the test writes no real data.
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_DICTIONARY_LEN + 1)
+            .unwrap();
+        assert!(matches!(
+            read_dictionary(large.to_str().unwrap()),
+            Err(LoadError::TooLarge {
+                len: 16_777_201,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo.dict");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(matches!(
+            read_dictionary(fifo.to_str().unwrap()),
+            Err(LoadError::NotAFile { .. })
+        ));
     }
 
     #[test]
