@@ -28,6 +28,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 pub(super) use self::serve::DictionaryServingStage;
 
 use self::negotiation::{is_dictionary_url, request_path, DeltaSkip, DictionaryRequest};
+use crate::cache_control;
 use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
@@ -410,49 +411,16 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 }
 
 /// Whether any `Cache-Control` field line of `headers` holds the
-/// `no-transform` directive. Directive names are case-insensitive
-/// (RFC 9111 section 5.2).
+/// `no-transform` directive (RFC 9111 section 5.2.2.6).
 ///
-/// The value is read as bytes, so a directive with `obs-text` elsewhere on
-/// the line does not hide this one, and commas inside a quoted string, such
-/// as `private="no-transform, x"`, do not start a new directive.
+/// The directive takes no argument. One sent with an argument anyway is
+/// still honored: skipping compression is always allowed, while
+/// compressing a response that forbids it is not.
 fn has_no_transform(headers: &http::HeaderMap) -> bool {
     headers.get_all(header::CACHE_CONTROL).iter().any(|value| {
-        directive_names(value.as_bytes()).any(|name| name.eq_ignore_ascii_case(b"no-transform"))
-    })
-}
-
-/// The directive names of one `Cache-Control` field line (RFC 9111
-/// section 5.2: `#cache-directive`, where an argument is a token or a
-/// quoted string), each trimmed of optional whitespace.
-fn directive_names(value: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut elements = Vec::new();
-    let mut start = 0;
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (index, &byte) in value.iter().enumerate() {
-        if in_quotes {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_quotes = false;
-            }
-        } else if byte == b'"' {
-            in_quotes = true;
-        } else if byte == b',' {
-            elements.push(&value[start..index]);
-            start = index + 1;
-        }
-    }
-    elements.push(&value[start..]);
-    elements.into_iter().map(|element| {
-        let name = element
+        cache_control::parse(value.as_bytes())
             .iter()
-            .position(|&byte| byte == b'=')
-            .map_or(element, |equals| &element[..equals]);
-        name.trim_ascii()
+            .any(|directive| directive.is("no-transform"))
     })
 }
 

@@ -443,6 +443,47 @@ async fn a_proxied_partial_response_keeps_its_bytes_and_range() {
 }
 
 #[tokio::test]
+async fn a_proxied_no_transform_response_keeps_its_bytes() {
+    // RFC 9111 section 5.2.2.6 and RFC 9110 section 7.7: a proxy must not
+    // change the content coding of a response marked `no-transform`.
+    let fixture = Fixture::new("no-transform").await;
+    let base = fixture.base_url("https", 443).await;
+    let client = client(Version::HTTP_11);
+    let offer = [
+        fixture.page_header(),
+        fixture.offer(),
+        ("accept-encoding", "gzip, br, zstd, dcb, dcz".to_string()),
+    ];
+    let url = |cache_control: &str| {
+        format!("{base}/echo-header-cache-control?name=x-page&cache_control={cache_control}")
+    };
+
+    // Control: the same route with another directive is dictionary-compressed.
+    let (status, _, response, _) = get(&client, url("max-age%3D60"), &offer).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&response, "content-encoding"), "dcz");
+
+    for cache_control in [
+        "no-transform",
+        "max-age%3D60%2C%20No-Transform",
+        // `no-transform` after a quoted string holding a comma.
+        "private%3D%22x%2C%20y%22%2C%20no-transform",
+    ] {
+        let (status, _, response, body) = get(&client, url(cache_control), &offer).await;
+        assert_eq!(status, StatusCode::OK, "{cache_control}");
+        assert!(
+            response.get("content-encoding").is_none(),
+            "{cache_control}"
+        );
+        assert_eq!(body, fixture.page, "{cache_control}");
+    }
+
+    // Inside a quoted string, `no-transform` is not a directive.
+    let (_, _, response, _) = get(&client, url("private%3D%22no-transform%22"), &offer).await;
+    assert_eq!(header(&response, "content-encoding"), "dcz");
+}
+
+#[tokio::test]
 async fn a_path_outside_the_pattern_gets_no_dictionary_headers() {
     let fixture = Fixture::new("outside").await;
     let url = format!("{}/", fixture.base_url("https", 443).await);

@@ -6,6 +6,7 @@
 //! Supported algorithms: gzip, brotli, deflate, zstd, and the RFC 9842
 //! dictionary encodings `dcz` and `dcb` against configured dictionaries.
 
+mod cache_control;
 mod dictionary;
 mod stage;
 mod validator;
