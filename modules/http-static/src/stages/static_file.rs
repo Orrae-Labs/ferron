@@ -33,8 +33,8 @@ use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
 use self::dictionary::{delta_request, open_delta, SelectedDelta, SkipReason};
 use crate::util::etag::{
-    build_etag_header_map, build_last_modified_header_map, construct_etag, matches_if_none_match,
-    split_etag_request,
+    build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
+    matches_if_none_match, split_etag_request,
 };
 use crate::util::file_stream::FileStream;
 use crate::util::mime::get_content_type;
@@ -790,6 +790,42 @@ impl Stage<HttpFileContext> for StaticFileStage {
             }
         }
 
+        // The delta's ETag names its coding and dictionary, so it is only
+        // known once the delta is selected. An exact match then gets a 304
+        // (RFC 9110 section 13.1.2); a tag for another dictionary or coding
+        // does not, because it names a different representation.
+        let delta_etag = match (&etag_value, &delta) {
+            (Some(etag), Some(delta)) => Some(delta_etag_opaque(etag, delta)),
+            _ => None,
+        };
+        if let Some(delta_etag) = &delta_etag {
+            if matches!(request.method(), &Method::GET | &Method::HEAD)
+                && if_none_match_lists(request.headers().get_all(header::IF_NONE_MATCH), delta_etag)
+            {
+                let mut builder = Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(header::ETAG, construct_etag(delta_etag, None, true))
+                    .header(header::VARY, vary_header);
+                if let Some(cc) = cache_control.as_deref() {
+                    builder = builder.header(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_str(cc).unwrap_or_else(|_| HeaderValue::from_static("")),
+                    );
+                }
+                let Ok(response) =
+                    builder.body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
+                else {
+                    return respond_with_build_failure(ctx, request);
+                };
+                ctx.http.req = Some(request);
+                ctx.http.res = Some(HttpResponse::Custom(response));
+                emit_static_response_metric(ctx, 304, "not_modified");
+                ctx.get_span_attributes()
+                    .insert("http.response.status_code", TraceAttributeValue::I64(304));
+                return Ok(false);
+            }
+        }
+
         if precompressed && delta.is_none() {
             for ext in precompressed_exts {
                 if !ext.is_empty() {
@@ -851,15 +887,8 @@ impl Stage<HttpFileContext> for StaticFileStage {
             builder = builder.header(header::LAST_MODIFIED, httpdate::fmt_http_date(*mdate));
         }
 
-        if let (Some(etag), Some(delta)) = (&etag_value, &delta) {
-            // Never matched by If-None-Match, so a client with another
-            // dictionary does not get a 304 for this body.
-            let full_etag = format!(
-                "W/\"{etag}-precompress-{}-{}\"",
-                delta.coding.token(),
-                delta.hash
-            );
-            builder = builder.header(header::ETAG, full_etag);
+        if let Some(delta_etag) = &delta_etag {
+            builder = builder.header(header::ETAG, construct_etag(delta_etag, None, true));
         } else if let Some(ref etag) = etag_value {
             let etag_suffix = used_compression.etag_suffix().unwrap_or("");
             let precompressed_suffix = if is_precompressed_file {
@@ -1017,6 +1046,12 @@ impl Stage<HttpFileContext> for StaticFileStage {
 /// check also decides on them. `Origin` is not added: without the
 /// response's `Access-Control-Allow-Origin`, the check refuses every
 /// cross-origin `cors` request whatever its `Origin`.
+/// The opaque ETag of a dictionary delta: the asset's ETag plus the coding
+/// and the dictionary hash, so each dictionary gets its own validator.
+fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
+    format!("{etag}-precompress-{}-{}", delta.coding.token(), delta.hash)
+}
+
 const fn vary_value(etag: bool, accept_encoding: bool, available_dictionary: bool) -> &'static str {
     match (etag, accept_encoding, available_dictionary) {
         (true, true, true) => "Accept-Encoding, Available-Dictionary, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site",

@@ -353,19 +353,38 @@ async fn a_range_request_gets_identity_bytes() {
 }
 
 #[tokio::test]
-async fn revalidating_a_delta_returns_the_full_delta() {
+async fn revalidating_an_unchanged_delta_returns_304() {
     let fixture = Fixture::new().await;
     let url = format!("{}{NEW_PATH}", fixture.https_url().await);
     let client = client(Version::HTTP_11);
-    let mut headers = vec![
+    let offer = vec![
         ("available-dictionary", fixture.available_dictionary()),
         ("accept-encoding", "dcz".to_string()),
     ];
-    let (_, _, first, _) = get(&client, url.clone(), &headers).await;
-    headers.push(("if-none-match", header(&first, "etag").to_string()));
+    let (_, _, first, _) = get(&client, url.clone(), &offer).await;
+    let etag = header(&first, "etag").to_string();
+
+    // The exact tag, alone or in a list, names the selected delta.
+    for if_none_match in [etag.clone(), format!("W/\"other\", {etag}")] {
+        let mut headers = offer.clone();
+        headers.push(("if-none-match", if_none_match.clone()));
+        let (status, _, response, body) = get(&client, url.clone(), &headers).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{if_none_match}");
+        assert_eq!(header(&response, "etag"), etag);
+        assert_dictionary_vary(&response);
+        assert!(body.is_empty());
+    }
+
+    // The tag of the dcz delta doesn't name the dcb delta, so a client that
+    // now only accepts dcb gets the full dcb delta.
+    let headers = [
+        ("available-dictionary", fixture.available_dictionary()),
+        ("accept-encoding", "dcb".to_string()),
+        ("if-none-match", etag.clone()),
+    ];
     let (status, _, response, body) = get(&client, url, &headers).await;
     assert_eq!(status, StatusCode::OK);
-    fixture.assert_delta("dcz", &response, &body);
+    fixture.assert_delta("dcb", &response, &body);
 }
 
 #[tokio::test]
