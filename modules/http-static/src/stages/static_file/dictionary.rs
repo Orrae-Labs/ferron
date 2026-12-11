@@ -5,6 +5,7 @@
 //! [`SkipReason`] for logs, and the response falls back to the ordinary
 //! compression path.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -21,6 +22,11 @@ pub(super) enum SkipReason {
     Offer(OfferRefusal),
     /// No sidecar exists for the offered hash.
     NoSidecar,
+    /// Something other than a file has the sidecar's name.
+    NotAFile,
+    /// The sidecar exists but could not be opened or read, for example
+    /// because of its permissions or a refused symbolic link.
+    Unreadable,
     /// The sidecar is older than the asset, or a timestamp is unreadable.
     StaleSidecar,
     /// The sidecar's header does not name the offered hash.
@@ -33,6 +39,8 @@ impl SkipReason {
         match self {
             Self::Offer(refusal) => refusal.as_str(),
             Self::NoSidecar => "no_sidecar",
+            Self::NotAFile => "sidecar_not_a_file",
+            Self::Unreadable => "unreadable_sidecar",
             Self::StaleSidecar => "stale_sidecar",
             Self::HeaderMismatch => "header_mismatch",
         }
@@ -125,10 +133,16 @@ async fn open_sidecar(
 ) -> Result<(ReusedFile, u64), SkipReason> {
     let file = ReusedFile::open_with_symlink_mode(path, root, symlink_mode)
         .await
-        .map_err(|_| SkipReason::NoSidecar)?;
-    let metadata = file.metadata().map_err(|_| SkipReason::NoSidecar)?;
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                SkipReason::NoSidecar
+            } else {
+                SkipReason::Unreadable
+            }
+        })?;
+    let metadata = file.metadata().map_err(|_| SkipReason::Unreadable)?;
     if !metadata.is_file() {
-        return Err(SkipReason::NoSidecar);
+        return Err(SkipReason::NotAFile);
     }
     let fresh = match (metadata.modified().ok(), asset_modified) {
         (Some(sidecar_modified), Some(asset_modified)) => sidecar_modified >= asset_modified,
@@ -137,7 +151,7 @@ async fn open_sidecar(
     if !fresh {
         return Err(SkipReason::StaleSidecar);
     }
-    let header = read_prefix(&file, coding.header_len()).await;
+    let header = read_prefix(&file, coding.header_len()).await?;
     match coding.parse_header(&header) {
         Ok(hash) if hash == request.hash => Ok((file, metadata.len())),
         Ok(_) | Err(_) => Err(SkipReason::HeaderMismatch),
@@ -145,23 +159,29 @@ async fn open_sidecar(
 }
 
 /// Reads up to `len` bytes from the start of `file` with positional reads,
-/// so the file cursor does not move. A read error ends the prefix early,
-/// which the header check then refuses.
+/// so the file cursor does not move. A file shorter than `len` gives a
+/// shorter prefix, which the header check then refuses.
 #[expect(
     clippy::future_not_send,
     reason = "zincio files are thread-local; the static stage runs on one thread"
 )]
-async fn read_prefix(file: &ReusedFile, len: usize) -> Vec<u8> {
+async fn read_prefix(file: &ReusedFile, len: usize) -> Result<Vec<u8>, SkipReason> {
     let mut prefix = Vec::with_capacity(len);
     while prefix.len() < len {
         let buffer = vec![0_u8; len - prefix.len()].into_boxed_slice();
-        let offset = u64::try_from(prefix.len()).unwrap_or(u64::MAX);
+        let offset = u64::try_from(prefix.len()).map_err(|_| SkipReason::Unreadable)?;
         match file.read_at(buffer, offset).await {
-            (Ok(0) | Err(_), _) => break,
-            (Ok(read), buffer) => prefix.extend_from_slice(buffer.get(..read).unwrap_or(&[])),
+            (Ok(0), _) => break,
+            (Ok(read), buffer) => {
+                let Some(part) = buffer.get(..read) else {
+                    return Err(SkipReason::Unreadable);
+                };
+                prefix.extend_from_slice(part);
+            }
+            (Err(_), _) => return Err(SkipReason::Unreadable),
         }
     }
-    prefix
+    Ok(prefix)
 }
 
 #[cfg(test)]
@@ -238,20 +258,24 @@ mod tests {
     }
 
     #[test]
-    fn reasons_have_distinct_log_values() {
-        let reasons = [
-            SkipReason::Offer(OfferRefusal::Insecure),
-            SkipReason::Offer(OfferRefusal::Malformed),
-            SkipReason::Offer(OfferRefusal::CrossOrigin),
-            SkipReason::Offer(OfferRefusal::EncodingNotAccepted),
-            SkipReason::NoSidecar,
-            SkipReason::StaleSidecar,
-            SkipReason::HeaderMismatch,
-        ];
-        let mut values: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
-        values.sort_unstable();
-        values.dedup();
-        assert_eq!(values.len(), 7);
+    fn reasons_have_their_documented_log_values() {
+        // The values are listed in docs/configuration/content/static-files.md.
+        for (reason, value) in [
+            (SkipReason::Offer(OfferRefusal::Insecure), "insecure"),
+            (SkipReason::Offer(OfferRefusal::Malformed), "malformed"),
+            (SkipReason::Offer(OfferRefusal::CrossOrigin), "cross_origin"),
+            (
+                SkipReason::Offer(OfferRefusal::EncodingNotAccepted),
+                "encoding_not_accepted",
+            ),
+            (SkipReason::NoSidecar, "no_sidecar"),
+            (SkipReason::NotAFile, "sidecar_not_a_file"),
+            (SkipReason::Unreadable, "unreadable_sidecar"),
+            (SkipReason::StaleSidecar, "stale_sidecar"),
+            (SkipReason::HeaderMismatch, "header_mismatch"),
+        ] {
+            assert_eq!(reason.as_str(), value);
+        }
     }
 
     struct Fixture {
@@ -290,6 +314,15 @@ mod tests {
             &self,
             codings: &[DictionaryCoding],
         ) -> Result<(PathBuf, u64, DictionaryCoding), SkipReason> {
+            self.open_with(codings, SymlinkMode::On).await
+        }
+
+        #[expect(clippy::future_not_send, reason = "zincio files are thread-local")]
+        async fn open_with(
+            &self,
+            codings: &[DictionaryCoding],
+            symlink_mode: SymlinkMode,
+        ) -> Result<(PathBuf, u64, DictionaryCoding), SkipReason> {
             let request = DictionaryOffer {
                 hash: rfc_hash(),
                 codings: codings.to_vec(),
@@ -297,7 +330,7 @@ mod tests {
             open_delta(
                 &self.asset,
                 self.dir.path(),
-                SymlinkMode::On,
+                symlink_mode,
                 self.asset_modified(),
                 &request,
             )
@@ -496,7 +529,33 @@ mod tests {
         run(async {
             let fixture = Fixture::new();
             std::fs::create_dir(fixture.sidecar(DictionaryCoding::Zstandard)).unwrap();
-            assert_eq!(fixture.open(ZSTANDARD).await, Err(SkipReason::NoSidecar));
+            assert_eq!(fixture.open(ZSTANDARD).await, Err(SkipReason::NotAFile));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_symbolic_link_is_unreadable_not_missing() {
+        run(async {
+            let fixture = Fixture::new();
+            let target = fixture.dir.path().join("elsewhere.dcz");
+            let mut bytes = DictionaryCoding::Zstandard.header(&rfc_hash());
+            bytes.extend_from_slice(b"payload");
+            std::fs::write(&target, bytes).unwrap();
+            let link = fixture.sidecar(DictionaryCoding::Zstandard);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(
+                fixture.open_with(ZSTANDARD, SymlinkMode::On).await,
+                Err(SkipReason::Unreadable)
+            );
+            // Control: the same link is served when links are allowed.
+            assert_eq!(
+                fixture
+                    .open_with(ZSTANDARD, SymlinkMode::Off)
+                    .await
+                    .map(|(path, _, coding)| (path, coding)),
+                Ok((link, DictionaryCoding::Zstandard))
+            );
         });
     }
 }

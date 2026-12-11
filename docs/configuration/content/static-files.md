@@ -203,6 +203,8 @@ The static file stage sets these attributes on its `ferron.stage.static_file` sp
 | `cross_origin`          | The RFC 9842 section 9.3.3 fetch metadata check refused the request.            |
 | `encoding_not_accepted` | `Accept-Encoding` does not list `dcz` or `dcb` with a weight above 0.           |
 | `no_sidecar`            | No delta exists for the offered hash.                                           |
+| `sidecar_not_a_file` | Something other than a file has the delta's name. |
+| `unreadable_sidecar` | The delta exists but could not be opened or read, for example because of its permissions or a refused symbolic link. |
 | `stale_sidecar`         | The delta is older than the file.                                               |
 | `header_mismatch`       | The delta's header does not name the offered hash.                              |
 
