@@ -14,6 +14,10 @@
 
 - **RFC 9842 dictionary delta serving**: the new `precompressed_dictionaries` directive serves the `dcz` and `dcb` deltas that `ferron-precompress --dictionaries` writes, over HTTPS, when the client's `Available-Dictionary` hash matches a delta. Ferron adds `Available-Dictionary`, `Sec-Fetch-Mode` and `Sec-Fetch-Site` to `Vary` and a `Use-As-Dictionary` header to versioned files, and logs why a request got no delta, such as a missing, stale or unreadable delta or a modification time that cannot be read. `If-None-Match` is compared with the selected delta's ETag, and the resulting `304` or `412` carries that ETag. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
 
+#### Dynamic compression
+
+- **RFC 9842 dictionary compression for dynamic responses**: the new `compression_dictionary <file> <match>` directive serves a dictionary file over HTTPS with `Use-As-Dictionary`, adds a `Link: rel="compression-dictionary"` header to responses on paths the pattern matches, and compresses those responses with `dcz` or `dcb` when the client's `Available-Dictionary` hash matches. A delta's ETag carries the coding and the dictionary hash, for example `W/"v1-dynamic-dcz-<hash>"`. Ferron logs why a request got no dictionary compression, refuses a configuration with a missing or oversized dictionary or a pattern starting with `//`, and `ferron doctor` reports a pattern that reaches outside its `location`. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1051))
+
 #### Reverse proxy
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.
