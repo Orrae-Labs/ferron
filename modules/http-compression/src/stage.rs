@@ -808,3 +808,6 @@ mod tests {
 
 #[cfg(test)]
 mod dictionary_tests;
+
+#[cfg(test)]
+mod response_tests;
