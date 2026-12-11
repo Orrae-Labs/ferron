@@ -288,17 +288,19 @@ fn find_earlier_versions(
         return Ok(Vec::new());
     };
     let asset_modified = modified(asset)?;
-    // (directory, whether it is the previous build)
     let directory = asset_directory(asset);
-    let mut directories = vec![(directory.to_path_buf(), false)];
+    let mut directories = vec![(directory.to_path_buf(), VersionDirectory::Asset)];
     if let Some(previous_build) = &sources.previous_build {
         if let Ok(relative_directory) = directory.strip_prefix(&previous_build.current_root) {
-            directories.push((previous_build.previous_root.join(relative_directory), true));
+            directories.push((
+                previous_build.previous_root.join(relative_directory),
+                VersionDirectory::PreviousBuild,
+            ));
         }
     }
 
     let mut candidates = Vec::new();
-    for (directory, previous_build) in directories {
+    for (directory, role) in directories {
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             // A previous build need not have this directory.
@@ -321,7 +323,11 @@ fn find_earlier_versions(
                 .is_file();
             if is_other_version && is_file {
                 let candidate_modified = modified(&path)?;
-                if previous_build || candidate_modified <= asset_modified {
+                let counts = match role {
+                    VersionDirectory::Asset => candidate_modified <= asset_modified,
+                    VersionDirectory::PreviousBuild => true,
+                };
+                if counts {
                     candidates.push((candidate_modified, path));
                 }
             }
@@ -333,6 +339,15 @@ fn find_earlier_versions(
             .then_with(|| left_path.cmp(right_path))
     });
     Ok(candidates.into_iter().map(|(_time, path)| path).collect())
+}
+
+/// A directory that [`find_earlier_versions`] looks in.
+#[derive(Clone, Copy)]
+enum VersionDirectory {
+    /// The asset's own directory: only versions not newer than the asset.
+    Asset,
+    /// The matching directory of the previous build: every version.
+    PreviousBuild,
 }
 
 /// The directory that holds `asset`. A bare file name such as
@@ -491,11 +506,13 @@ fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
     let written = file.write_all(content).and_then(|()| file.sync_all());
     drop(file);
     if let Err(source) = written {
-        let _ignored = fs::remove_file(&temporary);
+        // The write error is the one reported. A temporary file left behind
+        // is skipped by later runs, which ignore `.tmp-` files.
+        let _write_error_is_reported = fs::remove_file(&temporary);
         return Err(PathError::new(&temporary, source));
     }
     fs::rename(&temporary, path).map_err(|source| {
-        let _ignored = fs::remove_file(&temporary);
+        let _rename_error_is_reported = fs::remove_file(&temporary);
         PathError::new(path, source)
     })
 }
