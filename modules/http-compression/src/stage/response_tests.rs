@@ -133,6 +133,17 @@ fn an_etag_with_obs_text_keeps_its_bytes() {
 }
 
 #[test]
+fn an_etag_with_the_edge_etagc_bytes_is_kept() {
+    // `etagc` starts at 0x21, skips 0x22 (`"`) and runs to 0x7E.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("etag", HeaderValue::from_static("\"!#~\""))],
+    );
+    assert_eq!(etag(&response), Some(&b"\"!#~-dynamic-gzip\""[..]));
+}
+
+#[test]
 fn an_etag_that_is_not_an_entity_tag_is_dropped() {
     for value in [
         "v1",
