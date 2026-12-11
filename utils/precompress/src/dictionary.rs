@@ -352,7 +352,8 @@ enum VersionDirectory {
 
 /// The directory that holds `asset`. A bare file name such as
 /// `app.3f9a1c2b.js` has an empty parent, which names the current directory.
-fn asset_directory(asset: &Path) -> &Path {
+#[must_use]
+pub fn asset_directory(asset: &Path) -> &Path {
     match asset.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),

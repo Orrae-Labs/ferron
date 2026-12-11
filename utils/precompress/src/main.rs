@@ -402,14 +402,13 @@ fn sidecar_len(path: &Path, ext: &str) -> Result<usize, CompressError> {
     usize::try_from(len).map_err(|_too_large| CompressError::SidecarTooLarge { len })
 }
 
-/// The directory an asset argument names: itself, or a file's parent.
+/// The directory an asset argument names: itself, or the directory that
+/// holds a file.
 fn asset_root(assets_pathbuf: &Path) -> PathBuf {
     if assets_pathbuf.is_dir() {
         assets_pathbuf.to_path_buf()
     } else {
-        assets_pathbuf
-            .parent()
-            .map_or_else(PathBuf::new, Path::to_path_buf)
+        dictionary::asset_directory(assets_pathbuf).to_path_buf()
     }
 }
 
