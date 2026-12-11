@@ -5,7 +5,9 @@ use std::str::FromStr;
 
 use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
 
-use crate::dictionary::{DeltaOutcome, DictionarySources, PlainSizes};
+use std::io::Write as _;
+
+use crate::dictionary::{DeltaOutcome, DeltaReport, DictionarySources, PlainSizes};
 
 /// Default number of earlier versions to build deltas against.
 const DEFAULT_MAX_DICTIONARIES: &str = "3";
@@ -303,12 +305,16 @@ enum CompressError {
     SidecarSize(std::io::Error),
     /// Building a dictionary delta failed.
     Delta(dictionary::PathError),
+    /// Writing the delta report to standard output failed.
+    Report(std::io::Error),
 }
 
 impl std::fmt::Display for CompressError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Sidecar(error) | Self::SidecarSize(error) => error.fmt(formatter),
+            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
+                error.fmt(formatter)
+            }
             Self::Delta(error) => error.fmt(formatter),
         }
     }
@@ -317,7 +323,7 @@ impl std::fmt::Display for CompressError {
 impl std::error::Error for CompressError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Sidecar(error) | Self::SidecarSize(error) => Some(error),
+            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => Some(error),
             Self::Delta(error) => Some(error),
         }
     }
@@ -340,21 +346,36 @@ fn compress_asset(
         };
         let reports =
             dictionary::build_deltas(path, sources, plain_sizes).map_err(CompressError::Delta)?;
-        for report in reports {
-            match report.outcome {
-                DeltaOutcome::Written => println!(
-                    "Wrote {} delta of {} against {}",
-                    report.coding.token(),
-                    path.display(),
-                    report.dictionary.display()
-                ),
-                DeltaOutcome::NotSmaller => println!(
-                    "Skipped {} delta of {} against {}: not smaller than without a dictionary",
-                    report.coding.token(),
-                    path.display(),
-                    report.dictionary.display()
-                ),
-            }
+        match write_delta_reports(path, &reports) {
+            // Standard output was closed, as by `| head`. The deltas are
+            // already written; only their report stops.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(error) => return Err(CompressError::Report(error)),
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes one line per delta of `path` to standard output.
+fn write_delta_reports(path: &Path, reports: &[DeltaReport]) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    for report in reports {
+        match report.outcome {
+            DeltaOutcome::Written => writeln!(
+                stdout,
+                "Wrote {} delta of {} against {}",
+                report.coding.token(),
+                path.display(),
+                report.dictionary.display()
+            )?,
+            DeltaOutcome::NotSmaller => writeln!(
+                stdout,
+                "Skipped {} delta of {} against {}: not smaller than without a dictionary",
+                report.coding.token(),
+                path.display(),
+                report.dictionary.display()
+            )?,
         }
     }
     Ok(())
@@ -453,6 +474,42 @@ fn without_duplicates<T: PartialEq>(
     Ok(kept)
 }
 
+/// Why `--check` could not finish.
+#[derive(Debug)]
+enum CheckError {
+    /// Reading an asset or its deltas failed.
+    Delta(dictionary::PathError),
+    /// Writing the report to standard output failed.
+    Report(std::io::Error),
+}
+
+/// `--check`: prints what is wrong with the existing deltas of `paths`, and
+/// returns how many of the findings are problems.
+fn run_check(paths: &[(PathBuf, DictionarySources)]) -> Result<usize, CheckError> {
+    let mut problem_count = 0_usize;
+    let mut stdout = std::io::stdout().lock();
+    // Once standard output is closed, as by `| head`, the check goes on
+    // without printing, so the exit status still counts every problem.
+    let mut stdout_open = true;
+    for (path, sources) in paths {
+        for finding in dictionary::check_deltas(path, sources).map_err(CheckError::Delta)? {
+            if stdout_open {
+                match writeln!(stdout, "{finding}") {
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        stdout_open = false;
+                    }
+                    Err(error) => return Err(CheckError::Report(error)),
+                    Ok(()) => {}
+                }
+            }
+            if finding.is_problem() {
+                problem_count += 1;
+            }
+        }
+    }
+    Ok(problem_count)
+}
+
 fn main() {
     let args = parse_arguments();
 
@@ -516,28 +573,15 @@ fn main() {
     };
 
     if check {
-        let mut finding_count = 0_usize;
-        for (path, sources) in &paths {
-            match dictionary::check_deltas(path, sources) {
-                Ok(findings) => {
-                    for finding in findings {
-                        println!("{finding}");
-                        if finding.is_problem() {
-                            finding_count += 1;
-                        }
-                    }
-                }
-                Err(err) => {
-                    eprintln!("Error checking deltas: {err}");
-                    std::process::exit(1);
-                }
+        match run_check(&paths) {
+            Ok(0) => return,
+            Ok(problem_count) => {
+                eprintln!("{problem_count} dictionary delta problem(s) found");
             }
+            Err(CheckError::Delta(err)) => eprintln!("Error checking deltas: {err}"),
+            Err(CheckError::Report(err)) => eprintln!("Error writing the check report: {err}"),
         }
-        if finding_count > 0 {
-            eprintln!("{finding_count} dictionary delta problem(s) found");
-            std::process::exit(1);
-        }
-        return;
+        std::process::exit(1);
     }
 
     let thread_pool = match rayon::ThreadPoolBuilder::new()
