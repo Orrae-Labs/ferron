@@ -159,3 +159,48 @@ fn an_identity_response_keeps_the_backend_etag() {
     assert_eq!(content_encoding(&response), None);
     assert_eq!(etag(&response), Some(&b"\"v1\""[..]));
 }
+
+#[test]
+fn a_partial_response_is_passed_through_unencoded() {
+    // RFC 9110 sections 14.4 and 15.3.7: `Content-Range` counts bytes of the
+    // selected representation, which an added coding would change.
+    let content_range = format!("bytes 0-{}/{}", PAGE.len() - 1, PAGE.len() * 2);
+    let response = respond(
+        &[("accept-encoding", "gzip, br, zstd"), ("range", "bytes=0-")],
+        StatusCode::PARTIAL_CONTENT,
+        &[(
+            "content-range",
+            HeaderValue::from_str(&content_range).unwrap(),
+        )],
+    );
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(content_encoding(&response), None);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .map(HeaderValue::as_bytes),
+        Some(content_range.as_bytes())
+    );
+    assert_eq!(etag(&response), Some(&b"\"v1\""[..]));
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .map(HeaderValue::as_bytes),
+        Some(PAGE.len().to_string().as_bytes())
+    );
+    let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+    assert_eq!(body, PAGE);
+}
+
+#[test]
+fn the_same_response_with_status_200_is_encoded() {
+    // Control for the partial response: only the status differs.
+    let response = respond(
+        &[("accept-encoding", "gzip, br, zstd")],
+        StatusCode::OK,
+        &[],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"zstd"[..]));
+}
