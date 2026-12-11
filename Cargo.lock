@@ -1416,20 +1416,28 @@ dependencies = [
 name = "ferron-http-compression"
 version = "3.0.0-rc.11"
 dependencies = [
+ "arc-swap",
  "async-compression",
  "async-trait",
+ "base64 0.23.1",
+ "brotli",
+ "brotli-decompressor",
  "bytes",
+ "ferron-compression-dictionary",
  "ferron-core",
  "ferron-http",
  "ferron-observability",
  "flate2",
+ "futures-channel",
  "futures-executor",
  "futures-util",
  "http",
  "http-body",
  "http-body-util",
+ "tempfile",
  "tokio-util",
  "typemap_rev",
+ "zstd",
 ]
 
 [[package]]

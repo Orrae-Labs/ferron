@@ -72,7 +72,7 @@ pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
         Box::new(ferron_http_canary::HttpCanaryModuleLoader::default()),
         Box::new(ferron_http_cache::HttpCacheModuleLoader::default()),
         Box::new(ferron_http_buffer::HttpBufferModuleLoader),
-        Box::new(ferron_http_compression::HttpCompressionModuleLoader),
+        Box::new(ferron_http_compression::HttpCompressionModuleLoader::default()),
         Box::new(ferron_http_replace::HttpReplaceModuleLoader),
         Box::new(ferron_http_fauth::ForwardedAuthenticationModuleLoader::default()),
         Box::new(ferron_http_cgi::CgiModuleLoader),

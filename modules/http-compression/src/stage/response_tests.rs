@@ -27,7 +27,10 @@ fn respond(
     status: StatusCode,
     response_headers: &[(&str, HeaderValue)],
 ) -> http::Response<Body> {
-    let stage = DynamicCompressionStage::new();
+    // No `compression_dictionary`: plain dynamic compression only.
+    let stage = DynamicCompressionStage::new(Arc::new(arc_swap::ArcSwap::from_pointee(
+        crate::dictionary::DictionaryTable::default(),
+    )));
     let block = Arc::new(ServerConfigurationBlock {
         directives: Arc::new(
             std::iter::once((
