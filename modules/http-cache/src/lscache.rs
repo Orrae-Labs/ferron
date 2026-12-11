@@ -77,44 +77,77 @@ pub struct PurgeOperation {
     pub stale: bool,
 }
 
+/// The elements of a LiteSpeed header line: `separator`-separated, with
+/// whitespace (SP, HTAB) around each trimmed and empty ones dropped.
+///
+/// The LiteSpeed headers have no RFC grammar. LiteSpeed's documentation
+/// (<https://docs.litespeedtech.com/lscache/devguide/controls/>) defines them
+/// as comma-separated lists with no quoting (tags may not contain commas,
+/// spaces or quotes), and `X-LiteSpeed-Purge` separates its public and
+/// private parts with `;`. So a plain split is the grammar here. The value
+/// is read as bytes, so an element that is not UTF-8 is skipped alone
+/// instead of hiding every other element on its line.
+fn litespeed_elements(value: &[u8], separator: u8) -> impl Iterator<Item = &[u8]> {
+    value
+        .split(move |&byte| byte == separator)
+        .map(ferron_http::field_list::trim_ows)
+        .filter(|element| !element.is_empty())
+}
+
+fn litespeed_text_elements(value: &[u8], separator: u8) -> impl Iterator<Item = &str> {
+    litespeed_elements(value, separator).filter_map(|element| std::str::from_utf8(element).ok())
+}
+
+/// A `max-age` or `s-maxage` value: `delta-seconds` (RFC 9111 section
+/// 1.2.2), optionally in double quotes, which LiteSpeed also skips. Unlike
+/// LiteSpeed's `atoi`, trailing characters (`120abc`) make the value
+/// invalid, and an invalid value is ignored.
+fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
+    let value = value
+        .strip_prefix(b"\"")
+        .and_then(|inner| inner.strip_suffix(b"\""))
+        .unwrap_or(value);
+    ferron_http::cache_control::delta_seconds(value).map(Duration::from_secs)
+}
+
+/// Parses `X-LiteSpeed-Cache-Control`. Directive names are case-insensitive,
+/// as in LiteSpeed's own parser (`strncasecmp` in OpenLiteSpeed's
+/// `CacheCtrl::parse`); unlike it, a name must match whole, so
+/// `no-cache-x` is not `no-cache`.
 pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCacheControl> {
     let mut parsed = LiteSpeedCacheControl::default();
     let mut seen = false;
 
     for value in headers.get_all(&LS_CACHE_CONTROL) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for part in text.split(',') {
-            let directive = part.trim();
-            if directive.is_empty() {
-                continue;
-            }
+        for directive in litespeed_elements(value.as_bytes(), b',') {
             seen = true;
-            match directive {
-                "public" => parsed.public = true,
-                "private" => parsed.private = true,
-                "shared" => parsed.shared = true,
-                "no-cache" => parsed.no_cache = true,
-                "no-store" => parsed.no_store = true,
-                "no-vary" => parsed.no_vary = true,
-                _ => {
-                    if let Some((name, value)) = directive.split_once('=') {
-                        match name.trim() {
-                            "max-age" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.max_age = Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            "s-maxage" => {
-                                if let Ok(seconds) = value.trim().parse::<u64>() {
-                                    parsed.s_maxage = Some(Duration::from_secs(seconds));
-                                }
-                            }
-                            _ => {}
-                        }
+            let (name, argument) = match directive.iter().position(|&byte| byte == b'=') {
+                Some(equals) => (
+                    ferron_http::field_list::trim_ows(&directive[..equals]),
+                    Some(ferron_http::field_list::trim_ows(&directive[equals + 1..])),
+                ),
+                None => (directive, None),
+            };
+            let is = |expected: &str| name.eq_ignore_ascii_case(expected.as_bytes());
+            match argument {
+                None if is("public") => parsed.public = true,
+                None if is("shared") => parsed.shared = true,
+                // Restrictive directives apply even with an argument.
+                _ if is("private") => parsed.private = true,
+                _ if is("no-cache") => parsed.no_cache = true,
+                _ if is("no-store") => parsed.no_store = true,
+                _ if is("no-vary") => parsed.no_vary = true,
+                Some(argument) if is("max-age") => {
+                    if let Some(seconds) = litespeed_seconds(argument) {
+                        parsed.max_age = Some(seconds);
                     }
                 }
+                Some(argument) if is("s-maxage") => {
+                    if let Some(seconds) = litespeed_seconds(argument) {
+                        parsed.s_maxage = Some(seconds);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -126,11 +159,7 @@ pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
     let mut vary = LiteSpeedVary::default();
 
     for value in headers.get_all(&LS_VARY) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for part in text.split(',') {
-            let directive = part.trim();
+        for directive in litespeed_text_elements(value.as_bytes(), b',') {
             if let Some(cookie) = directive.strip_prefix("cookie=") {
                 let cookie = cookie.trim();
                 if !cookie.is_empty() && !vary.cookies.iter().any(|name| name == cookie) {
@@ -153,15 +182,7 @@ pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> 
     let mut tags = Vec::new();
 
     for value in headers.get_all(&LS_TAG) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for part in text.split(',') {
-            let token = part.trim();
-            if token.is_empty() {
-                continue;
-            }
-
+        for token in litespeed_text_elements(value.as_bytes(), b',') {
             let (scope, name) = if let Some(name) = token.strip_prefix("public:") {
                 (CacheScope::Public, name.trim())
             } else {
@@ -188,21 +209,13 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
     let mut operations = Vec::new();
 
     for value in headers.get_all(&LS_PURGE) {
-        let Some(text) = value.to_str().ok() else {
-            continue;
-        };
-        for segment in text.split(';') {
+        for segment in value.as_bytes().split(|&byte| byte == b';') {
             let mut scope = CacheScope::Public;
             let mut selectors = Vec::new();
             let mut stale_selectors = Vec::new();
             let mut stale = false;
 
-            for token in segment.split(',') {
-                let token = token.trim();
-                if token.is_empty() {
-                    continue;
-                }
-
+            for token in litespeed_text_elements(segment, b',') {
                 match token {
                     "public" => scope = CacheScope::Public,
                     "private" => scope = CacheScope::Private,
@@ -256,6 +269,76 @@ pub fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ls_control(line: &[u8]) -> LiteSpeedCacheControl {
+        let mut headers = HeaderMap::new();
+        headers.insert(&LS_CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+        parse_litespeed_cache_control(&headers).unwrap()
+    }
+
+    #[test]
+    fn a_non_utf8_element_does_not_hide_the_rest_of_the_line() {
+        let control = ls_control(b"public, x-caf\xe9, no-store");
+        assert!(control.public && control.no_store);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(&LS_TAG, HeaderValue::from_bytes(b"a,caf\xe9,b").unwrap());
+        let tags: Vec<_> = parse_litespeed_tags(&headers, CacheScope::Public)
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        assert_eq!(tags, ["a", "b"]);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            &LS_PURGE,
+            HeaderValue::from_bytes(b"tag=caf\xe9,tag=a").unwrap(),
+        );
+        let purge = parse_litespeed_purge(&headers);
+        assert_eq!(purge[0].selectors, [PurgeSelector::Tag("a".to_owned())]);
+    }
+
+    #[test]
+    fn litespeed_directive_names_are_case_insensitive() {
+        // As in OpenLiteSpeed's CacheCtrl::parse (strncasecmp).
+        let control = ls_control(b"Public, NO-STORE, Max-Age=60");
+        assert!(control.public && control.no_store);
+        assert_eq!(control.max_age, Some(Duration::from_secs(60)));
+        // Names match whole, not as prefixes.
+        let control = ls_control(b"no-cache-x, no-storeable");
+        assert!(!control.no_cache && !control.no_store);
+    }
+
+    #[test]
+    fn litespeed_max_age_is_delta_seconds() {
+        assert_eq!(
+            ls_control(b"max-age=\"60\"").max_age,
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            ls_control(b"max-age = 60").max_age,
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            ls_control(b"s-maxage=99999999999999999999").s_maxage,
+            Some(Duration::from_secs(2_147_483_648))
+        );
+        for invalid in [
+            &b"max-age=+60"[..],
+            b"max-age=120abc",
+            b"max-age=-5",
+            b"max-age=",
+        ] {
+            assert_eq!(ls_control(invalid).max_age, None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn litespeed_public_with_an_argument_is_ignored_but_restrictions_are_not() {
+        let control = ls_control(b"public=no, no-store=1, private=x");
+        assert!(!control.public);
+        assert!(control.no_store && control.private);
+    }
 
     #[test]
     fn parses_vary() {

@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use cidr::IpCidr;
+use ferron_http::entity_tag::{EntityTag, EntityTagCondition};
 use http::{header, HeaderMap, HeaderValue, Method};
 
 use crate::config::{has_host_max_entries, CacheConfig, CacheZoneId};
@@ -20,61 +21,55 @@ pub(super) fn active_config_generation() -> u64 {
 /// request headers, so the cache can answer `304 Not Modified` locally
 /// without an upstream round trip.
 ///
-/// Per RFC 9110 sections 13.1.1 and 13.1.3: `If-None-Match` takes precedence over
-/// `If-Modified-Since`, and both use weak validator comparison for GET and
-/// HEAD. When `If-None-Match` is present but does not match, the cache serves
-/// the full representation instead of evaluating `If-Modified-Since`.
+/// RFC 9110 sections 13.1.2, 13.1.3 and 13.2.2:
+/// - `If-None-Match` takes precedence: when present, `If-Modified-Since` is
+///   ignored. It matches with weak comparison (section 8.8.3.2), and `*`
+///   matches any stored representation. Every field line is read, and an
+///   opaque tag may hold a comma. An invalid field never matches, so the
+///   client gets the full representation, which is always correct.
+/// - `If-Modified-Since` applies only to GET and HEAD, and is ignored unless
+///   it is a single valid HTTP-date.
 pub(super) fn client_conditionals_indicate_not_modified(
     method: &Method,
     request_headers: &HeaderMap,
     etag: Option<&HeaderValue>,
     last_modified: Option<&HeaderValue>,
 ) -> bool {
-    if let Some(if_none_match) = request_headers.get(header::IF_NONE_MATCH) {
-        let Ok(value) = if_none_match.to_str() else {
+    if request_headers.contains_key(header::IF_NONE_MATCH) {
+        let Some(condition) =
+            EntityTagCondition::parse_lines(request_headers.get_all(header::IF_NONE_MATCH))
+        else {
             return false;
         };
-        let Some(etag) = etag else {
-            return false;
-        };
-        let Ok(etag) = etag.to_str() else {
-            return false;
-        };
-        return if value.trim() == "*" {
-            true
-        } else {
-            value.split(',').any(|candidate| {
-                let candidate = candidate.trim();
-                !candidate.is_empty() && weak_etag_eq(candidate, etag)
-            })
+        let stored = etag.and_then(|etag| EntityTag::parse(etag.as_bytes()));
+        return match condition {
+            EntityTagCondition::Any => true,
+            EntityTagCondition::Tags(_) => condition.matches_weak(stored.as_ref()),
         };
     }
 
-    if method == Method::GET || method == Method::HEAD {
-        if let Some(if_modified_since) = request_headers.get(header::IF_MODIFIED_SINCE) {
-            if let Some(last_modified) = last_modified {
-                if let (Ok(if_modified_since), Ok(last_modified)) =
-                    (if_modified_since.to_str(), last_modified.to_str())
-                {
-                    if let (Ok(since), Ok(modified)) = (
-                        httpdate::parse_http_date(if_modified_since),
-                        httpdate::parse_http_date(last_modified),
-                    ) {
-                        return modified <= since;
-                    }
-                }
-            }
-        }
+    if method != Method::GET && method != Method::HEAD {
+        return false;
     }
-    false
-}
-
-/// RFC 9110 section 8.8.3.2 weak entity-tag comparison: the `W/` prefix is ignored,
-/// and the opaque-tags must match character-for-character.
-pub(super) fn weak_etag_eq(client_etag: &str, stored_etag: &str) -> bool {
-    let client_etag = client_etag.strip_prefix("W/").unwrap_or(client_etag);
-    let stored_etag = stored_etag.strip_prefix("W/").unwrap_or(stored_etag);
-    client_etag == stored_etag
+    let mut if_modified_since = request_headers.get_all(header::IF_MODIFIED_SINCE).iter();
+    let (Some(if_modified_since), None) = (if_modified_since.next(), if_modified_since.next())
+    else {
+        return false;
+    };
+    let (Some(last_modified), Ok(if_modified_since)) = (last_modified, if_modified_since.to_str())
+    else {
+        return false;
+    };
+    let (Ok(since), Some(modified)) = (
+        httpdate::parse_http_date(if_modified_since),
+        last_modified
+            .to_str()
+            .ok()
+            .and_then(|value| httpdate::parse_http_date(value).ok()),
+    ) else {
+        return false;
+    };
+    modified <= since
 }
 
 /// Resolve the cache zone ID for a request.

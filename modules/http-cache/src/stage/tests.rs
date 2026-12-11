@@ -919,3 +919,71 @@ fn config_cache_is_keyed_per_host_and_cleared_on_reload() {
     assert_eq!(stage.get_config(&ctx_b).max_response_size, 2048);
     assert_eq!(stage.configs.len(), 1);
 }
+
+#[test]
+fn if_none_match_follows_rfc_9110() {
+    use http::{HeaderValue, Method};
+
+    fn not_modified(lines: &[&[u8]], stored: Option<&'static [u8]>) -> bool {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(
+                header::IF_NONE_MATCH,
+                HeaderValue::from_bytes(line).unwrap(),
+            );
+        }
+        let stored = stored.map(|value| HeaderValue::from_bytes(value).unwrap());
+        client_conditionals_indicate_not_modified(&Method::GET, &headers, stored.as_ref(), None)
+    }
+
+    // A comma inside an opaque tag (etagc allows it) is part of the tag.
+    assert!(not_modified(&[b"\"a,b\""], Some(b"\"a,b\"")));
+    assert!(!not_modified(&[b"\"a,b\""], Some(b"\"a\"")));
+    assert!(!not_modified(&[b"\"x\", \"a,b\""], Some(b"\"b\"")));
+    // Every line is read.
+    assert!(not_modified(&[b"\"x\"", b"\"v1\""], Some(b"\"v1\"")));
+    // obs-text in a tag.
+    assert!(not_modified(&[b"\"caf\xe9\""], Some(b"\"caf\xe9\"")));
+    // Weak comparison either way.
+    assert!(not_modified(&[b"\"v1\""], Some(b"W/\"v1\"")));
+    // `*` matches a stored representation even without an ETag.
+    assert!(not_modified(&[b"*"], None));
+    // Invalid fields never match.
+    for invalid in [&b"v1"[..], b"\"v1\" \"v2\"", b"*, \"v1\"", b"w/\"v1\""] {
+        assert!(!not_modified(&[invalid], Some(b"\"v1\"")), "{invalid:?}");
+    }
+    // A stored ETag that is not an entity tag matches no tag.
+    assert!(!not_modified(&[b"\"v1\""], Some(b"v1")));
+}
+
+#[test]
+fn if_modified_since_needs_one_valid_date() {
+    use http::{HeaderValue, Method};
+
+    let last_modified = HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT");
+    let check = |lines: &[&'static str], method: Method| {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(header::IF_MODIFIED_SINCE, HeaderValue::from_static(line));
+        }
+        client_conditionals_indicate_not_modified(&method, &headers, None, Some(&last_modified))
+    };
+    let later = "Thu, 22 Oct 2015 07:28:00 GMT";
+    assert!(check(&[later], Method::GET));
+    assert!(check(&[later], Method::HEAD));
+    // RFC 9110 section 13.1.3: more than one member, or an invalid date,
+    // means the field is ignored.
+    assert!(!check(&[later, later], Method::GET));
+    assert!(!check(&["yesterday"], Method::GET));
+    assert!(!check(&[later], Method::POST));
+    // An invalid If-None-Match still takes precedence.
+    let mut headers = HeaderMap::new();
+    headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("v1"));
+    headers.insert(header::IF_MODIFIED_SINCE, HeaderValue::from_static(later));
+    assert!(!client_conditionals_indicate_not_modified(
+        &Method::GET,
+        &headers,
+        None,
+        Some(&last_modified)
+    ));
+}

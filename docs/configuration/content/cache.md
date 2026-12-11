@@ -147,7 +147,7 @@ Ferron only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Only `GET` and `HEAD` requests trigger cache lookups.
 - `HEAD` reuses cached `GET` representations and returns headers only.
 - Non-`GET` responses are not stored. They may still trigger LSCache-compatible purge headers.
-- Responses with `Vary: *` are never stored.
+- Responses with `Vary: *` are never stored. Neither are responses whose `Vary` lists something that is not a header name, since Ferron can't tell what they vary on.
 - Responses with `no-store` in `Cache-Control` are never stored.
 - Responses with `206 Partial Content` bypass the cache when the request has a `Range` header.
 - Built-in error responses generated after the main pipeline are not stored.
@@ -163,6 +163,8 @@ Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - A `max-age` or `s-maxage` value that is not a whole number of seconds makes the response stale, so it is revalidated before reuse. Values over 2147483648 seconds are capped at that value.
 - `no-cache="Set-Cookie"` (or `no-cache=Set-Cookie`) stores the response without the listed fields. `private="Set-Cookie"` is treated as plain `private`.
 - `Pragma: no-cache` on a request is used only when the request has no `Cache-Control` header (RFC 9111 section 5.4).
+
+When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
 
 ### Cache zones
 
@@ -401,7 +403,7 @@ Ferron reads these response headers from upstream applications and origin handle
 | `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferron converts it to `Set-Cookie` before sending the response.                                                              |
 | `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferron sets this header itself when enabled and ignores origin values.                                                       |
 
-`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`.
+`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`. As in LiteSpeed, directive names are case-insensitive. `max-age` and `s-maxage` take a whole number of seconds, optionally quoted, and other values are ignored. The LiteSpeed headers are plain comma-separated lists, with `;` between the parts of `X-LiteSpeed-Purge`. An element that is not valid UTF-8 is skipped on its own.
 
 `X-LiteSpeed-Vary: value=<name>` varies on the request variable `<name>`, resolved per request and empty when unset. Populate it with `set_var`, which runs before cache lookup:
 
