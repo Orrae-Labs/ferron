@@ -603,6 +603,23 @@ fn bare_no_cache_is_not_storable() {
 }
 
 #[test]
+fn no_cache_naming_a_content_defining_field_is_bare_no_cache() {
+    for value in [
+        "public, max-age=120, no-cache=\"Content-Encoding\"",
+        "public, max-age=120, no-cache=\"Set-Cookie, CONTENT-TYPE\"",
+        "public, max-age=120, no-cache=\"Content-Range\"",
+        "public, max-age=120, no-cache=\"x-a, Vary\"",
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+        let decision =
+            evaluate_response_policy(StatusCode::OK, &headers, false, false, None, false);
+        assert!(!decision.store, "{value}");
+        assert_eq!(decision.reason, "response-no-cache", "{value}");
+    }
+}
+
+#[test]
 fn empty_no_cache_field_list_is_bare_no_cache() {
     let mut headers = HeaderMap::new();
     headers.insert(

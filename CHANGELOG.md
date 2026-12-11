@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **`no-cache` naming a content field**: `no-cache="Content-Encoding"` stored the encoded body without its `Content-Encoding`, so a cache hit served compressed bytes labeled as identity. When the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`, the directive now counts as plain `no-cache`, which RFC 9111 section 5.2.2.4 allows.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).
