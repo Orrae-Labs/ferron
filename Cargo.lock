@@ -1423,6 +1423,7 @@ dependencies = [
  "ferron-http",
  "ferron-observability",
  "flate2",
+ "futures-executor",
  "futures-util",
  "http",
  "http-body",
