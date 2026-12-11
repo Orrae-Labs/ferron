@@ -51,6 +51,7 @@
 
 - **Authorized requests follow RFC 9111 section 3.5**: `proxy-revalidate` no longer permits a shared cache to store a response to a request with `Authorization`. Only `must-revalidate`, `public` and `s-maxage` do. With `persist`, every entry stored by an earlier release is dropped at startup and refetched, since a stored record doesn't say whether the request carried `Authorization`. Downgrading with a newer persistence directory stops the replay with a corruption warning; delete the directory first.
 - **`no-cache` naming a content field**: `no-cache="Content-Encoding"` stored the encoded body without its `Content-Encoding`, so a cache hit served compressed bytes labeled as identity. When the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`, the directive now counts as plain `no-cache`, which RFC 9111 section 5.2.2.4 allows.
+- **Spec-compliant conditional requests from the cache**: `If-None-Match` split entity tags on every comma, although a tag may contain one, and read only the first line. A malformed field could still match. `If-None-Match: *` counted even when repeated or combined with tags. Now the field is parsed as RFC 9110 section 13.1.2 defines it, an invalid one never produces a `304`, and `*` counts only on its own. `If-Modified-Since` with several values is now ignored (section 13.1.3).
 
 #### HTTP server core
 
