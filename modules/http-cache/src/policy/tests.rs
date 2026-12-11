@@ -184,13 +184,19 @@ fn authorization_rejected_when_litespeed_overrides_and_standard_must_revalidate(
         HeaderValue::from_static("must-revalidate, max-age=3600"),
     );
     // Under override, the standard directives are ignored; the LS control
-    // does not authorize shared caching, so the authorized response is rejected.
+    // decides the lifetime but does not authorize shared caching, so the
+    // authorized response is rejected. (An LS control that decides nothing
+    // does not override at all; see
+    // `an_unusable_litespeed_field_keeps_the_standard_restrictions`.)
     let decision = evaluate_response_policy(
         StatusCode::OK,
         &headers,
         true,
         false,
-        Some(&LiteSpeedCacheControl::default()),
+        Some(&LiteSpeedCacheControl {
+            max_age: Some(Duration::from_secs(60)),
+            ..LiteSpeedCacheControl::default()
+        }),
         true,
     );
     assert!(!decision.store);
@@ -609,9 +615,10 @@ fn bare_no_cache_is_not_storable() {
 fn no_cache_naming_a_content_defining_field_is_bare_no_cache() {
     for value in [
         "public, max-age=120, no-cache=\"Content-Encoding\"",
+        "public, max-age=120, no-cache=content-encoding",
         "public, max-age=120, no-cache=\"Set-Cookie, CONTENT-TYPE\"",
         "public, max-age=120, no-cache=\"Content-Range\"",
-        "public, max-age=120, no-cache=\"x-a, Vary\"",
+        "public, max-age=120, no-cache=Vary",
     ] {
         let mut headers = HeaderMap::new();
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
@@ -775,4 +782,296 @@ fn recalculate_freshness_must_revalidate_without_lifetime_keeps_zero_ttl() {
         recalculate_freshness(CacheScope::Public, &headers, None, false);
     assert_eq!(ttl, Duration::ZERO);
     assert!(must_revalidate);
+}
+
+// Cache-Control parsing (RFC 9111 section 5.2, RFC 9110 section 5.6).
+
+fn response_with(lines: &[&[u8]]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for line in lines {
+        headers.append(
+            header::CACHE_CONTROL,
+            HeaderValue::from_bytes(line).unwrap(),
+        );
+    }
+    headers
+}
+
+fn decide(headers: &HeaderMap, has_authorization: bool) -> ResponseCacheDecision {
+    evaluate_response_policy(
+        StatusCode::OK,
+        headers,
+        has_authorization,
+        false,
+        None,
+        false,
+    )
+}
+
+#[test]
+fn a_directive_inside_a_quoted_string_is_not_a_directive() {
+    let decision = decide(
+        &response_with(&[br#"public, max-age=120, ext="a, no-store, b""#]),
+        false,
+    );
+    assert!(decision.store);
+    assert_eq!(decision.ttl, Some(Duration::from_secs(120)));
+}
+
+#[test]
+fn obs_text_elsewhere_on_the_line_does_not_hide_no_store() {
+    let decision = decide(
+        &response_with(&[b"public, max-age=120, ext=\"caf\xe9\", no-store"]),
+        false,
+    );
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "response-no-store");
+}
+
+#[test]
+fn every_response_line_is_read() {
+    let decision = decide(
+        &response_with(&[b"public, max-age=120", b"no-store"]),
+        false,
+    );
+    assert!(!decision.store);
+}
+
+#[test]
+fn no_cache_with_a_token_field_name_is_storable_without_it() {
+    let decision = decide(
+        &response_with(&[b"public, max-age=120, no-cache=Set-Cookie"]),
+        false,
+    );
+    assert!(decision.store);
+    assert_eq!(decision.no_cache_field_names, ["set-cookie"]);
+}
+
+#[test]
+fn no_cache_field_names_keep_escapes_and_skip_empty_elements() {
+    let decision = decide(
+        &response_with(&[br#"public, max-age=120, no-cache=" Set-Cookie,, X-\Data ""#]),
+        false,
+    );
+    assert!(decision.store);
+    assert_eq!(decision.no_cache_field_names, ["set-cookie", "x-data"]);
+}
+
+#[test]
+fn qualified_private_is_treated_as_private() {
+    let decision = decide(
+        &response_with(&[br#"max-age=120, private="Set-Cookie""#]),
+        false,
+    );
+    assert!(decision.store);
+    assert_eq!(decision.scope, Some(CacheScope::Private));
+}
+
+#[test]
+fn public_with_an_argument_does_not_authorize_shared_caching() {
+    let decision = decide(&response_with(&[b"public=yes, max-age=120"]), true);
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "authorization-public");
+}
+
+#[test]
+fn the_first_max_age_wins() {
+    // RFC 9111 section 4.2.1.
+    let decision = decide(
+        &response_with(&[b"public, max-age=60", b"max-age=10"]),
+        false,
+    );
+    assert_eq!(decision.ttl, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn a_quoted_max_age_is_accepted() {
+    let decision = decide(&response_with(&[br#"public, max-age="60""#]), false);
+    assert_eq!(decision.ttl, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn an_invalid_max_age_makes_the_response_stale() {
+    // RFC 9111 section 4.2.1 encourages treating invalid freshness
+    // information as stale, rather than falling back to `Expires`.
+    for value in [
+        &b"public, max-age=1.5"[..],
+        b"public, max-age=+60",
+        b"public, max-age",
+    ] {
+        let mut headers = response_with(&[value]);
+        headers.insert(
+            header::DATE,
+            HeaderValue::from_static("Thu, 10 Dec 2026 00:00:00 GMT"),
+        );
+        headers.insert(
+            header::EXPIRES,
+            HeaderValue::from_static("Fri, 11 Dec 2026 00:00:00 GMT"),
+        );
+        let decision = decide(&headers, false);
+        assert_eq!(
+            decision.ttl,
+            Some(Duration::ZERO),
+            "{}",
+            String::from_utf8_lossy(value)
+        );
+    }
+}
+
+#[test]
+fn an_overflowing_max_age_is_capped_at_2_pow_31() {
+    // RFC 9111 section 1.2.2.
+    let decision = decide(
+        &response_with(&[b"public, max-age=99999999999999999999"]),
+        false,
+    );
+    assert_eq!(decision.ttl, Some(Duration::from_secs(2_147_483_648)));
+}
+
+#[test]
+fn an_invalid_stale_if_error_grants_nothing() {
+    let decision = decide(
+        &response_with(&[b"public, max-age=60, stale-if-error=soon"]),
+        false,
+    );
+    assert_eq!(decision.stale_if_error, None);
+}
+
+#[test]
+fn whitespace_around_equals_makes_the_element_invalid() {
+    // `cache-directive = token [ "=" ( token / quoted-string ) ]` allows no
+    // whitespace around "=". The element is skipped; the rest is read.
+    let decision = decide(
+        &response_with(&[b"public, max-age = 60, s-maxage=30"]),
+        false,
+    );
+    assert_eq!(decision.ttl, Some(Duration::from_secs(30)));
+}
+
+fn request_with(cache_control: &[&str], pragma: Option<&str>) -> RequestCachePolicy {
+    let mut headers = HeaderMap::new();
+    for line in cache_control {
+        headers.append(header::CACHE_CONTROL, HeaderValue::from_str(line).unwrap());
+    }
+    if let Some(pragma) = pragma {
+        headers.insert(header::PRAGMA, HeaderValue::from_str(pragma).unwrap());
+    }
+    parse_request_policy(&headers)
+}
+
+#[test]
+fn every_request_line_is_read() {
+    let policy = request_with(&["max-age=60", "no-store"], None);
+    assert!(!policy.allow_store);
+    assert_eq!(policy.max_age, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn request_max_age_zero_in_any_form_revalidates() {
+    for value in ["max-age=0", "max-age=00", r#"max-age="0""#, "MAX-AGE=0"] {
+        assert_eq!(
+            request_with(&[value], None).reason,
+            "request-revalidation",
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn request_no_cache_inside_a_quoted_string_is_not_a_directive() {
+    assert_eq!(
+        request_with(&[r#"ext="x, no-cache""#], None).reason,
+        "eligible"
+    );
+}
+
+#[test]
+fn pragma_no_cache_is_read_as_a_list_and_honored_next_to_cache_control() {
+    // RFC 9111 section 5.4 deprecates Pragma and sets no rule that
+    // Cache-Control overrides it; revalidating is always allowed.
+    assert_eq!(
+        request_with(&["max-age=60"], Some("no-cache")).reason,
+        "request-revalidation"
+    );
+    assert_eq!(
+        request_with(&[], Some("x-ext=\"a, b\", no-cache")).reason,
+        "request-revalidation"
+    );
+}
+
+#[test]
+fn malformed_directives_restrict_but_never_authorize_shared_caching() {
+    // RFC 9111 section 3.5: only a well-formed must-revalidate, public or
+    // s-maxage lets a shared cache store a response to an authorized
+    // request. proxy-revalidate never does, well-formed or not.
+    for value in [
+        &b"max-age=60, must-revalidate=1"[..],
+        b"max-age=60, proxy-revalidate",
+        b"max-age=60, proxy-revalidate=\"x\"",
+        b"max-age=60, public=yes",
+        b"max-age=60, s-maxage=soon",
+        b"max-age=60, s-maxage=+60",
+        b"max-age=60, s-maxage",
+    ] {
+        let decision = decide(&response_with(&[value]), true);
+        assert!(!decision.store, "{}", String::from_utf8_lossy(value));
+        assert_eq!(decision.reason, "authorization-public");
+    }
+    // The well-formed directives do authorize it.
+    for value in [
+        &b"max-age=60, must-revalidate"[..],
+        b"max-age=60, public",
+        b"s-maxage=60",
+        b"s-maxage=\"60\"",
+    ] {
+        let decision = decide(&response_with(&[value]), true);
+        assert!(decision.store, "{}", String::from_utf8_lossy(value));
+    }
+}
+
+#[test]
+fn malformed_revalidation_directives_still_restrict() {
+    // `must-revalidate=1` without a lifetime: no heuristic freshness
+    // (RFC 9111 section 4.2.4), so not storable, and must revalidate.
+    let mut headers = response_with(&[b"public, must-revalidate=1"]);
+    headers.insert(
+        header::LAST_MODIFIED,
+        HeaderValue::from_static("Thu, 01 Jan 2015 00:00:00 GMT"),
+    );
+    let decision = decide(&headers, false);
+    assert!(!decision.store);
+    let decision = decide(
+        &response_with(&[b"public, max-age=60, proxy-revalidate=x"]),
+        false,
+    );
+    assert!(decision.must_revalidate);
+}
+
+#[test]
+fn an_invalid_s_maxage_does_not_make_a_response_public() {
+    // Status 299 is not cacheable by default, so only an explicit
+    // permission could store it.
+    let decision = evaluate_response_policy(
+        StatusCode::from_u16(299).unwrap(),
+        &response_with(&[b"s-maxage=soon"]),
+        false,
+        false,
+        None,
+        false,
+    );
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "not-cacheable");
+    // A valid one does, and an invalid one on a default-cacheable status
+    // is stale for the shared cache.
+    let decision = evaluate_response_policy(
+        StatusCode::from_u16(299).unwrap(),
+        &response_with(&[b"s-maxage=60"]),
+        false,
+        false,
+        None,
+        false,
+    );
+    assert!(decision.store);
+    let decision = decide(&response_with(&[b"max-age=60, s-maxage=soon"]), false);
+    assert_eq!(decision.ttl, Some(Duration::ZERO));
 }
