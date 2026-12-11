@@ -23,7 +23,7 @@ const ZSTD_DELTA_LEVEL: i32 = 19;
 const BROTLI_DELTA_QUALITY: i32 = 11;
 
 /// Where to look for earlier versions of an asset.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionarySources {
     /// The directory the asset path was given relative to, and the matching
     /// directory of the previous build, when `--previous` was given.
