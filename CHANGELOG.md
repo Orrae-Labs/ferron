@@ -12,7 +12,7 @@
 
 #### Static file serving
 
-- **RFC 9842 dictionary delta serving**: the new `precompressed_dictionaries` directive serves the `dcz` and `dcb` deltas that `ferron-precompress --dictionaries` writes, over HTTPS, when the client's `Available-Dictionary` hash matches a delta. Ferron adds `Available-Dictionary`, `Sec-Fetch-Mode` and `Sec-Fetch-Site` to `Vary` and a `Use-As-Dictionary` header to versioned files, and logs why a request got no delta, such as a missing, stale or unreadable delta. `If-None-Match` is compared with the selected delta's ETag. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
+- **RFC 9842 dictionary delta serving**: the new `precompressed_dictionaries` directive serves the `dcz` and `dcb` deltas that `ferron-precompress --dictionaries` writes, over HTTPS, when the client's `Available-Dictionary` hash matches a delta. Ferron adds `Available-Dictionary`, `Sec-Fetch-Mode` and `Sec-Fetch-Site` to `Vary` and a `Use-As-Dictionary` header to versioned files, and logs why a request got no delta, such as a missing, stale or unreadable delta. `If-None-Match` is compared with the selected delta's ETag, and the resulting `304` or `412` carries that ETag. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
 
 #### Reverse proxy
 

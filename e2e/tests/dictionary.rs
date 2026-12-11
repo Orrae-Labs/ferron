@@ -608,13 +608,20 @@ async fn revalidation_compares_with_the_selected_delta() {
         assert!(body.is_empty());
     }
 
-    // The same condition on POST fails.
-    let mut post = client.post(url.clone());
-    for (name, value) in with(&delta_etag) {
-        post = post.header(name, value);
-    }
-    assert_eq!(
-        post.send().await.unwrap().status(),
+    // The same condition on POST fails, and the 412 names the delta.
+    let post = |etag: &str| {
+        let mut post = client.post(url.clone());
+        for (name, value) in with(etag) {
+            post = post.header(name, value);
+        }
+        post.send()
+    };
+    let refused = post(&delta_etag).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(header(refused.headers(), "etag"), delta_etag);
+    // Control: a POST whose tag names nothing current is not refused.
+    assert_ne!(
+        post("W/\"other\"").await.unwrap().status(),
         StatusCode::PRECONDITION_FAILED
     );
 
@@ -636,12 +643,8 @@ async fn revalidation_compares_with_the_selected_delta() {
 
     // Control: without an offer the plain file is selected, and its ETag
     // matches.
-    let (status, _, response, _) = get(
-        &client,
-        url,
-        &[("if-none-match", plain_etag.clone())],
-    )
-    .await;
+    let (status, _, response, _) =
+        get(&client, url, &[("if-none-match", plain_etag.clone())]).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert_eq!(header(&response, "etag"), plain_etag);
 }

@@ -471,7 +471,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
                 if if_none_match_lists(request.headers().get_all(header::IF_NONE_MATCH), &opaque) {
                     if !matches!(request.method(), &Method::GET | &Method::HEAD) {
                         let header_map = build_etag_header_map(
-                            Some(etag),
+                            Some(&opaque),
                             Some(vary_header),
                             None,
                             cache_control.as_deref(),
@@ -488,12 +488,11 @@ impl Stage<HttpFileContext> for StaticFileStage {
                         .status(StatusCode::NOT_MODIFIED)
                         .header(header::ETAG, construct_etag(&opaque, None, true))
                         .header(header::VARY, vary_header);
-                    if let Some(cc) = cache_control.as_deref() {
-                        builder = builder.header(
-                            header::CACHE_CONTROL,
-                            HeaderValue::from_str(cc)
-                                .unwrap_or_else(|_| HeaderValue::from_static("")),
-                        );
+                    if let Some(cc) = cache_control
+                        .as_deref()
+                        .and_then(|cc| HeaderValue::from_str(cc).ok())
+                    {
+                        builder = builder.header(header::CACHE_CONTROL, cc);
                     }
                     let Ok(response) =
                         builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
