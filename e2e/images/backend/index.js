@@ -213,6 +213,25 @@ app.get("/echo-header", (req, res, _next) => {
   res.send(value);
 });
 
+// Like /echo-header, but answers `Range: bytes=<start>-<end>` with a 206 for
+// that slice of the value.
+app.get("/echo-header-range", (req, res, _next) => {
+  const name = req.query.name || "";
+  const value = Buffer.from(req.headers[name.toLowerCase()] || "");
+  const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || "");
+  res.type("text/html");
+  if (!range) {
+    res.send(value);
+    return;
+  }
+  const start = Number(range[1]);
+  const end = Math.min(Number(range[2]), value.length - 1);
+  res
+    .status(206)
+    .set("Content-Range", `bytes ${start}-${end}/${value.length}`)
+    .send(value.subarray(start, end + 1));
+});
+
 const activeHolds = {};
 app.get("/hold", (req, res, _next) => {
   const id = req.query.id || "default";
