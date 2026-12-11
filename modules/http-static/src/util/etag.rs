@@ -173,7 +173,7 @@ pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>>
 /// representation. The lines are parsed as one `#entity-tag` list with
 /// [`ferron_http::entity_tag`]; a field that is not a valid list matches
 /// nothing.
-pub fn if_none_match_lists<'a>(
+pub(crate) fn if_none_match_lists<'a>(
     lines: impl IntoIterator<Item = &'a HeaderValue>,
     opaque: &str,
 ) -> bool {
@@ -221,6 +221,8 @@ mod tests {
     #[test]
     fn if_none_match_lists_ignores_an_invalid_field() {
         let tag = "abc";
+        // Control: the valid line alone matches.
+        assert!(if_none_match_lists(&lines(&[b"W/\"abc\""]), tag));
         for bad in [
             &b"W/\"abc\", *"[..],
             b"W/\"abc\" W/\"def\"",

@@ -1060,8 +1060,9 @@ impl Stage<HttpFileContext> for StaticFileStage {
     }
 }
 
-/// The opaque ETag of a dictionary delta: the asset's ETag plus the coding
-/// and the dictionary hash, so each dictionary gets its own validator.
+/// The opaque tag of a dictionary delta's entity tag: the asset's tag plus
+/// the coding and the dictionary hash, so each dictionary gets its own
+/// validator.
 fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
     format!("{etag}-precompress-{}-{}", delta.coding.token(), delta.hash)
 }
