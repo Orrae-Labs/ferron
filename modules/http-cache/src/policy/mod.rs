@@ -367,7 +367,18 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
             .as_deref()
             .map(cache_control::field_names)
             .unwrap_or_default();
-        if names.is_empty() {
+        // Omitting a field the stored body can't be read without would
+        // serve a different representation: compressed bytes labeled as
+        // identity, or content with no media type. Section 5.2.2.4 notes
+        // caches often treat the qualified form as unqualified, which is
+        // always allowed, so do that here.
+        if names.is_empty()
+            || names.iter().any(|name| {
+                CONTENT_DEFINING_FIELDS
+                    .iter()
+                    .any(|field| name.eq_ignore_ascii_case(field.as_bytes()))
+            })
+        {
             parsed.no_cache = true;
         } else {
             parsed.no_cache_field_names.extend(
@@ -379,6 +390,14 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
     }
     parsed
 }
+
+/// Fields that `no-cache="..."` can't remove from a stored response
+/// without changing what its body means: `Content-Encoding` and
+/// `Content-Type` (RFC 9110 sections 8.4 and 8.3), `Content-Range` (a
+/// `206` must carry it, section 15.3.7) and `Vary` (a downstream cache
+/// would key the response on too few fields, section 12.5.5).
+const CONTENT_DEFINING_FIELDS: [&str; 4] =
+    ["content-encoding", "content-type", "content-range", "vary"];
 
 fn has_directive(directives: &[cache_control::Directive<'_>], name: &str) -> bool {
     directives.iter().any(|directive| directive.is(name))
