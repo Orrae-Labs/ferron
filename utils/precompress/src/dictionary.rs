@@ -439,12 +439,47 @@ fn encode_delta(
 
 /// Writes to a temporary file in the same directory, then renames it, so a
 /// server never reads a half-written delta.
+///
+/// Each call gets its own temporary file (`.tmp-<pid>-<n>`), so two workers
+/// writing the same delta, as when overlapping inputs list one asset twice,
+/// never rename each other's file away. The last rename wins, and both
+/// write the same bytes.
 fn write_atomically(path: &Path, content: &[u8]) -> Result<(), PathError> {
-    let mut temporary_name = path.as_os_str().to_owned();
-    temporary_name.push(format!(".tmp-{}", std::process::id()));
-    let temporary = PathBuf::from(temporary_name);
-    fs::write(&temporary, content).map_err(|source| PathError::new(&temporary, source))?;
-    fs::rename(&temporary, path).map_err(|source| PathError::new(path, source))
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+    let (temporary, mut file) = loop {
+        let mut temporary_name = path.as_os_str().to_owned();
+        temporary_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = PathBuf::from(temporary_name);
+        // `create_new`: never write through a file left by an earlier run
+        // that had the same process ID.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(PathError::new(&temporary, error)),
+        }
+    };
+    let written = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(source) = written {
+        let _ignored = fs::remove_file(&temporary);
+        return Err(PathError::new(&temporary, source));
+    }
+    fs::rename(&temporary, path).map_err(|source| {
+        let _ignored = fs::remove_file(&temporary);
+        PathError::new(path, source)
+    })
 }
 
 fn remove_if_present(path: &Path) -> Result<(), PathError> {
@@ -474,6 +509,28 @@ fn read_prefix(path: &Path, len: usize) -> Result<Vec<u8>, PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_writers_of_one_delta_do_not_collide() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("app.3f9a1c2b.js.aa.dcz");
+        for _ in 0..50 {
+            std::thread::scope(|scope| {
+                let writers: Vec<_> = (0..8)
+                    .map(|_| scope.spawn(|| write_atomically(&path, b"delta")))
+                    .collect();
+                for writer in writers {
+                    assert!(writer.join().expect("joined").is_ok());
+                }
+            });
+        }
+        assert_eq!(fs::read(&path).expect("read"), b"delta");
+        let left: Vec<_> = fs::read_dir(directory.path())
+            .expect("listed")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, [path.file_name().expect("name")]);
+    }
 
     const OLD_NAME: &str = "app.0c1d2e3f.js";
     const NEW_NAME: &str = "app.3f9a1c2b.js";
