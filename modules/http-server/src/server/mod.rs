@@ -781,7 +781,7 @@ impl BasicHttpModule {
                         let mut context = ObservabilityContext {
                             sink: None,
                             control_plane_metadata: entry.2.clone(),
-                            log_config: observability_block_arc.clone(),
+                            log_config: observability_block_arc,
                         };
                         let _ = entry.0.execute(&mut context);
                     }

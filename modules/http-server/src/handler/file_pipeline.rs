@@ -789,16 +789,13 @@ pub(super) fn strip_matched_path_prefix(
 #[inline]
 fn is_not_directory_like(error: &io::Error) -> bool {
     #[cfg(unix)]
-    if error.raw_os_error() == Some(20) {
-        return true;
-    }
-
+    let not_a_directory = Some(20);
     #[cfg(windows)]
-    if error.raw_os_error() == Some(267) {
-        return true;
-    }
+    let not_a_directory = Some(267);
+    #[cfg(not(any(unix, windows)))]
+    let not_a_directory = None;
 
-    false
+    not_a_directory.is_some() && error.raw_os_error() == not_a_directory
 }
 
 #[cfg(test)]
