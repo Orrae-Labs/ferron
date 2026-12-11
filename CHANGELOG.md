@@ -48,7 +48,7 @@
 
 #### Dynamic compression
 
-- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag. The suffix now goes inside the quotes (`"v1-dynamic-gzip"`), and a backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response.
+- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag. The suffix now goes inside the quotes (`"v1-dynamic-gzip"`), and a backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
 
 #### Forwarded authentication
 

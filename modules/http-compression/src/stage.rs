@@ -424,11 +424,9 @@ fn prepare_encoded_parts(
     // suffix would give the encoded body the validator of another body, so
     // it is dropped.
     if let Some(etag) = parts.headers.get(header::ETAG) {
-        let suffixed = etag
-            .to_str()
-            .ok()
-            .and_then(|etag| suffixed_etag(etag, etag_suffix))
-            .and_then(|etag| http::HeaderValue::from_str(&etag).ok());
+        // Bytes, not `to_str`: an entity tag may hold `obs-text`.
+        let suffixed = suffixed_etag(etag.as_bytes(), etag_suffix)
+            .and_then(|etag| http::HeaderValue::from_bytes(&etag).ok());
         match suffixed {
             Some(suffixed) => {
                 parts.headers.insert(header::ETAG, suffixed);
@@ -447,16 +445,16 @@ fn prepare_encoded_parts(
 
 /// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
 /// an entity-tag (RFC 9110 section 8.8.3).
-fn suffixed_etag(etag: &str, suffix: &str) -> Option<String> {
-    let (weak, opaque) = match etag.strip_prefix("W/") {
-        Some(opaque) => ("W/", opaque),
-        None => ("", etag),
+fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
+    let (weak, opaque): (&[u8], &[u8]) = match etag.strip_prefix(b"W/") {
+        Some(opaque) => (b"W/", opaque),
+        None => (b"", etag),
     };
-    let tag = opaque.strip_prefix('"')?.strip_suffix('"')?;
-    if !tag.bytes().all(is_etagc) {
+    let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    if !tag.iter().copied().all(is_etagc) {
         return None;
     }
-    Some(format!("{weak}\"{tag}{suffix}\""))
+    Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
 }
 
 /// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
@@ -652,26 +650,26 @@ mod tests {
     #[test]
     fn the_suffix_goes_inside_the_quotes() {
         assert_eq!(
-            suffixed_etag("\"v1\"", "-dynamic-gzip").as_deref(),
-            Some("\"v1-dynamic-gzip\"")
+            suffixed_etag("\"v1\"".as_bytes(), "-dynamic-gzip").as_deref(),
+            Some("\"v1-dynamic-gzip\"".as_bytes())
         );
         assert_eq!(
-            suffixed_etag("W/\"v1\"", "-dynamic-zstd").as_deref(),
-            Some("W/\"v1-dynamic-zstd\"")
+            suffixed_etag("W/\"v1\"".as_bytes(), "-dynamic-zstd").as_deref(),
+            Some("W/\"v1-dynamic-zstd\"".as_bytes())
         );
         assert_eq!(
-            suffixed_etag("\"\"", "-dynamic-br").as_deref(),
-            Some("\"-dynamic-br\"")
+            suffixed_etag("\"\"".as_bytes(), "-dynamic-br").as_deref(),
+            Some("\"-dynamic-br\"".as_bytes())
         );
         // `obs-text`: bytes from 0x80, here the UTF-8 of "é".
         assert_eq!(
-            suffixed_etag("\"v\u{e9}1\"", "-dynamic-gzip").as_deref(),
-            Some("\"v\u{e9}1-dynamic-gzip\"")
+            suffixed_etag("\"v\u{e9}1\"".as_bytes(), "-dynamic-gzip").as_deref(),
+            Some("\"v\u{e9}1-dynamic-gzip\"".as_bytes())
         );
         // The ends of the `etagc` ranges.
         assert_eq!(
-            suffixed_etag("\"!#~\"", "-dynamic-gzip").as_deref(),
-            Some("\"!#~-dynamic-gzip\"")
+            suffixed_etag("\"!#~\"".as_bytes(), "-dynamic-gzip").as_deref(),
+            Some("\"!#~-dynamic-gzip\"".as_bytes())
         );
     }
 
@@ -692,7 +690,11 @@ mod tests {
             "\"v\t1\"",
             "\"v\u{7f}1\"",
         ] {
-            assert_eq!(suffixed_etag(etag, "-dynamic-gzip"), None, "{etag}");
+            assert_eq!(
+                suffixed_etag(etag.as_bytes(), "-dynamic-gzip"),
+                None,
+                "{etag}"
+            );
         }
     }
 

@@ -119,6 +119,19 @@ impl Fixture {
         ctx: &mut HttpContext,
         response_headers: &[(&str, &str)],
     ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
+        let response_headers: Vec<(&str, HeaderValue)> = response_headers
+            .iter()
+            .map(|(name, value)| (*name, HeaderValue::from_str(value).unwrap()))
+            .collect();
+        self.respond_raw(ctx, &response_headers)
+    }
+
+    /// [`Fixture::respond`] with header values that need not be text.
+    fn respond_raw(
+        &self,
+        ctx: &mut HttpContext,
+        response_headers: &[(&str, HeaderValue)],
+    ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
         assert!(block_on(self.stage.run(ctx)).unwrap());
         let mut response = http::Response::new(
             Full::new(Bytes::from_static(PAGE))
@@ -137,7 +150,7 @@ impl Fixture {
         for (name, value) in response_headers {
             response.headers_mut().insert(
                 HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                HeaderValue::from_str(value).unwrap(),
+                value.clone(),
             );
         }
         ctx.res = Some(HttpResponse::Custom(response));
@@ -307,6 +320,23 @@ fn an_etag_that_cannot_take_the_suffix_is_dropped() {
     let response = fixture.respond(&mut ctx, &[("etag", "v1")]);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["gzip"]);
     assert!(response.headers().get(header::ETAG).is_none());
+}
+
+#[test]
+fn an_etag_with_obs_text_keeps_its_bytes_and_gets_the_suffix() {
+    let fixture = Fixture::new();
+    let mut ctx = fixture.context("/articles/1", &[("accept-encoding", "gzip")], true);
+    // 0xE9 alone: `obs-text`, valid in an entity tag, not UTF-8.
+    let etag = HeaderValue::from_bytes(b"\"v\xe91\"").unwrap();
+    let response = fixture.respond_raw(&mut ctx, &[("etag", etag)]);
+    assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["gzip"]);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ETAG)
+            .map(HeaderValue::as_bytes),
+        Some(&b"\"v\xe91-dynamic-gzip\""[..])
+    );
 }
 
 /// Request headers, response headers and the logged skip reason.
