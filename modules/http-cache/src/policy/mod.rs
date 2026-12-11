@@ -242,17 +242,16 @@ pub fn evaluate_response_policy(
     };
 
     // RFC 9111 section 3.5: a shared cache may store a response to an authorized
-    // request when the response explicitly authorizes shared caching
-    // (must-revalidate, proxy-revalidate, public, or s-maxage). When
-    // LiteSpeed overrides the policy, only the LiteSpeed scope directives
-    // authorize shared caching; standard directives are ignored.
+    // request when the response explicitly authorizes shared caching. That
+    // section names must-revalidate, public and s-maxage. proxy-revalidate is
+    // not one of them: it only forbids reusing a stale response without
+    // validation (section 5.2.2.8). When LiteSpeed overrides the policy, only
+    // the LiteSpeed scope directives authorize shared caching; standard
+    // directives are ignored.
     let shared_cache_authorized = if litespeed_overrides_response_policy {
         explicit_public
     } else {
-        explicit_public
-            || standard.must_revalidate
-            || standard.proxy_revalidate
-            || standard.s_maxage.is_some()
+        explicit_public || standard.must_revalidate || standard.s_maxage.is_some()
     };
 
     if has_authorization && scope == CacheScope::Public && !shared_cache_authorized {
@@ -438,10 +437,13 @@ pub(crate) fn choose_ttl(
         return Some(ttl);
     }
 
-    // RFC 9111 section 4.2.4: a cache MUST NOT generate a heuristic freshness
-    // lifetime when must-revalidate (or proxy-revalidate / s-maxage) is
-    // present. This also suppresses the LiteSpeed fallback, which would
-    // otherwise generate a lifetime the origin did not authorize.
+    // Ferron's choice, not an RFC requirement: with must-revalidate,
+    // proxy-revalidate or s-maxage and no explicit lifetime, no heuristic
+    // lifetime is generated (RFC 9111 section 4.2.2 would allow one), so the
+    // response is not stored. The origin asked for revalidation but gave no
+    // freshness, so a guessed lifetime is not used. This also suppresses the
+    // LiteSpeed fallback, which would otherwise generate a lifetime the
+    // origin did not authorize.
     if standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some() {
         return None;
     }

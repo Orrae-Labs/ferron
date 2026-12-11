@@ -453,6 +453,9 @@ pub struct RestoreStats {
     pub skipped: u64,
     /// Delete tombstones replayed.
     pub deletes: u64,
+    /// Entries dropped because an older cache policy admitted them (see
+    /// [`DecodedRecord::LegacyPut`]). Also counted in `skipped`.
+    pub legacy: u64,
     /// Where replay stopped, if not a clean end of both files.
     pub stopped: Option<RestoreStop>,
 }
@@ -474,15 +477,16 @@ pub async fn restore_zone(
         on_delete: &mut impl FnMut(String),
         trunc_stop: RestoreStop,
         corrupt_stop: RestoreStop,
-    ) -> Result<(u64, u64, u64, Option<RestoreStop>), io::Error> {
+    ) -> Result<(u64, u64, u64, u64, Option<RestoreStop>), io::Error> {
         let data = match zincio::fs::read(path).await {
             Ok(data) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0, 0, None)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0, 0, 0, None)),
             Err(error) => return Err(error),
         };
         let mut records = 0u64;
         let mut puts = 0u64;
         let mut deletes = 0u64;
+        let mut legacy = 0u64;
         let mut stop = None;
         let mut pos = 0;
         loop {
@@ -500,6 +504,13 @@ pub async fn restore_zone(
                             deletes += 1;
                             on_delete(key);
                         }
+                        DecodedRecord::LegacyPut { key } => {
+                            // The newest record for `key` can't be trusted,
+                            // so nothing earlier for it may survive either.
+                            records += 1;
+                            legacy += 1;
+                            on_delete(key);
+                        }
                     }
                     pos = next;
                 }
@@ -514,7 +525,7 @@ pub async fn restore_zone(
                 }
             }
         }
-        Ok((records, puts, deletes, stop))
+        Ok((records, puts, deletes, legacy, stop))
     }
 
     let mut stats = RestoreStats::default();
@@ -527,10 +538,11 @@ pub async fn restore_zone(
     )
     .await
     {
-        Ok((records, puts, deletes, stop)) => {
+        Ok((records, puts, deletes, legacy, stop)) => {
             stats.records += records;
             stats.puts += puts;
             stats.deletes += deletes;
+            stats.legacy += legacy;
             stats.stopped = stop;
         }
         Err(_) => stats.stopped = Some(RestoreStop::SnapshotIo),
@@ -544,10 +556,11 @@ pub async fn restore_zone(
     )
     .await
     {
-        Ok((records, puts, deletes, stop)) => {
+        Ok((records, puts, deletes, legacy, stop)) => {
             stats.records += records;
             stats.puts += puts;
             stats.deletes += deletes;
+            stats.legacy += legacy;
             // Journal replay runs after the snapshot; a snapshot stop is
             // superseded by whatever the journal reported.
             if stop.is_some() {
