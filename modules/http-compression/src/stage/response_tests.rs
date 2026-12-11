@@ -281,5 +281,5 @@ fn accept_encoding_is_added_to_vary_once() {
         &[("vary", HeaderValue::from_bytes(b"x-caf\xe9").unwrap())],
     );
     assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
-    assert_eq!(vary(&response), [&b"x-caf\xe9"[..], b"Accept-Encoding"]);
+    assert_eq!(vary(&response), [&b"x-caf\xe9, Accept-Encoding"[..]]);
 }
