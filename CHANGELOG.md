@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### Dynamic compression
+
+- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag (Ferron 2 put it inside the quotes). The suffix now goes inside the quotes (`"v1-dynamic-gzip"`). A backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).
