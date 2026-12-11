@@ -116,7 +116,7 @@ impl Fixture {
         common::create_dir(js.clone()).unwrap();
         let old = script(1, 64 * 1024);
         let mut new = old.clone();
-        // One edited span and one appended line, as a typical release does.
+        // One edited span and one appended line.
         new.splice(
             30_000..30_040,
             b"const release = 'second build';\n".iter().copied(),

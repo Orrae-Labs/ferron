@@ -108,7 +108,7 @@ app.3f9a1c2b.js.<SHA-256 of app.0c1d2e3f.js in hex>.dcz
 app.3f9a1c2b.js.<SHA-256 of app.0c1d2e3f.js in hex>.dcb
 ```
 
-A browser that kept `app.0c1d2e3f.js` as a dictionary can then download the small delta instead of the whole new file.
+A browser that kept `app.0c1d2e3f.js` as a dictionary can then download the delta instead of the whole new file. `ferron-precompress` keeps a delta only if it is smaller than the plain `.zst` or `.br` file.
 
 ```sh
 ferron-precompress --dictionaries /var/www/html

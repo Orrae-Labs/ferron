@@ -5,8 +5,8 @@
 //! negative only means the file is never used as a dictionary. Neither
 //! changes the bytes a client decodes.
 
-/// Shortest and longest version token accepted. Bundlers emit 8 to 20
-/// characters by default; 64 allows a full SHA-256 in hex.
+/// Shortest and longest version token accepted. 8 allows a short hash
+/// such as `3f9a1c2b`; 64 allows a full SHA-256 in hex.
 const VERSION_LEN: std::ops::RangeInclusive<usize> = 8..=64;
 
 /// A file name split around its version token:

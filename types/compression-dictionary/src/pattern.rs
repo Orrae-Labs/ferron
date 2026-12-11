@@ -14,9 +14,9 @@ impl MatchPattern {
     /// Returns `None` when the last path segment has no version token, or
     /// when the path has a character that is special in a URL pattern
     /// (`* : ( ) ? + { } \`), a quote, or a byte outside printable ASCII.
-    /// Escaping those would be possible, but versioned asset paths do not
-    /// use them, and refusing keeps the pattern a plain literal plus one
-    /// wildcard.
+    /// Escaping those would be possible; refusing them keeps the pattern a
+    /// plain literal plus one wildcard, at the cost of never offering such
+    /// a path as a dictionary.
     #[must_use]
     pub fn for_request_path(path: &str) -> Option<Self> {
         let last_slash = path.rfind('/')?;
