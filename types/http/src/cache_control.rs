@@ -18,6 +18,8 @@
 
 use std::borrow::Cow;
 
+use crate::field_list::is_tchar;
+
 /// One directive of a `Cache-Control` field line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Directive<'a> {
@@ -238,27 +240,6 @@ impl<'a> Parser<'a> {
             }
         }
     }
-}
-
-/// `tchar` (RFC 9110 section 5.6.2).
-const fn is_tchar(byte: u8) -> bool {
-    matches!(
-        byte,
-        b'!' | b'#'
-            | b'$'
-            | b'%'
-            | b'&'
-            | b'\''
-            | b'*'
-            | b'+'
-            | b'-'
-            | b'.'
-            | b'^'
-            | b'_'
-            | b'`'
-            | b'|'
-            | b'~'
-    ) || byte.is_ascii_alphanumeric()
 }
 
 /// `VCHAR / obs-text` (RFC 5234 appendix B.1, RFC 9110 section 5.5).
