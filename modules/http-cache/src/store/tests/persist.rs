@@ -19,7 +19,7 @@ use http::HeaderValue;
 use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
-use crate::store::persist::record::{decode_next, DecodedRecord};
+use crate::store::persist::record::{decode_next, encode_put, DecodedRecord, RECORD_PUT_LEGACY};
 use crate::store::persist::writer::{
     restore_zone, sanitize_zone_label, PersistManager, RestoreStop, ZonePersistState, JOURNAL_FILE,
     SNAPSHOT_FILE,
@@ -122,6 +122,93 @@ fn round_trip_restores_inserted_entries() {
             let (lookup, _, _) = lookup.expect("expected restored cache hit");
             assert_eq!(lookup.scope, CacheScope::Public);
             assert_eq!(lookup.body, Some(Bytes::from_static(b"body-1")));
+        });
+}
+
+/// Re-frame a current `Put` with the legacy kind byte, as a release before
+/// the policy fixes wrote it.
+fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
+    let mut blob = encode_put(key, entry);
+    blob[8] = RECORD_PUT_LEGACY;
+    let crc = crc32fast::hash(&blob[8..]);
+    blob[4..8].copy_from_slice(&crc.to_be_bytes());
+    blob
+}
+
+#[test]
+fn entries_from_an_older_cache_policy_are_not_restored() {
+    zincio::RuntimeBuilder::new()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let dir = TempDir::new();
+            let headers = HeaderMap::new();
+            let cookies = AHashMap::default();
+            // Write /kept, /replaced and /old through a persisting store so
+            // the records carry real entry keys.
+            {
+                let (store, persist) = attached_store(16, dir.path().clone());
+                for path in ["/kept", "/replaced", "/old"] {
+                    store.insert_with_request(
+                        stored_entry(
+                            &format!("https://example.com{path}"),
+                            CacheScope::Public,
+                            "body",
+                            VaryRule::default(),
+                        ),
+                        None,
+                        &headers,
+                        &cookies,
+                        &FxHashMap::default(),
+                    );
+                }
+                persist.flush_all_sync().unwrap();
+            }
+
+            // Rewrite them as an upgrade would find them. Snapshot: current
+            // /kept and /replaced, an old /old. Journal: an old record that
+            // replaced /replaced afterwards.
+            let mut snapshot = Vec::new();
+            let mut journal = Vec::new();
+            for record in decode_file(&dir.path().join(JOURNAL_FILE)) {
+                let DecodedRecord::Put { key, entry } = record else {
+                    panic!("expected only puts");
+                };
+                if key.contains("/old") {
+                    snapshot.extend(legacy_put(&key, &entry));
+                } else {
+                    snapshot.extend(encode_put(&key, &entry));
+                    if key.contains("/replaced") {
+                        journal.extend(legacy_put(&key, &entry));
+                    }
+                }
+            }
+            std::fs::write(dir.path().join(SNAPSHOT_FILE), snapshot).unwrap();
+            std::fs::write(dir.path().join(JOURNAL_FILE), journal).unwrap();
+
+            let store = Arc::new(CacheStore::new(16));
+            let stats = restore_zone(
+                dir.path(),
+                |key, entry| store.restore_entry(key, entry),
+                |key| store.restore_delete(&key),
+            )
+            .await;
+            assert_eq!(stats.stopped, None);
+            assert_eq!(stats.records, 4);
+            assert_eq!(stats.puts, 2);
+            assert_eq!(stats.legacy, 2);
+            assert_eq!(stats.skipped, 2);
+
+            let hit = |key: &str| {
+                store
+                    .lookup(key, &headers, &cookies, None, &FxHashMap::default())
+                    .entry
+                    .is_some()
+            };
+            assert!(hit("https://example.com/kept"));
+            assert!(!hit("https://example.com/old"));
+            assert!(!hit("https://example.com/replaced"));
+            assert_eq!(store.len(), 1);
         });
 }
 
@@ -586,7 +673,7 @@ fn overflow_drops_oldest_prefix() {
         .iter()
         .map(|r| match r {
             DecodedRecord::Put { key, .. } => key.as_str(),
-            DecodedRecord::Delete { key } => key.as_str(),
+            DecodedRecord::Delete { key } | DecodedRecord::LegacyPut { key } => key.as_str(),
         })
         .collect();
     assert_eq!(keys, vec!["k2", "k3", "k4", "k5"]);
@@ -732,7 +819,7 @@ fn compact_writes_snapshot_and_truncates_journal() {
         .iter()
         .map(|record| match record {
             DecodedRecord::Put { key, .. } => key.clone(),
-            DecodedRecord::Delete { key } => key.clone(),
+            DecodedRecord::Delete { key } | DecodedRecord::LegacyPut { key } => key.clone(),
         })
         .collect();
     snapshot_keys.sort();

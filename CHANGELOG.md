@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **Authorized requests follow RFC 9111 section 3.5**: `proxy-revalidate` no longer permits a shared cache to store a response to a request with `Authorization`. Only `must-revalidate`, `public` and `s-maxage` do. With `persist`, every entry stored by an earlier release is dropped at startup and refetched, since a stored record doesn't say whether the request carried `Authorization`. Downgrading with a newer persistence directory stops the replay with a corruption warning; delete the directory first.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).

@@ -248,6 +248,8 @@ Ferron stores each zone under `<persist dir>/<zone>`. Global zones use `global`,
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferron replays the snapshot and then the journal.
 
+Each stored entry records which version of the cache rules admitted it. When an upgrade makes those rules stricter, Ferron drops the entries that older rules admitted, because it can't re-check them: the stored record doesn't say whether the original request carried `Authorization`. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+
 Settings apply per zone in this order:
 
 1. The host `cache` block, when the host has its own zone.
@@ -329,7 +331,7 @@ Host: example.com
 - Ferron partitions private responses by client identity. An identity is an authenticated user, a recognized private cookie such as `phpsessid`, a cookie named in `vary_cookies`, or an automatic `_lscache_vary` cookie. Ferron never keys a private response on the client IP address alone.
 - A private response with no client identity is served uncached and not stored. Clients behind the same public IP do not share private data.
 - The private cache key uses at most 8 cookie components and truncates each cookie value to 256 characters. This bounds the key space against arbitrary session cookies.
-- Ferron does not store responses to authorized requests unless the response explicitly allows shared caching. The response must include `public`, `s-maxage`, `must-revalidate`, or `proxy-revalidate`. A bare `max-age` does not allow shared caching.
+- Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
 
 ### Stale-while-revalidate
 
@@ -371,7 +373,7 @@ This caches the response for 300 seconds and allows stale serving after an upstr
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferron contacts the upstream and gets a 5xx status code.
-3. If a valid stale entry with `stale-if-error` exists, Ferron serves it with a `Cache-Status` header containing `detail=stale-if-error`.
+3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferron serves it with a `Cache-Status` header containing `detail=stale-if-error`.
 4. If no stale entry exists or the window has passed, Ferron returns the 5xx error to the client.
 
 This keeps previously cached content available during transient backend failures.
