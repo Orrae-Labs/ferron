@@ -268,6 +268,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
+        // A 206 body is a byte range of the unencoded representation, and its
+        // `Content-Range` counts those bytes. Encoding it would leave offsets
+        // that match no representation the client can combine.
+        if response.status() == http::StatusCode::PARTIAL_CONTENT {
+            ctx.res = Some(HttpResponse::Custom(response));
+            return Ok(());
+        }
+
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
