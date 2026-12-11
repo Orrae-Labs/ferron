@@ -294,22 +294,53 @@ fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// Why an asset could not be compressed.
+#[derive(Debug)]
+enum CompressError {
+    /// Writing a `.gz`, `.deflate`, `.br` or `.zst` sidecar failed.
+    Sidecar(std::io::Error),
+    /// Reading the size of a sidecar failed.
+    SidecarSize(std::io::Error),
+    /// Building a dictionary delta failed.
+    Delta(dictionary::PathError),
+}
+
+impl std::fmt::Display for CompressError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sidecar(error) | Self::SidecarSize(error) => error.fmt(formatter),
+            Self::Delta(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CompressError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sidecar(error) | Self::SidecarSize(error) => Some(error),
+            Self::Delta(error) => Some(error),
+        }
+    }
+}
+
 /// Compresses an asset using multiple compression algorithms, then builds
 /// dictionary deltas when `dictionary_sources` is set.
 fn compress_asset(
     path: &PathBuf,
     dictionary_sources: Option<&DictionarySources>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    compress_asset_gzip(path)?;
-    compress_asset_deflate(path)?;
-    compress_asset_brotli(path)?;
-    compress_asset_zstd(path)?;
+) -> Result<(), CompressError> {
+    compress_asset_gzip(path).map_err(CompressError::Sidecar)?;
+    compress_asset_deflate(path).map_err(CompressError::Sidecar)?;
+    compress_asset_brotli(path).map_err(CompressError::Sidecar)?;
+    compress_asset_zstd(path).map_err(CompressError::Sidecar)?;
     if let Some(sources) = dictionary_sources {
         let plain_sizes = PlainSizes {
-            zstd: sidecar_len(path, "zst")?,
-            brotli: sidecar_len(path, "br")?,
+            zstd: sidecar_len(path, "zst").map_err(CompressError::SidecarSize)?,
+            brotli: sidecar_len(path, "br").map_err(CompressError::SidecarSize)?,
         };
-        for report in dictionary::build_deltas(path, sources, plain_sizes)? {
+        let reports =
+            dictionary::build_deltas(path, sources, plain_sizes).map_err(CompressError::Delta)?;
+        for report in reports {
             match report.outcome {
                 DeltaOutcome::Written => println!(
                     "Wrote {} delta of {} against {}",
