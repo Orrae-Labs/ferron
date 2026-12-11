@@ -351,6 +351,19 @@ fn asset_root(assets_pathbuf: &Path) -> PathBuf {
     }
 }
 
+/// Drops every asset already listed, keeping the first entry for each file,
+/// so overlapping arguments such as `dist dist/app.js` never schedule two
+/// jobs that write the same sidecars at once. Files are compared by their
+/// canonical path, so `dist/./app.js` and a symbolic link to it count as
+/// the same file.
+fn without_duplicates<T>(paths: Vec<(PathBuf, T)>) -> Vec<(PathBuf, T)> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|(path, _)| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
+        .collect()
+}
+
 fn main() {
     let args = parse_arguments();
 
@@ -398,6 +411,8 @@ fn main() {
             }
         });
     }
+
+    let paths = without_duplicates(paths);
 
     if check {
         let mut finding_count = 0_usize;
@@ -454,6 +469,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_inputs_give_one_job_per_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let app = directory.path().join("app.3f9a1c2b.js");
+        let other = directory.path().join("other.js");
+        std::fs::write(&app, b"x").expect("write");
+        std::fs::write(&other, b"x").expect("write");
+        let mut paths: Vec<_> = get_paths(&directory.path().to_path_buf())
+            .expect("listed")
+            .into_iter()
+            .map(|path| (path, "directory"))
+            .collect();
+        paths.sort();
+        paths.push((app.clone(), "file"));
+        paths.push((directory.path().join(".").join("app.3f9a1c2b.js"), "dotted"));
+        assert_eq!(
+            without_duplicates(paths),
+            [(app, "directory"), (other, "directory")]
+        );
+    }
 
     #[test]
     fn get_paths_skips_sidecars_and_interrupted_deltas() {
