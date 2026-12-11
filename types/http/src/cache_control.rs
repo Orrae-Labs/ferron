@@ -1,5 +1,6 @@
 //! A parser for `Cache-Control` field values (RFC 9111 section 5.2), also
-//! used for `Pragma` (RFC 9111 section 5.4), which has the same grammar.
+//! used for `Pragma`, whose list syntax (`1#pragma-directive`, RFC 7234
+//! section 5.4; RFC 9111 section 5.4 deprecates the field) is the same.
 //!
 //! ```text
 //! Cache-Control   = #cache-directive

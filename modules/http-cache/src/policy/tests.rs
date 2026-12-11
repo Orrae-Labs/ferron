@@ -968,11 +968,12 @@ fn request_no_cache_inside_a_quoted_string_is_not_a_directive() {
 }
 
 #[test]
-fn pragma_is_ignored_when_the_request_has_cache_control() {
-    // RFC 9111 section 5.4.
+fn pragma_no_cache_is_read_as_a_list_and_honored_next_to_cache_control() {
+    // RFC 9111 section 5.4 deprecates Pragma without RFC 7234's rule that
+    // Cache-Control overrides it; revalidating is always allowed.
     assert_eq!(
         request_with(&["max-age=60"], Some("no-cache")).reason,
-        "eligible"
+        "request-revalidation"
     );
     assert_eq!(
         request_with(&[], Some("x-ext=\"a, b\", no-cache")).reason,

@@ -99,7 +99,7 @@ example.com {
 ```
 
 > [!important]
-> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferron then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` still affect lookup, as does `Pragma: no-cache` when the request has no `Cache-Control`, unless `ignore_request_cache_control` is enabled.
+> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferron then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` and `Pragma: no-cache` still affect lookup, unless `ignore_request_cache_control` is enabled.
 
 ### Boolean form
 
@@ -163,7 +163,7 @@ Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferron store a response to an authorized request.
 - A `max-age` or `s-maxage` value that is not a whole number of seconds gives the response a lifetime of zero, so it is stale as soon as it is stored. Values over 2147483648 seconds are capped at that value.
 - `no-cache="X-Request-Id"` (or `no-cache=X-Request-Id`) stores the response without the listed fields. `Set-Cookie` is never stored anyway, and a public response with `Set-Cookie` is not stored at all (see [Public and private cache behavior](#public-and-private-cache-behavior)). `private="X-Request-Id"` is treated as plain `private`.
-- `Pragma: no-cache` on a request is used only when the request has no `Cache-Control` header (RFC 9111 section 5.4).
+- `Pragma: no-cache` on a request asks for revalidation, even when the request also has `Cache-Control`. RFC 9111 deprecates `Pragma`, and revalidating is always allowed.
 
 When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
 

@@ -91,14 +91,17 @@ pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     // stored responses. `max-stale` is not supported; without it, stale
     // responses are not served to the request, which RFC 9111 allows.
 
-    // RFC 9111 section 5.4: `Pragma: no-cache` counts only when the request
-    // has no `Cache-Control` field, and it means the same as
-    // `Cache-Control: no-cache`.
-    let pragma_no_cache = !headers.contains_key(header::CACHE_CONTROL)
-        && has_directive(
-            &cache_control::parse_lines(headers.get_all(header::PRAGMA)),
-            "no-cache",
-        );
+    // `Pragma: no-cache` asks for revalidation, as Ferron has always
+    // honored it. RFC 9111 section 5.4 deprecates Pragma and sets no rule for
+    // it; the older rule that a request's `Cache-Control` overrides it (RFC
+    // 7234 section 5.4) is gone, and revalidating is always allowed, so it
+    // is honored even next to `Cache-Control`. Its list syntax is that of
+    // RFC 7234 section 5.4 (`1#pragma-directive`), which the
+    // `Cache-Control` parser reads.
+    let pragma_no_cache = has_directive(
+        &cache_control::parse_lines(headers.get_all(header::PRAGMA)),
+        "no-cache",
+    );
 
     if has_directive(&cache_control, "no-store") {
         // RFC 9111 section 5.2.1.5: request `no-store` forbids storing the
