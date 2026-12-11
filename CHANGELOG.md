@@ -22,6 +22,10 @@
 
 ### Fixed
 
+#### HTTP cache
+
+- **LiteSpeed header parsing**: one non-UTF-8 element no longer hides the rest of an `X-LiteSpeed-*` line. `X-LiteSpeed-Cache-Control` names are case-insensitive, as in LiteSpeed. `max-age=+60` and `max-age=120abc` are now rejected rather than accepted or misread. Under `litespeed_override_cache_control`, only an `X-LiteSpeed-Cache-Control` field that sets scope, storage or lifetime replaces the standard rules. An unreadable field, or one with only unknown directives or `no-vary`, leaves the origin's `private` and `no-store` in force, where before it let a private response be stored as public.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).
