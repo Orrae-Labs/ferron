@@ -306,6 +306,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
+        // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+        // content of a response marked `no-transform`. That covers both the
+        // dictionary delta and the plain codings.
+        if has_no_transform(response.headers()) {
+            ctx.res = Some(HttpResponse::Custom(response));
+            return Ok(());
+        }
+
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -399,6 +407,24 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         Ok(())
     }
+}
+
+/// Whether any `Cache-Control` field line of `headers` holds the
+/// `no-transform` directive. Directive names are case-insensitive
+/// (RFC 9111 section 5.2).
+fn has_no_transform(headers: &http::HeaderMap) -> bool {
+    headers
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|directive| {
+            directive
+                .split_once('=')
+                .map_or(directive, |(name, _)| name)
+                .trim()
+                .eq_ignore_ascii_case("no-transform")
+        })
 }
 
 /// Request headers a response on a dictionary's path depends on, besides
@@ -707,6 +733,24 @@ mod tests {
                 "{etag}"
             );
         }
+    }
+
+    #[test]
+    fn no_transform_is_found_in_any_cache_control_line() {
+        let mut headers = http::HeaderMap::new();
+        assert!(!has_no_transform(&headers));
+        headers.append(header::CACHE_CONTROL, "max-age=60".parse().unwrap());
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "no-transformed, private=\"x\"".parse().unwrap(),
+        );
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "public,  NO-TRANSFORM ".parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
     }
 
     #[test]

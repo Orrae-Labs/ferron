@@ -385,6 +385,42 @@ fn a_partial_response_is_passed_through_unencoded() {
     }
 }
 
+#[test]
+fn a_no_transform_response_is_passed_through_unencoded() {
+    // RFC 9111 section 5.2.2.6: a proxy must not change the content of a
+    // response that carries `Cache-Control: no-transform`.
+    let fixture = Fixture::new();
+    let offer = fixture.offer();
+    for cache_control in ["no-transform", "public, max-age=60, No-Transform"] {
+        // With a dictionary offer, and with plain codings only.
+        for accept in ["gzip, br, zstd, dcb, dcz", "gzip"] {
+            let mut ctx = fixture.context(
+                "/articles/1",
+                &[
+                    ("available-dictionary", &offer),
+                    ("accept-encoding", accept),
+                ],
+                true,
+            );
+            let response = fixture.respond_raw(
+                &mut ctx,
+                http::StatusCode::OK,
+                &[("cache-control", HeaderValue::from_static(cache_control))],
+            );
+            assert!(
+                response.headers().get(header::CONTENT_ENCODING).is_none(),
+                "{cache_control} / {accept}"
+            );
+            assert_eq!(header_text(&response, header::ETAG), ["\"v1\""]);
+            assert_eq!(
+                header_text(&response, header::CONTENT_LENGTH),
+                [PAGE.len().to_string()]
+            );
+            assert_eq!(body_bytes(response), PAGE, "{cache_control} / {accept}");
+        }
+    }
+}
+
 /// Request headers, response headers and the logged skip reason.
 type RefusalCase<'a> = (&'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)], &'a str);
 
