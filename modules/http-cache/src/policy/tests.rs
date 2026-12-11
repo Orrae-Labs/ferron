@@ -150,15 +150,18 @@ fn authorization_with_must_revalidate_is_cacheable() {
 }
 
 #[test]
-fn authorization_with_proxy_revalidate_is_cacheable() {
+fn authorization_with_only_proxy_revalidate_is_not_cacheable() {
+    // RFC 9111 section 3.5 lists must-revalidate, public and s-maxage.
+    // proxy-revalidate only restricts reuse of a stale response (section
+    // 5.2.2.8); it does not permit shared reuse for authorized requests.
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("proxy-revalidate, max-age=3600"),
     );
     let decision = evaluate_response_policy(StatusCode::OK, &headers, true, false, None, false);
-    assert!(decision.store);
-    assert_eq!(decision.scope, Some(CacheScope::Public));
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "authorization-public");
 }
 
 #[test]
@@ -979,11 +982,12 @@ fn pragma_is_ignored_when_the_request_has_cache_control() {
 
 #[test]
 fn malformed_directives_restrict_but_never_authorize_shared_caching() {
-    // RFC 9111 section 3.5: only a well-formed public, must-revalidate,
-    // proxy-revalidate or s-maxage lets a shared cache store a response to
-    // an authorized request.
+    // RFC 9111 section 3.5: only a well-formed must-revalidate, public or
+    // s-maxage lets a shared cache store a response to an authorized
+    // request. proxy-revalidate never does, well-formed or not.
     for value in [
         &b"max-age=60, must-revalidate=1"[..],
+        b"max-age=60, proxy-revalidate",
         b"max-age=60, proxy-revalidate=\"x\"",
         b"max-age=60, public=yes",
         b"max-age=60, s-maxage=soon",
@@ -997,7 +1001,6 @@ fn malformed_directives_restrict_but_never_authorize_shared_caching() {
     // The well-formed directives do authorize it.
     for value in [
         &b"max-age=60, must-revalidate"[..],
-        b"max-age=60, proxy-revalidate",
         b"max-age=60, public",
         b"s-maxage=60",
         b"s-maxage=\"60\"",

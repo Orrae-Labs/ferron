@@ -63,8 +63,11 @@ pub(crate) struct StandardCacheControl {
     proxy_revalidate: bool,
     no_cache_field_names: Vec<String>,
     /// Whether the response explicitly allows a shared cache to store it
-    /// for an authorized request (RFC 9111 section 3.5): a well-formed
-    /// `public`, `must-revalidate`, `proxy-revalidate` or `s-maxage`.
+    /// for a request with `Authorization` and reuse it for later requests
+    /// (RFC 9111 section 3.5):
+    /// a well-formed `must-revalidate`, `public` or `s-maxage`, the only
+    /// directives that section lists. `proxy-revalidate` is not one: it
+    /// only restricts reuse once the response is stale (section 5.2.2.8).
     /// Malformed forms still restrict caching through the fields above, but
     /// never grant this permission.
     shared_cache_permitted: bool,
@@ -233,9 +236,9 @@ pub fn evaluate_response_policy(
 
     // RFC 9111 section 3.5: a shared cache may store a response to an authorized
     // request when the response explicitly authorizes shared caching
-    // (must-revalidate, proxy-revalidate, public, or s-maxage). When
-    // LiteSpeed overrides the policy, only the LiteSpeed scope directives
-    // authorize shared caching; standard directives are ignored.
+    // (must-revalidate, public, or s-maxage). When LiteSpeed overrides the
+    // policy, only the LiteSpeed scope directives authorize shared caching;
+    // standard directives are ignored.
     let shared_cache_authorized = if litespeed_overrides_response_policy {
         explicit_public
     } else {
@@ -312,9 +315,9 @@ pub fn evaluate_response_policy(
 ///   could store or serve what the origin forbade.
 /// - As permissions (`public`, and the RFC 9111 section 3.5 permission to
 ///   store a response to an authorized request), only the well-formed
-///   directive counts: `public`, `must-revalidate` and `proxy-revalidate`
-///   take no argument (sections 5.2.2.2, 5.2.2.8, 5.2.2.9), and `s-maxage`
-///   takes `delta-seconds` (section 5.2.2.10). A malformed one is an
+///   directive counts: `public` and `must-revalidate` take no argument
+///   (sections 5.2.2.2 and 5.2.2.9), and `s-maxage` takes `delta-seconds`
+///   (section 5.2.2.10). A malformed one is an
 ///   unrecognized directive for this purpose (section 5.2.3).
 pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     let directives = cache_control::parse_lines(headers.get_all(header::CACHE_CONTROL));
@@ -345,10 +348,9 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
         .iter()
         .find(|directive| directive.is("s-maxage"))
         .is_some_and(|directive| directive.delta_seconds().is_some());
-    parsed.shared_cache_permitted = parsed.public
-        || bare("must-revalidate")
-        || bare("proxy-revalidate")
-        || parsed.s_maxage_valid;
+    // RFC 9111 section 3.5 names exactly these three.
+    parsed.shared_cache_permitted =
+        parsed.public || bare("must-revalidate") || parsed.s_maxage_valid;
     // RFC 9111 section 5.2.2.4: `no-cache` with a list of field names lets
     // the response be stored without those fields. The argument is usually a
     // quoted string, but the token form is valid for one name. An argument
@@ -445,10 +447,13 @@ pub(crate) fn choose_ttl(
         return Some(ttl);
     }
 
-    // RFC 9111 section 4.2.4: a cache MUST NOT generate a heuristic freshness
-    // lifetime when must-revalidate (or proxy-revalidate / s-maxage) is
-    // present. This also suppresses the LiteSpeed fallback, which would
-    // otherwise generate a lifetime the origin did not authorize.
+    // Ferron's choice, not an RFC requirement: with must-revalidate,
+    // proxy-revalidate or s-maxage and no explicit lifetime, no heuristic
+    // lifetime is generated (RFC 9111 section 4.2.2 would allow one), so the
+    // response is not stored. The origin asked for revalidation but gave no
+    // freshness, so a guessed lifetime is not used. This also suppresses the
+    // LiteSpeed fallback, which would otherwise generate a lifetime the
+    // origin did not authorize.
     if standard.must_revalidate || standard.proxy_revalidate || standard.s_maxage.is_some() {
         return None;
     }

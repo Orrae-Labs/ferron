@@ -99,7 +99,7 @@ example.com {
 ```
 
 > [!important]
-> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferron then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` and `Pragma: no-cache` still affect lookup, unless `ignore_request_cache_control` is enabled.
+> `litespeed_override_cache_control` makes `X-LiteSpeed-Cache-Control` override standard HTTP caching rules. Ferron then intentionally does not follow RFC 9111. Enable it only for upstreams that expect LiteSpeed-style semantics. Request headers such as `Cache-Control: no-cache` still affect lookup, as does `Pragma: no-cache` when the request has no `Cache-Control`, unless `ignore_request_cache_control` is enabled.
 
 ### Boolean form
 
@@ -161,11 +161,11 @@ Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - Directive names are case-insensitive. A malformed element, such as `max-age = 60` with spaces around `=`, is skipped, and the rest of the line is still read.
 - When a directive appears more than once, the first occurrence counts.
 - A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferron store a response to an authorized request.
-- A `max-age` or `s-maxage` value that is not a whole number of seconds makes the response stale, so it is revalidated before reuse. Values over 2147483648 seconds are capped at that value.
-- `no-cache="Set-Cookie"` (or `no-cache=Set-Cookie`) stores the response without the listed fields. `private="Set-Cookie"` is treated as plain `private`.
+- A `max-age` or `s-maxage` value that is not a whole number of seconds gives the response a lifetime of zero, so it is stale as soon as it is stored. Values over 2147483648 seconds are capped at that value.
+- `no-cache="X-Request-Id"` (or `no-cache=X-Request-Id`) stores the response without the listed fields. `Set-Cookie` is never stored anyway, and a public response with `Set-Cookie` is not stored at all (see [Public and private cache behavior](#public-and-private-cache-behavior)). `private="X-Request-Id"` is treated as plain `private`.
 - `Pragma: no-cache` on a request is used only when the request has no `Cache-Control` header (RFC 9111 section 5.4).
 
-When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
+When Ferron answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date.
 
 ### Cache zones
 
@@ -344,7 +344,7 @@ Host: example.com
 - Ferron partitions private responses by client identity. An identity is an authenticated user, a recognized private cookie such as `phpsessid`, a cookie named in `vary_cookies`, or an automatic `_lscache_vary` cookie. Ferron never keys a private response on the client IP address alone.
 - A private response with no client identity is served uncached and not stored. Clients behind the same public IP do not share private data.
 - The private cache key uses at most 8 cookie components and truncates each cookie value to 256 characters. This bounds the key space against arbitrary session cookies.
-- Ferron does not store responses to authorized requests unless the response explicitly allows shared caching. The response must include `public`, `s-maxage`, `must-revalidate`, or `proxy-revalidate`. A bare `max-age` does not allow shared caching.
+- Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
 
 ### Stale-while-revalidate
 
@@ -386,7 +386,7 @@ This caches the response for 300 seconds and allows stale serving after an upstr
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferron contacts the upstream and gets a 5xx status code.
-3. If a valid stale entry with `stale-if-error` exists, Ferron serves it with a `Cache-Status` header containing `detail=stale-if-error`.
+3. If a valid stale entry with `stale-if-error` exists, and it has no `must-revalidate`, `proxy-revalidate` or `s-maxage`, Ferron serves it with a `Cache-Status` header containing `detail=stale-if-error`.
 4. If no stale entry exists or the window has passed, Ferron returns the 5xx error to the client.
 
 This keeps previously cached content available during transient backend failures.
