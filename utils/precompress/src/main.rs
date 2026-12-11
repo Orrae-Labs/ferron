@@ -351,17 +351,63 @@ fn asset_root(assets_pathbuf: &Path) -> PathBuf {
     }
 }
 
-/// Drops every asset already listed, keeping the first entry for each file,
-/// so overlapping arguments such as `dist dist/app.js` never schedule two
-/// jobs that write the same sidecars at once. Files are compared by their
-/// canonical path, so `dist/./app.js` and a symbolic link to it count as
-/// the same file.
-fn without_duplicates<T>(paths: Vec<(PathBuf, T)>) -> Vec<(PathBuf, T)> {
-    let mut seen = std::collections::HashSet::new();
-    paths
-        .into_iter()
-        .filter(|(path, _)| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
-        .collect()
+/// Where an asset's sidecars are written: the asset's own path with its
+/// directory resolved. Two inputs with the same key would write the same
+/// `.gz`, `.br`, `.zst` and delta files.
+///
+/// Only the directory is canonicalized. Sidecars go next to the name the
+/// asset was listed under, so a symbolic link to a file gets sidecars of its
+/// own and is a different asset from its target. A symbolic link to a
+/// directory, `.` and `..` all resolve to the same directory.
+fn sidecar_key(path: &Path) -> PathBuf {
+    let canonical_parent = path
+        .parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .and_then(|parent| parent.canonicalize().ok());
+    match (canonical_parent, path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Drops every asset already listed, keeping the first entry for each
+/// sidecar location ([`sidecar_key`]), so overlapping arguments such as
+/// `dist dist/app.js` never schedule two jobs that write the same sidecars
+/// at once.
+///
+/// The two entries can disagree on where earlier versions are found: with
+/// `--previous`, `dist` maps `dist/js/app.js` to `<previous>/js/app.js`, but
+/// `dist/js/app.js` alone maps it to `<previous>/app.js`. The first argument
+/// wins, and the disagreement is reported on standard error.
+fn without_duplicates<T: PartialEq>(paths: Vec<(PathBuf, T)>) -> Vec<(PathBuf, T)> {
+    let mut kept: Vec<(PathBuf, T)> = Vec::with_capacity(paths.len());
+    let mut index_by_key: std::collections::HashMap<PathBuf, usize> =
+        std::collections::HashMap::new();
+    for (path, sources) in paths {
+        match index_by_key.entry(sidecar_key(&path)) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let (first, first_sources) = &kept[*entry.get()];
+                if *first_sources != sources {
+                    eprintln!(
+                        "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
+                        path.display(),
+                        first.display()
+                    );
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(kept.len());
+                kept.push((path, sources));
+            }
+        }
+    }
+    kept
 }
 
 fn main() {
@@ -480,15 +526,52 @@ mod tests {
         let mut paths: Vec<_> = get_paths(&directory.path().to_path_buf())
             .expect("listed")
             .into_iter()
-            .map(|path| (path, "directory"))
+            .map(|path| (path, 1))
             .collect();
         paths.sort();
-        paths.push((app.clone(), "file"));
-        paths.push((directory.path().join(".").join("app.3f9a1c2b.js"), "dotted"));
-        assert_eq!(
-            without_duplicates(paths),
-            [(app, "directory"), (other, "directory")]
-        );
+        paths.push((app.clone(), 1));
+        paths.push((directory.path().join(".").join("app.3f9a1c2b.js"), 1));
+        paths.push((
+            directory
+                .path()
+                .join("..")
+                .join(directory.path().file_name().expect("name"))
+                .join("other.js"),
+            // Different sources: still dropped, with a warning.
+            2,
+        ));
+        assert_eq!(without_duplicates(paths), [(app, 1), (other, 1)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_is_its_own_asset_but_a_linked_directory_is_not() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let dist = directory.path().join("dist");
+        std::fs::create_dir(&dist).expect("mkdir");
+        let app = dist.join("app.js");
+        std::fs::write(&app, b"x").expect("write");
+        // Sidecars of `latest.js` are `latest.js.br` and so on, not those
+        // of `app.js`.
+        let latest = dist.join("latest.js");
+        std::os::unix::fs::symlink("app.js", &latest).expect("symlink");
+        // `public/app.js` and `dist/app.js` share their sidecars.
+        let public = directory.path().join("public");
+        std::os::unix::fs::symlink(&dist, &public).expect("symlink");
+        let paths = vec![
+            (app.clone(), ()),
+            (latest.clone(), ()),
+            (public.join("app.js"), ()),
+            (public.join("latest.js"), ()),
+        ];
+        assert_eq!(without_duplicates(paths), [(app, ()), (latest, ())]);
+    }
+
+    #[test]
+    fn a_bare_file_name_is_keyed_by_the_current_directory() {
+        let current = std::env::current_dir().expect("cwd");
+        assert_eq!(sidecar_key(Path::new("app.js")), current.join("app.js"));
+        assert_eq!(sidecar_key(Path::new("./app.js")), current.join("app.js"));
     }
 
     #[test]
