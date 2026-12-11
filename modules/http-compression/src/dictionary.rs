@@ -453,6 +453,20 @@ mod tests {
                 ..
             })
         ));
+        // A `Link` URL under `//evil.example/` would point browsers at
+        // another host.
+        for pattern in ["//evil.example/js/*", "//*"] {
+            assert!(
+                matches!(
+                    load(good, pattern),
+                    Err(LoadError::Pattern {
+                        source: PatternError::NetworkPath,
+                        ..
+                    })
+                ),
+                "{pattern}"
+            );
+        }
         assert!(load(good, "/*").is_ok());
     }
 

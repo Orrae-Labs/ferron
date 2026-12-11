@@ -19,6 +19,10 @@ pub struct MatchPattern(String);
 pub enum PatternError {
     /// The pattern does not start with `/`.
     NotAbsolute,
+    /// The pattern starts with `//`. A URL built from its literal prefix,
+    /// such as the dictionary's `Link` URL, would be a network-path
+    /// reference (RFC 3986 section 4.2) that resolves to another host.
+    NetworkPath,
     /// The byte at `offset` is outside printable ASCII, or is special in a
     /// URL pattern (`: ( ) ? + { } \ #`) or a quote.
     UnsupportedByte { offset: usize },
@@ -28,6 +32,9 @@ impl fmt::Display for PatternError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAbsolute => formatter.write_str("the pattern must start with `/`"),
+            Self::NetworkPath => formatter.write_str(
+                "the pattern must not start with `//`, which a browser reads as another host",
+            ),
             Self::UnsupportedByte { offset } => write!(
                 formatter,
                 "the character at byte {offset} is not allowed; use literal path characters and `*`"
@@ -72,6 +79,9 @@ impl MatchPattern {
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         if !text.starts_with('/') {
             return Err(PatternError::NotAbsolute);
+        }
+        if text.starts_with("//") {
+            return Err(PatternError::NetworkPath);
         }
         text.bytes()
             .position(|byte| byte != b'*' && !is_plain_pattern_byte(byte))
@@ -288,7 +298,22 @@ mod tests {
                 "{pattern:?}"
             );
         }
-        for pattern in ["/", "/*", "/a/*", "/*.html", "/a-b_c~.%20/*", "//*"] {
+        for pattern in ["//*", "//evil.example/js/*", "///x/*", "//"] {
+            assert_eq!(
+                MatchPattern::parse(pattern),
+                Err(PatternError::NetworkPath),
+                "{pattern:?}"
+            );
+        }
+        for pattern in [
+            "/",
+            "/*",
+            "/a/*",
+            "/*.html",
+            "/a-b_c~.%20/*",
+            "/*//x",
+            "/a//b/*",
+        ] {
             assert_eq!(
                 MatchPattern::parse(pattern).map(|parsed| parsed.as_str().to_owned()),
                 Ok(pattern.to_owned()),
