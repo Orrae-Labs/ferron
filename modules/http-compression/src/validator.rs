@@ -77,8 +77,8 @@ fn file_problem(file: &str) -> Option<String> {
         }
         .to_string()
     };
-    // `metadata` rather than `File::open`: opening a FIFO blocks until a
-    // writer appears.
+    // `metadata` before `File::open`: opening a FIFO blocks until a writer
+    // appears, so only a regular file is opened.
     let metadata = match std::fs::metadata(file) {
         Ok(metadata) => metadata,
         Err(io_error) => return Some(read_error(io_error)),
@@ -90,6 +90,11 @@ fn file_problem(file: &str) -> Option<String> {
             }
             .to_string(),
         );
+    }
+    // The metadata can be read without permission to read the file, which
+    // loading needs.
+    if let Err(io_error) = std::fs::File::open(file) {
+        return Some(read_error(io_error));
     }
     check_len(file, metadata.len())
         .err()
@@ -262,6 +267,49 @@ mod tests {
                 "{diagnostics:?} lacks {expected:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_a_file_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dictionary_file(&dir, b"<html>");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&file).is_ok() {
+            // Running as root or with CAP_DAC_OVERRIDE: nothing to check.
+            return;
+        }
+        let config = block(vec![(DIRECTIVE, vec![dictionary_entry(&file, "/*")])]);
+        let diagnostics = validate(&config).unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0].contains("cannot read compression dictionary"),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_a_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo.dict");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let config = block(vec![(
+            DIRECTIVE,
+            vec![dictionary_entry(fifo.to_str().unwrap(), "/*")],
+        )]);
+        let diagnostics = validate(&config).unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert!(
+            diagnostics[0].contains("is not a regular file"),
+            "{diagnostics:?}"
+        );
     }
 
     #[test]
