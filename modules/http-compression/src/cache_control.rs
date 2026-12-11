@@ -175,16 +175,24 @@ impl<'a> Parser<'a> {
 
     /// Moves past the next comma that is not inside a quoted string, or to
     /// the end of the value.
+    ///
+    /// A quoted string can only start right after `=`, where an argument
+    /// goes. A `"` anywhere else in a malformed element is an invalid byte,
+    /// not the start of a string, so it cannot hide the directives after
+    /// it: in `x"y, no-transform`, `no-transform` is still read.
     fn skip_malformed_element(&mut self) {
         let mut in_quotes = false;
+        let mut previous = None;
         while let Some(byte) = self.peek() {
             self.at += 1;
             match byte {
                 b'\\' if in_quotes => self.at += 1,
-                b'"' => in_quotes = !in_quotes,
+                b'"' if in_quotes => in_quotes = false,
+                b'"' if previous == Some(b'=') => in_quotes = true,
                 b',' if !in_quotes => return,
                 _ => {}
             }
+            previous = Some(byte);
         }
     }
 }
@@ -298,6 +306,10 @@ mod tests {
             b"private=\"a,b\"c, no-transform",
             b"bad\x01, no-transform",
             b"private=\"a\x01\", no-transform",
+            // A stray quote outside an argument does not open a string.
+            b"x\"y, no-transform",
+            b"\"x, no-transform",
+            b"x=a\"b, no-transform",
         ] {
             assert_eq!(
                 names(value),
