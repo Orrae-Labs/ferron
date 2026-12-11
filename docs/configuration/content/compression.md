@@ -80,14 +80,16 @@ When compression is possible, based on file size and extension, Ferron adds `Acc
 
 [RFC 9842](https://www.rfc-editor.org/rfc/rfc9842) lets a client reuse an earlier response as a compression dictionary. The server then sends a later response as a delta against it. The delta uses the `dcb` (Brotli) or `dcz` (Zstandard) content coding. Clients use dictionaries only over HTTPS (RFC 9842 section 8), so serve the site over HTTPS.
 
-Ferron doesn't create `dcb` or `dcz` responses itself. It passes them through from a backend that does:
+### Dictionary-compressed responses from a backend
+
+This section covers `dcb` and `dcz` responses that a proxied backend creates. Ferron passes them through:
 
 - `proxy` forwards a `dcb` or `dcz` response to the client unchanged.
 - `dynamic_compressed` skips any response that already has a `Content-Encoding` header, so it doesn't compress a delta again.
 - `cache` adds each request header named in the response's `Vary` header to the cache key. A response with `Vary: Accept-Encoding, Available-Dictionary` is served from the cache only when the request sends the same `Available-Dictionary` hash.
 
 > [!warning]
-> Ferron doesn't add `Available-Dictionary` to `Vary` itself. If the backend omits it, the cache can serve a delta to a client that lacks the matching dictionary, and that client can't decode the response.
+> Ferron doesn't add `Available-Dictionary` to the `Vary` header of a delta it passes through from a backend. If the backend omits it, the cache can serve a delta to a client that lacks the matching dictionary, and that client can't decode the response.
 
 If you can't fix the backend, add `Available-Dictionary` to the cache key with the [`vary` cache directive](/docs/configuration/content/cache):
 
