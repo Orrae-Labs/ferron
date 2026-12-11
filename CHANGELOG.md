@@ -26,6 +26,7 @@
 
 - **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag (Ferron 2 put it inside the quotes). The suffix now goes inside the quotes (`"v1-dynamic-gzip"`). A backend ETag that is not a valid entity tag, such as one without quotes or with a space inside them, is removed from the compressed response. Bytes from 0x80 up (`obs-text`), which RFC 9110 allows in an entity tag, are kept.
 - **Partial responses are no longer compressed**: a `206 Partial Content` response, for example from a proxied backend that handled a `Range` request, was compressed while its `Content-Range` still counted uncompressed bytes. Dynamic compression now passes `206` responses through unchanged.
+- **`Vary: Accept-Encoding` on uncompressed dynamic responses**: when `dynamic_compressed` chose no coding because the client accepts none, the response had no `Vary`, so a shared cache could store it and give the uncompressed body to every client. It now varies on `Accept-Encoding` like a compressed one. `Vary` is also read as a token list on every line, so an existing `Vary` that isn't valid UTF-8 no longer stops Ferron from adding `Accept-Encoding`, and a name on a second line is no longer added twice.
 
 #### HTTP server core
 

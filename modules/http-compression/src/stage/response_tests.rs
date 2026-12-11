@@ -204,3 +204,49 @@ fn the_same_response_with_status_200_is_encoded() {
     );
     assert_eq!(content_encoding(&response), Some(&b"zstd"[..]));
 }
+
+fn vary(response: &http::Response<Body>) -> Vec<&[u8]> {
+    response
+        .headers()
+        .get_all(header::VARY)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect()
+}
+
+#[test]
+fn an_identity_response_varies_on_accept_encoding() {
+    // RFC 9110 section 12.5.5: `Accept-Encoding` chose this body too, so a
+    // cache must not give it to clients that ask for a coding.
+    for request_headers in [&[][..], &[("accept-encoding", "identity")]] {
+        let response = respond(request_headers, StatusCode::OK, &[]);
+        assert_eq!(content_encoding(&response), None);
+        assert_eq!(vary(&response), [&b"Accept-Encoding"[..]]);
+    }
+}
+
+#[test]
+fn accept_encoding_is_added_to_vary_once() {
+    // Already named, in any case and next to other names: not added again.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_static("Origin, accept-encoding"))],
+    );
+    assert_eq!(vary(&response), [&b"Origin, accept-encoding"[..]]);
+    // `*` already varies on everything.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_static("*"))],
+    );
+    assert_eq!(vary(&response), [&b"*"[..]]);
+    // A non-UTF-8 element doesn't stop Ferron from adding it.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[("vary", HeaderValue::from_bytes(b"x-caf\xe9").unwrap())],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+    assert_eq!(vary(&response), [&b"x-caf\xe9"[..], b"Accept-Encoding"]);
+}
