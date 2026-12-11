@@ -412,19 +412,48 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 /// Whether any `Cache-Control` field line of `headers` holds the
 /// `no-transform` directive. Directive names are case-insensitive
 /// (RFC 9111 section 5.2).
+///
+/// The value is read as bytes, so a directive with `obs-text` elsewhere on
+/// the line does not hide this one, and commas inside a quoted string, such
+/// as `private="no-transform, x"`, do not start a new directive.
 fn has_no_transform(headers: &http::HeaderMap) -> bool {
-    headers
-        .get_all(header::CACHE_CONTROL)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|directive| {
-            directive
-                .split_once('=')
-                .map_or(directive, |(name, _)| name)
-                .trim()
-                .eq_ignore_ascii_case("no-transform")
-        })
+    headers.get_all(header::CACHE_CONTROL).iter().any(|value| {
+        directive_names(value.as_bytes()).any(|name| name.eq_ignore_ascii_case(b"no-transform"))
+    })
+}
+
+/// The directive names of one `Cache-Control` field line (RFC 9111
+/// section 5.2: `#cache-directive`, where an argument is a token or a
+/// quoted string), each trimmed of optional whitespace.
+fn directive_names(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut elements = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (index, &byte) in value.iter().enumerate() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_quotes = false;
+            }
+        } else if byte == b'"' {
+            in_quotes = true;
+        } else if byte == b',' {
+            elements.push(&value[start..index]);
+            start = index + 1;
+        }
+    }
+    elements.push(&value[start..]);
+    elements.into_iter().map(|element| {
+        let name = element
+            .iter()
+            .position(|&byte| byte == b'=')
+            .map_or(element, |equals| &element[..equals]);
+        name.trim_ascii()
+    })
 }
 
 /// Request headers a response on a dictionary's path depends on, besides
@@ -749,6 +778,35 @@ mod tests {
         headers.append(
             header::CACHE_CONTROL,
             "public,  NO-TRANSFORM ".parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_is_found_next_to_obs_text() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_bytes(b"private=\"caf\xe9\", no-transform").unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_inside_a_quoted_string_is_not_a_directive() {
+        for value in [
+            r#"private="no-transform""#,
+            r#"private="x, no-transform""#,
+            r#"no-cache="a, \"b, no-transform""#,
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.append(header::CACHE_CONTROL, value.parse().unwrap());
+            assert!(!has_no_transform(&headers), "{value}");
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            r#"private="x, y", no-transform"#.parse().unwrap(),
         );
         assert!(has_no_transform(&headers));
     }
