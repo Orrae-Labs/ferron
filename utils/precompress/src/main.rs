@@ -447,11 +447,12 @@ fn sidecar_key(path: &Path) -> std::io::Result<PathBuf> {
 /// The two entries can disagree on where earlier versions are found: with
 /// `--previous`, `dist` maps `dist/js/app.js` to `<previous>/js/app.js`, but
 /// `dist/js/app.js` alone maps it to `<previous>/app.js`. The first argument
-/// wins, and the disagreement is reported on standard error.
+/// wins, and each disagreement is returned for the caller to report.
 fn without_duplicates<T: PartialEq>(
     paths: Vec<(PathBuf, T)>,
-) -> Result<Vec<(PathBuf, T)>, (PathBuf, std::io::Error)> {
+) -> Result<Deduplicated<T>, (PathBuf, std::io::Error)> {
     let mut kept: Vec<(PathBuf, T)> = Vec::with_capacity(paths.len());
+    let mut conflicts = Vec::new();
     let mut index_by_key: std::collections::HashMap<PathBuf, usize> =
         std::collections::HashMap::new();
     for (path, sources) in paths {
@@ -468,11 +469,10 @@ fn without_duplicates<T: PartialEq>(
                     continue;
                 };
                 if *first_sources != sources {
-                    eprintln!(
-                        "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
-                        path.display(),
-                        first.display()
-                    );
+                    conflicts.push(SourceConflict {
+                        dropped: path,
+                        kept: first.clone(),
+                    });
                 }
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -481,7 +481,25 @@ fn without_duplicates<T: PartialEq>(
             }
         }
     }
-    Ok(kept)
+    Ok(Deduplicated { kept, conflicts })
+}
+
+/// The assets [`without_duplicates`] keeps, in argument order, and the
+/// listings it dropped whose sources disagreed with the kept one.
+#[derive(Debug)]
+struct Deduplicated<T> {
+    kept: Vec<(PathBuf, T)>,
+    conflicts: Vec<SourceConflict>,
+}
+
+/// One asset listed under two arguments that look up its earlier versions
+/// in different places. The first listing is kept.
+#[derive(Debug, PartialEq, Eq)]
+struct SourceConflict {
+    /// The later listing, which is dropped.
+    dropped: PathBuf,
+    /// The first listing, which is used.
+    kept: PathBuf,
 }
 
 /// Why `--check` could not finish.
@@ -573,8 +591,8 @@ fn main() {
 
     // Overlapping arguments list an asset more than once. Two jobs for one
     // asset would truncate and write the same sidecars at the same time.
-    let paths = match without_duplicates(paths) {
-        Ok(paths) => paths,
+    let (paths, conflicts) = match without_duplicates(paths) {
+        Ok(Deduplicated { kept, conflicts }) => (kept, conflicts),
         Err((path, err)) => {
             eprintln!(
                 "Error resolving the directory of {}: {}",
@@ -584,6 +602,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    for conflict in conflicts {
+        eprintln!(
+            "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
+            conflict.dropped.display(),
+            conflict.kept.display()
+        );
+    }
 
     if check {
         match run_check(&paths) {
@@ -643,18 +668,21 @@ mod tests {
         paths.sort();
         paths.push((app.clone(), 1));
         paths.push((directory.path().join(".").join("app.3f9a1c2b.js"), 1));
-        paths.push((
-            directory
-                .path()
-                .join("..")
-                .join(directory.path().file_name().expect("name"))
-                .join("other.js"),
-            // Different sources: still dropped, with a warning.
-            2,
-        ));
+        let other_with_other_sources = directory
+            .path()
+            .join("..")
+            .join(directory.path().file_name().expect("name"))
+            .join("other.js");
+        // Different sources: still dropped, and reported as a conflict.
+        paths.push((other_with_other_sources.clone(), 2));
+        let Deduplicated { kept, conflicts } = without_duplicates(paths).expect("resolved");
+        assert_eq!(kept, [(app, 1), (other.clone(), 1)]);
         assert_eq!(
-            without_duplicates(paths).expect("resolved"),
-            [(app, 1), (other, 1)]
+            conflicts,
+            [SourceConflict {
+                dropped: other_with_other_sources,
+                kept: other,
+            }]
         );
     }
 
@@ -679,10 +707,10 @@ mod tests {
             (public.join("app.js"), ()),
             (public.join("latest.js"), ()),
         ];
-        assert_eq!(
-            without_duplicates(paths).expect("resolved"),
-            [(app, ()), (latest, ())]
-        );
+        let Deduplicated { kept, conflicts } = without_duplicates(paths).expect("resolved");
+        assert_eq!(kept, [(app, ()), (latest, ())]);
+        // Control: duplicates with the same sources are not conflicts.
+        assert_eq!(conflicts, []);
     }
 
     #[test]
