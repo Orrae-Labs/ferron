@@ -134,7 +134,7 @@ Each dictionary-compressed response loads the dictionary into a new encoder, whi
 > [!note]
 > Dynamic compression applies to every response that reaches it without a `Content-Encoding`, static files included. A static file that the static file module already compressed keeps its encoding. To serve static files as deltas, use [`precompressed_dictionaries`](#dictionary-deltas-rfc-9842).
 
-`ferron doctor` reports a `compression_dictionary` inside `location <path>` whose pattern reaches outside `<path>`. Requests outside the location do not see the dictionary, and its URL may not be served. `ferron doctor` does not check that `dynamic_compressed` is on where `compression_dictionary` is set; without it the directive has no effect. Ferron refuses a configuration in which a dictionary file is missing, unreadable, empty, or too large, or a pattern is not supported.
+`ferron doctor` reports a `compression_dictionary` inside `location <path>` whose pattern reaches outside `<path>`. Requests outside the location do not see the dictionary, and its URL may not be served. `ferron doctor` does not check that `dynamic_compressed` is on where `compression_dictionary` is set; without it the directive has no effect. Ferron refuses a configuration whose pattern is not supported. A dictionary file that is missing, unreadable, empty, or too large stops Ferron from loading the configuration, and `ferron doctor` reports it.
 
 ## Algorithm details
 

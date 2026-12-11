@@ -58,26 +58,37 @@ fn validate_dictionaries(
                 .to_string(),
             )
         })?;
-        let read_error = |io_error| {
-            error(
-                LoadError::Read {
-                    file: source.file.to_owned(),
-                    source: io_error,
-                }
-                .to_string(),
-            )
-        };
-        let file = std::fs::File::open(source.file).map_err(read_error)?;
-        let metadata = file.metadata().map_err(read_error)?;
-        if !metadata.is_file() {
-            return Err(error(format!(
-                "compression dictionary `{}` is not a regular file",
-                source.file
-            )));
+        // The file may not exist where the configuration is checked, such
+        // as when documentation examples are validated. Ferron refuses it
+        // when it loads the configuration; `ferron doctor` reports it here.
+        if let Some(problem) = file_problem(source.file) {
+            ctx.add_best_practice_violation(problem, entry.span.clone());
         }
-        check_len(source.file, metadata.len()).map_err(|len_error| error(len_error.to_string()))?;
     }
     Ok(())
+}
+
+/// Why Ferron could not load `file` as a dictionary, if it could not.
+fn file_problem(file: &str) -> Option<String> {
+    let read_error = |io_error| {
+        LoadError::Read {
+            file: file.to_owned(),
+            source: io_error,
+        }
+        .to_string()
+    };
+    let metadata = match std::fs::File::open(file).and_then(|opened| opened.metadata()) {
+        Ok(metadata) => metadata,
+        Err(io_error) => return Some(read_error(io_error)),
+    };
+    if !metadata.is_file() {
+        return Some(format!(
+            "compression dictionary `{file}` is not a regular file"
+        ));
+    }
+    check_len(file, metadata.len())
+        .err()
+        .map(|len_error| len_error.to_string())
 }
 
 /// `ferron doctor`: a dictionary configured inside `location <path>` works
@@ -223,17 +234,28 @@ mod tests {
             (one_argument, "expected two strings"),
             (dictionary_entry(&file, "articles/*"), "must start with `/`"),
             (dictionary_entry(&file, "/:id"), "is not allowed"),
-            (
-                dictionary_entry(&missing, "/*"),
-                "cannot read compression dictionary",
-            ),
-            (dictionary_entry(&empty, "/*"), "is empty"),
-            (dictionary_entry(&directory, "/*"), "is not a regular file"),
         ];
         for (entry, expected) in cases {
             let config = block(vec![(DIRECTIVE, vec![entry])]);
             let message = validate(&config).unwrap_err();
             assert!(message.contains(expected), "{message:?} lacks {expected:?}");
+        }
+
+        // File problems are for `ferron doctor`: the file may not exist
+        // where the configuration is checked. Loading refuses them.
+        let file_cases = [
+            (missing, "cannot read compression dictionary"),
+            (empty, "is empty"),
+            (directory, "is not a regular file"),
+        ];
+        for (path, expected) in file_cases {
+            let config = block(vec![(DIRECTIVE, vec![dictionary_entry(&path, "/*")])]);
+            let diagnostics = validate(&config).unwrap();
+            assert_eq!(diagnostics.len(), 1, "{path}");
+            assert!(
+                diagnostics[0].contains(expected),
+                "{diagnostics:?} lacks {expected:?}"
+            );
         }
     }
 
