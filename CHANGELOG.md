@@ -30,6 +30,10 @@
 
 ### Fixed
 
+#### Precompression utility
+
+- **`ferron-precompress` with overlapping arguments**: arguments such as `dist dist/app.js` listed a file twice, and two threads truncated and wrote its `.gz`, `.deflate`, `.br` and `.zst` sidecars at the same time, which could leave a corrupt sidecar. Each file is now compressed once, keyed by where its sidecars go, so a symbolic link to a file still gets sidecars of its own.
+
 #### HTTP server core
 
 - **Many HTTP correctness improvements**: improved overall HTTP protocol correctness (see [`zincio-http` changelog](https://github.com/ferronweb/zincio-http/blob/main/CHANGELOG.md#zincio-http-0416)).

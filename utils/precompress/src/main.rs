@@ -353,12 +353,13 @@ fn asset_root(assets_pathbuf: &Path) -> PathBuf {
 
 /// Where an asset's sidecars are written: the asset's own path with its
 /// directory resolved. Two inputs with the same key would write the same
-/// `.gz`, `.br`, `.zst` and delta files.
+/// `.gz`, `.deflate`, `.br`, `.zst` and delta files.
 ///
 /// Only the directory is canonicalized. Sidecars go next to the name the
 /// asset was listed under, so a symbolic link to a file gets sidecars of its
 /// own and is a different asset from its target. A symbolic link to a
-/// directory, `.` and `..` all resolve to the same directory.
+/// directory, `.` and `..` all resolve to the same directory, and a bare file
+/// name is in the current directory.
 fn sidecar_key(path: &Path) -> PathBuf {
     let canonical_parent = path
         .parent()
