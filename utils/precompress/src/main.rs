@@ -399,7 +399,12 @@ fn without_duplicates<T: PartialEq>(
         };
         match index_by_key.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => {
-                let (first, first_sources) = &kept[*entry.get()];
+                // Every index in `index_by_key` was `kept.len()` just before
+                // a push, so this finds the entry. The path is a duplicate
+                // and is dropped either way.
+                let Some((first, first_sources)) = kept.get(*entry.get()) else {
+                    continue;
+                };
                 if *first_sources != sources {
                     eprintln!(
                         "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
