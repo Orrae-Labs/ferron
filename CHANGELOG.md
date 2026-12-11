@@ -46,6 +46,10 @@
 - **Reverse proxy stall fix**: after some closed idle connections get evicted from the connection pool, the idle connection count did not decrease. This would cause the reverse proxy pool selection to hang, because the pool was wrongfully marked as at capacity. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1028))
 - **EWMA correctness fix**: previously, the reverse proxy incorrectly calculated decayed EWMA based on time elapsed since last measurement alone, by calculating an exponent of Euler's number (_e_) instead of 2. This lead to possibly incorrect conclusions for `p2c_ewma` load balancing algorithm.
 
+#### Dynamic compression
+
+- **Dynamic compression ETag fix**: the `-dynamic-<coding>` suffix was added after the closing quote, so a backend's `"v1"` became `"v1"-dynamic-gzip`, which is not a valid entity tag. The suffix now goes inside the quotes (`"v1-dynamic-gzip"`), and a backend ETag that is not a valid entity tag is removed from the compressed response.
+
 #### Forwarded authentication
 
 - **Forwarded auth `Content-*` header fix**: when the original requests specifies a content header (for example, `Content-Length`), it got passed through to the authentication backend, interfering with the request. This has been fix to strip away `Content-*` headers by default. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))

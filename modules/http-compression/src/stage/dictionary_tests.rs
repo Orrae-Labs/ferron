@@ -285,6 +285,10 @@ fn a_client_without_the_dictionary_gets_the_link_and_plain_compression() {
     let response = fixture.respond(&mut ctx, &[]);
     assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["zstd"]);
     assert_eq!(
+        header_text(&response, header::ETAG),
+        ["\"v1-dynamic-zstd\""]
+    );
+    assert_eq!(
         header_text(&response, header::LINK),
         [format!(
             "<{}>; rel=\"compression-dictionary\"",
@@ -296,6 +300,15 @@ fn a_client_without_the_dictionary_gets_the_link_and_plain_compression() {
         span_text(&mut ctx, "ferron.compression.dictionary_skip"),
         None
     );
+}
+
+#[test]
+fn an_etag_that_cannot_take_the_suffix_is_dropped() {
+    let fixture = Fixture::new();
+    let mut ctx = fixture.context("/articles/1", &[("accept-encoding", "gzip")], true);
+    let response = fixture.respond(&mut ctx, &[("etag", "v1")]);
+    assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["gzip"]);
+    assert!(response.headers().get(header::ETAG).is_none());
 }
 
 /// Request headers, response headers and the logged skip reason.

@@ -416,11 +416,21 @@ fn prepare_encoded_parts(
     // Remove Content-Length (compressed size differs from original)
     parts.headers.remove(header::CONTENT_LENGTH);
 
-    if let Some(etag) = parts.headers.get_mut(header::ETAG) {
-        if let Ok(etag_str) = etag.to_str() {
-            let new_etag = format!("{etag_str}{etag_suffix}");
-            if let Ok(suffixed) = http::HeaderValue::from_str(&new_etag) {
-                *etag = suffixed;
+    // Each coding needs its own validator. A value that cannot take the
+    // suffix would give the encoded body the validator of another body, so
+    // it is dropped.
+    if let Some(etag) = parts.headers.get(header::ETAG) {
+        let suffixed = etag
+            .to_str()
+            .ok()
+            .and_then(|etag| suffixed_etag(etag, etag_suffix))
+            .and_then(|etag| http::HeaderValue::from_str(&etag).ok());
+        match suffixed {
+            Some(suffixed) => {
+                parts.headers.insert(header::ETAG, suffixed);
+            }
+            None => {
+                parts.headers.remove(header::ETAG);
             }
         }
     }
@@ -429,6 +439,20 @@ fn prepare_encoded_parts(
         header::CONTENT_ENCODING,
         http::HeaderValue::from_static(encoding),
     );
+}
+
+/// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
+/// an entity-tag (RFC 9110 section 8.8.3).
+fn suffixed_etag(etag: &str, suffix: &str) -> Option<String> {
+    let (weak, opaque) = match etag.strip_prefix("W/") {
+        Some(opaque) => ("W/", opaque),
+        None => ("", etag),
+    };
+    let tag = opaque.strip_prefix('"')?.strip_suffix('"')?;
+    if tag.contains('"') {
+        return None;
+    }
+    Some(format!("{weak}\"{tag}{suffix}\""))
 }
 
 /// Adds the request headers that chose the response's coding to `Vary`.
@@ -615,6 +639,31 @@ compress!(compress_zstd, |reader| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_suffix_goes_inside_the_quotes() {
+        assert_eq!(
+            suffixed_etag("\"v1\"", "-dynamic-gzip").as_deref(),
+            Some("\"v1-dynamic-gzip\"")
+        );
+        assert_eq!(
+            suffixed_etag("W/\"v1\"", "-dynamic-zstd").as_deref(),
+            Some("W/\"v1-dynamic-zstd\"")
+        );
+        assert_eq!(
+            suffixed_etag("\"\"", "-dynamic-br").as_deref(),
+            Some("\"-dynamic-br\"")
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_entity_tag_gets_no_suffix() {
+        for etag in [
+            "v1", "\"", "W/v1", "W/\"v1", "v1\"", "\"v\"1\"", "w/\"v1\"", "",
+        ] {
+            assert_eq!(suffixed_etag(etag, "-dynamic-gzip"), None, "{etag}");
+        }
+    }
 
     #[test]
     fn test_has_broken_compression_netscape4_html() {
