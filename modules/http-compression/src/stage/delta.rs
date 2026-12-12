@@ -227,8 +227,10 @@ impl BrotliDelta {
             if !progressed {
                 return Err(io::Error::other("brotli encoder refused its input"));
             }
-            self.output
-                .extend_from_slice(self.buffer.get(..output_offset).unwrap_or_default());
+            let produced = self.buffer.get(..output_offset).ok_or_else(|| {
+                io::Error::other("brotli encoder reported more output than its buffer holds")
+            })?;
+            self.output.extend_from_slice(produced);
             let done = match operation {
                 BrotliEncoderOperation::BROTLI_OPERATION_FINISH => self.state.is_finished(),
                 BrotliEncoderOperation::BROTLI_OPERATION_PROCESS
