@@ -1214,6 +1214,31 @@ mod tests {
         assert!(findings.iter().all(CheckFinding::is_problem));
     }
 
+    #[test]
+    fn dcb_window_stays_at_24_bits_above_16_mib() {
+        // RFC 7932 section 9.1 caps WBITS at 24, and RFC 9842 section 4
+        // allows a `dcb` window of at most 16 MB. A dictionary plus content
+        // of more than 2^24 bytes would need a larger window, so the stream
+        // must still say 24 bits, not a large-window header. Zeros keep the
+        // encoder fast.
+        let old = pseudo_random(4096, 1);
+        let new = vec![0_u8; (1 << 24) + 1];
+        let dictionary = Dictionary {
+            path: PathBuf::new(),
+            hash: DictionaryHash::of_content(&old),
+            content: old,
+        };
+        let delta = encode_delta(&new, &dictionary, DictionaryCoding::Brotli).expect("encoded");
+        let stream = delta
+            .get(DictionaryCoding::Brotli.header_len()..)
+            .expect("stream");
+        assert_eq!(brotli_window_bits(stream), 24);
+        assert_eq!(
+            decode(&delta, &dictionary.content, DictionaryCoding::Brotli),
+            new
+        );
+    }
+
     /// Window size from a Zstandard frame header (RFC 8878 section
     /// 3.1.1.1.2). `None` for a single-segment frame, which has no window
     /// descriptor.
