@@ -376,10 +376,6 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
-        let access_control_allow_origin = response
-            .headers()
-            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-            .cloned();
         let (mut parts, body) = response.into_parts();
 
         let varies_on_dictionary = if let Some(dictionaries) = state.dictionaries {
@@ -391,7 +387,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             if let Some(hash) = dictionaries.offered_hash() {
                 log_field(ctx, "ferron.compression.dictionary_hash", hash);
             }
-            match dictionaries.delta(access_control_allow_origin.as_ref()) {
+            match dictionaries.delta(parts.headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN)) {
                 DeltaDecision::Delta(delta) => {
                     // Unknown length: size the window for content as long
                     // as the dictionary, as for a page built from the same
