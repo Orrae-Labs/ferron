@@ -59,16 +59,16 @@ pub(crate) fn script(seed: u64, len: usize) -> Vec<u8> {
         "await", "fetch",
     ];
     let mut state = seed;
-    let mut out = Vec::with_capacity(len + 16);
-    while out.len() < len {
+    let mut text = Vec::with_capacity(len + 16);
+    while text.len() < len {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         let word = WORDS[usize::try_from(state >> 60).unwrap() % WORDS.len()];
-        out.extend_from_slice(word.as_bytes());
-        out.push(if state & 0x0f == 0 { b'\n' } else { b' ' });
+        text.extend_from_slice(word.as_bytes());
+        text.push(if state & 0x0f == 0 { b'\n' } else { b' ' });
     }
-    out
+    text
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -101,7 +101,7 @@ pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
 /// Decodes a delta with independent decoders after checking its RFC 9842
 /// section 4 or 5 header.
 pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut decoded = Vec::new();
     match token {
         "dcz" => {
             let (magic, rest) = body.split_at(8);
@@ -115,7 +115,7 @@ pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -
             // 2^22 is the largest power of two below 8,000,000.
             assert!(dictionary.len() <= 6_400_000);
             decoder.window_log_max(22).unwrap();
-            decoder.read_to_end(&mut out).unwrap();
+            decoder.read_to_end(&mut decoded).unwrap();
         }
         "dcb" => {
             let (magic, rest) = body.split_at(4);
@@ -127,7 +127,7 @@ pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -
             let mut output_buffer = [0_u8; 4096];
             brotli_decompressor::BrotliDecompressCustomDict(
                 &mut input,
-                &mut out,
+                &mut decoded,
                 &mut input_buffer,
                 &mut output_buffer,
                 dictionary.to_vec(),
@@ -136,7 +136,7 @@ pub(crate) fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -
         }
         other => panic!("unexpected coding {other}"),
     }
-    out
+    decoded
 }
 
 pub(crate) fn client(version: Version) -> reqwest::Client {
