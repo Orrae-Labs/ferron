@@ -29,8 +29,7 @@ const DICTIONARY_CACHE_CONTROL: HeaderValue =
 /// the request offered.
 #[derive(Debug)]
 pub(super) struct DictionaryRequest {
-    /// Never empty.
-    matching: Vec<Arc<ConfiguredDictionary>>,
+    matching: MatchingDictionaries,
     offer: Option<Result<UncheckedOffer, OfferRefusal>>,
 }
 
@@ -48,14 +47,7 @@ impl DictionaryRequest {
         if !encrypted {
             return None;
         }
-        let matching: Vec<_> = configured
-            .iter()
-            .filter(|dictionary| dictionary.pattern().matches(path))
-            .cloned()
-            .collect();
-        if matching.is_empty() {
-            return None;
-        }
+        let matching = MatchingDictionaries::select(configured, path)?;
         Some(Self {
             matching,
             offer: read_offer(headers, encrypted),
@@ -78,7 +70,7 @@ impl DictionaryRequest {
         };
         let Some(dictionary) = self
             .matching
-            .into_iter()
+            .into_dictionaries()
             .find(|dictionary| dictionary.dictionary().hash() == unchecked.hash())
         else {
             return DeltaDecision::Skip(DeltaSkip::UnknownDictionary);
@@ -100,6 +92,38 @@ impl DictionaryRequest {
             Some(Ok(unchecked)) => Some(unchecked.hash().to_string()),
             Some(Err(_)) | None => None,
         }
+    }
+}
+
+/// The configured dictionaries whose pattern matches a request, in
+/// configuration order. There is at least one: the first is held apart.
+#[derive(Debug)]
+struct MatchingDictionaries {
+    first: Arc<ConfiguredDictionary>,
+    rest: Vec<Arc<ConfiguredDictionary>>,
+}
+
+impl MatchingDictionaries {
+    /// The dictionaries among `configured` whose pattern matches `path`,
+    /// or `None` when none does.
+    fn select(configured: &[Arc<ConfiguredDictionary>], path: &str) -> Option<Self> {
+        let mut matching = configured
+            .iter()
+            .filter(|dictionary| dictionary.pattern().matches(path))
+            .cloned();
+        let first = matching.next()?;
+        Some(Self {
+            first,
+            rest: matching.collect(),
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Arc<ConfiguredDictionary>> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    fn into_dictionaries(self) -> impl Iterator<Item = Arc<ConfiguredDictionary>> {
+        std::iter::once(self.first).chain(self.rest)
     }
 }
 
@@ -276,6 +300,16 @@ mod tests {
         assert!(
             DictionaryRequest::new(&dictionaries, "/shop/1", &HeaderMap::new(), true).is_none()
         );
+        // Several matches keep configuration order, the first included.
+        let overlapping = [
+            configured("/articles/*", CONTENT),
+            configured("/blog/*", CONTENT),
+            configured("/*", CONTENT),
+        ];
+        let request = DictionaryRequest::new(&overlapping, "/articles/1", &HeaderMap::new(), true)
+            .expect("two patterns match");
+        let links: Vec<_> = request.links().collect();
+        assert_eq!(links, [overlapping[0].link(), overlapping[2].link()]);
         // RFC 9842 section 8: nothing over plain HTTP.
         assert!(
             DictionaryRequest::new(&dictionaries, "/articles/1", &HeaderMap::new(), false)
