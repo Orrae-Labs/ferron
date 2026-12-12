@@ -264,16 +264,12 @@ mod tests {
     fn doctor_reports_a_fifo_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("fifo.dict");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
+        crate::test_support::make_fifo(&fifo);
         let config = block(vec![(
             DIRECTIVE,
             vec![dictionary_entry(fifo.to_str().unwrap(), "/*")],
         )]);
-        let diagnostics = validate(&config).unwrap();
+        let diagnostics = crate::test_support::without_blocking(move || validate(&config)).unwrap();
         assert_eq!(diagnostics.len(), 1);
         assert!(
             diagnostics[0].contains("is not a regular file"),

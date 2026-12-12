@@ -35,6 +35,9 @@ brotli-decompressor = "6.3.2"
 futures-executor = "0.3.34"
 tempfile = "3.27.0"
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32.0", features = ["fs"] }
+
 [package.metadata.cargo-shear]
 ignored = ["flate2"]
 

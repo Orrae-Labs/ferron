@@ -12,6 +12,13 @@
 )]
 mod dictionary;
 mod stage;
+#[cfg(test)]
+#[cfg(unix)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "test helpers shared by sibling test modules; rustc's unreachable_pub rejects `pub` here"
+)]
+mod test_support;
 mod validator;
 
 use std::sync::Arc;

@@ -609,15 +609,10 @@ mod tests {
     fn a_fifo_is_refused_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("fifo.dict");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert!(matches!(
-            read_dictionary(fifo.to_str().unwrap()),
-            Err(LoadError::NotAFile { .. })
-        ));
+        crate::test_support::make_fifo(&fifo);
+        let file = fifo.to_str().unwrap().to_owned();
+        let result = crate::test_support::without_blocking(move || read_dictionary(&file));
+        assert!(matches!(result, Err(LoadError::NotAFile { .. })));
     }
 
     #[test]
