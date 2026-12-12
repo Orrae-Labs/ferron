@@ -124,10 +124,12 @@ impl Fixture {
         new.extend_from_slice(b"console.log('new');\n");
         common::write_file(js.join(OLD_NAME), &old).unwrap();
         common::write_file(js.join(NEW_NAME), &new).unwrap();
-        // The tool only uses an earlier version as a dictionary.
-        let now = SystemTime::now();
-        set_modified(&js.join(OLD_NAME), now - Duration::from_secs(60));
-        set_modified(&js.join(NEW_NAME), now - Duration::from_secs(30));
+        // The tool only uses an earlier version as a dictionary. Fixed
+        // times in the past, so the outcome does not depend on the clock;
+        // the deltas written after them are newer than the asset.
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        set_modified(&js.join(OLD_NAME), base);
+        set_modified(&js.join(NEW_NAME), base + Duration::from_secs(30));
         run_precompress(webroot.path());
 
         let old_hash = Sha256::digest(&old).to_vec();
