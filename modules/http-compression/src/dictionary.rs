@@ -241,7 +241,7 @@ fn capacity_hint(len: u64) -> usize {
 /// # Errors
 ///
 /// [`LoadError::Empty`] or [`LoadError::TooLarge`].
-pub(crate) fn check_len(file: &str, len: u64) -> Result<(), LoadError> {
+fn check_len(file: &str, len: u64) -> Result<(), LoadError> {
     if len == 0 {
         return Err(LoadError::Empty {
             file: file.to_owned(),
@@ -359,11 +359,22 @@ fn collect_sources<'config>(
     }
 }
 
-/// Reads a dictionary file, never buffering more than
-/// [`MAX_DICTIONARY_LEN`] + 1 bytes of it.
-fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
-    use std::io::Read as _;
+/// A dictionary file opened for reading: a regular file whose length,
+/// when it was opened, was within the limits.
+pub(crate) struct OpenedDictionary {
+    file: std::fs::File,
+    len: u64,
+}
 
+/// Opens `file` as a dictionary, with every check loading makes before
+/// it reads.
+///
+/// # Errors
+///
+/// [`LoadError::Read`] when the metadata cannot be read or the file
+/// cannot be opened, [`LoadError::NotAFile`], [`LoadError::Empty`] or
+/// [`LoadError::TooLarge`].
+pub(crate) fn open_dictionary(file: &str) -> Result<OpenedDictionary, LoadError> {
     let read_error = |source| LoadError::Read {
         file: file.to_owned(),
         source,
@@ -376,6 +387,7 @@ fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
     if !std::fs::metadata(file).map_err(read_error)?.is_file() {
         return Err(not_a_file());
     }
+    // The metadata can be read without permission to read the file.
     let opened = std::fs::File::open(file).map_err(read_error)?;
     // The path can be replaced between the two checks; this one is about
     // the file that is actually read.
@@ -384,12 +396,29 @@ fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
         return Err(not_a_file());
     }
     check_len(file, metadata.len())?;
-    // The file can still grow after `metadata`, so the read is capped too.
-    let mut content = Vec::with_capacity(capacity_hint(metadata.len()));
+    Ok(OpenedDictionary {
+        file: opened,
+        len: metadata.len(),
+    })
+}
+
+/// Reads a dictionary file, never buffering more than
+/// [`MAX_DICTIONARY_LEN`] + 1 bytes of it.
+fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
+    use std::io::Read as _;
+
+    let opened = open_dictionary(file)?;
+    // The file can still grow after it was opened, so the read is capped
+    // too.
+    let mut content = Vec::with_capacity(capacity_hint(opened.len));
     opened
+        .file
         .take(MAX_DICTIONARY_LEN + 1)
         .read_to_end(&mut content)
-        .map_err(read_error)?;
+        .map_err(|source| LoadError::Read {
+            file: file.to_owned(),
+            source,
+        })?;
     check_len(file, byte_len(&content))?;
     Ok(LoadedDictionary::new(Bytes::from(content)))
 }

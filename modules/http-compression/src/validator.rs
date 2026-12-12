@@ -7,7 +7,7 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_core::validate_directive;
 
-use crate::dictionary::{check_len, DictionarySource, LoadError, DIRECTIVE};
+use crate::dictionary::{open_dictionary, DictionarySource, LoadError, DIRECTIVE};
 
 pub struct DynamicCompressionConfigurationValidator;
 
@@ -61,44 +61,11 @@ fn validate_dictionaries(
         // The file may not exist where the configuration is checked, such
         // as when documentation examples are validated. Ferron refuses it
         // when it loads the configuration; `ferron doctor` reports it here.
-        if let Some(problem) = file_problem(source.file) {
-            ctx.add_best_practice_violation(problem, entry.span.clone());
+        if let Err(problem) = open_dictionary(source.file) {
+            ctx.add_best_practice_violation(problem.to_string(), entry.span.clone());
         }
     }
     Ok(())
-}
-
-/// Why Ferron could not load `file` as a dictionary, if it could not.
-fn file_problem(file: &str) -> Option<String> {
-    let read_error = |io_error| {
-        LoadError::Read {
-            file: file.to_owned(),
-            source: io_error,
-        }
-        .to_string()
-    };
-    // `metadata` before `File::open`: opening a FIFO blocks until a writer
-    // appears, so only a regular file is opened.
-    let metadata = match std::fs::metadata(file) {
-        Ok(metadata) => metadata,
-        Err(io_error) => return Some(read_error(io_error)),
-    };
-    if !metadata.is_file() {
-        return Some(
-            LoadError::NotAFile {
-                file: file.to_owned(),
-            }
-            .to_string(),
-        );
-    }
-    // The metadata can be read without permission to read the file, which
-    // loading needs.
-    if let Err(io_error) = std::fs::File::open(file) {
-        return Some(read_error(io_error));
-    }
-    check_len(file, metadata.len())
-        .err()
-        .map(|len_error| len_error.to_string())
 }
 
 /// `ferron doctor`: a dictionary configured inside `location <path>` works
