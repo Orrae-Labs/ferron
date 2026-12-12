@@ -73,12 +73,17 @@ fn parse_weight(text: &str) -> Option<u16> {
 }
 
 /// `Sec-Fetch-*` and `Origin` request headers, as RFC 9842 section 9.3.3
-/// uses them.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct FetchMetadata<'a> {
-    pub sec_fetch_site: Option<&'a [u8]>,
-    pub sec_fetch_mode: Option<&'a [u8]>,
-    pub origin: Option<&'a [u8]>,
+/// uses them. Every field `None` means a request with none of these
+/// headers, which the check allows, so there is no `Default`.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "used by the offer module, a sibling; `pub` would trip unreachable_pub"
+)]
+pub(crate) struct FetchMetadata<'a> {
+    pub(crate) sec_fetch_site: Option<&'a [u8]>,
+    pub(crate) sec_fetch_mode: Option<&'a [u8]>,
+    pub(crate) origin: Option<&'a [u8]>,
 }
 
 impl FetchMetadata<'_> {
@@ -89,7 +94,7 @@ impl FetchMetadata<'_> {
     /// caller knows it. A caller that cannot know it passes `None`, which
     /// refuses every cross-origin `cors` request.
     #[must_use]
-    pub fn allows_dictionary_compression(
+    pub(crate) fn allows_dictionary_compression(
         &self,
         access_control_allow_origin: Option<&[u8]>,
     ) -> bool {

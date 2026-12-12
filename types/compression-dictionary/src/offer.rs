@@ -4,7 +4,8 @@
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 
-use crate::{DictionaryCoding, DictionaryHash, FetchMetadata, accepted_dictionary_codings};
+use crate::negotiate::FetchMetadata;
+use crate::{DictionaryCoding, DictionaryHash, accepted_dictionary_codings};
 
 /// `Available-Dictionary` (RFC 9842 section 2.2).
 pub const AVAILABLE_DICTIONARY: HeaderName = HeaderName::from_static("available-dictionary");

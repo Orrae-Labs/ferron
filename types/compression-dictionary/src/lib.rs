@@ -15,7 +15,7 @@ mod window;
 
 pub use coding::{DictionaryCoding, HeaderError};
 pub use hash::{AvailableDictionaryError, DictionaryHash, HASH_LEN, HexError};
-pub use negotiate::{FetchMetadata, accepted_dictionary_codings};
+pub use negotiate::accepted_dictionary_codings;
 pub use offer::{
     AVAILABLE_DICTIONARY, DictionaryOffer, OfferRefusal, USE_AS_DICTIONARY, UncheckedOffer,
     read_offer,
