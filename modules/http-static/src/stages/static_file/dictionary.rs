@@ -186,6 +186,7 @@ async fn read_prefix(file: &ReusedFile, len: usize) -> Result<Vec<u8>, SkipReaso
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
     use std::time::Duration;
 
     use http::header::{HeaderName, HeaderValue};
@@ -337,13 +338,20 @@ mod tests {
         }
     }
 
-    /// Runs one test body in one runtime. `ReusedFile` pools handles per
-    /// thread, so a handle must not outlive the runtime that opened it.
-    fn run(test: impl std::future::Future<Output = ()> + 'static) {
-        zincio::RuntimeBuilder::new()
-            .build()
-            .unwrap()
-            .block_on(test);
+    /// Runs one test body in one runtime, with a fresh [`Fixture`].
+    /// `ReusedFile` pools handles per thread, so a handle must not outlive
+    /// the runtime that opened it. The pool keeps handles open until the
+    /// runtime drops, so the fixture's directory is removed only after
+    /// that.
+    fn run<Test>(test: impl FnOnce(Rc<Fixture>) -> Test)
+    where
+        Test: std::future::Future<Output = ()> + 'static,
+    {
+        let fixture = Rc::new(Fixture::new());
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        runtime.block_on(test(Rc::clone(&fixture)));
+        drop(runtime);
+        drop(fixture);
     }
 
     fn set_modified(path: &Path, time: SystemTime) {
@@ -363,8 +371,7 @@ mod tests {
 
     #[test]
     fn a_fresh_sidecar_with_the_offered_hash_is_selected() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let path = fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
             // 40-byte dcz header plus the 7-byte payload.
             assert_eq!(
@@ -376,8 +383,7 @@ mod tests {
 
     #[test]
     fn codings_are_tried_in_the_clients_order() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
             let brotli = fixture.write_sidecar(DictionaryCoding::Brotli, &rfc_hash());
             // 36-byte dcb header plus the 7-byte payload.
@@ -390,8 +396,7 @@ mod tests {
 
     #[test]
     fn a_missing_sidecar_falls_through_to_the_next_coding() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let brotli = fixture.write_sidecar(DictionaryCoding::Brotli, &rfc_hash());
             assert_eq!(
                 fixture.open(ZSTANDARD_FIRST).await,
@@ -403,8 +408,7 @@ mod tests {
 
     #[test]
     fn an_older_sidecar_is_stale() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let path = fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
             let asset_time = fixture.asset_modified().unwrap();
             set_modified(&path, asset_time - Duration::from_secs(1));
@@ -417,8 +421,7 @@ mod tests {
 
     #[test]
     fn a_header_for_another_hash_or_coding_is_refused() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let other: DictionaryHash = "00".repeat(32).parse().unwrap();
             fixture.write_sidecar(DictionaryCoding::Zstandard, &other);
             assert_eq!(
@@ -437,8 +440,7 @@ mod tests {
 
     #[test]
     fn every_truncated_header_is_refused() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let path = fixture.sidecar(DictionaryCoding::Zstandard);
             let header = DictionaryCoding::Zstandard.header(&rfc_hash());
             for len in 0..header.len() {
@@ -456,8 +458,7 @@ mod tests {
 
     #[test]
     fn every_flipped_header_byte_is_refused() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let path = fixture.sidecar(DictionaryCoding::Zstandard);
             let header = DictionaryCoding::Zstandard.header(&rfc_hash());
             for index in 0..header.len() {
@@ -477,8 +478,7 @@ mod tests {
 
     #[test]
     fn an_existing_bad_sidecar_is_reported_over_a_missing_one() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let other: DictionaryHash = "00".repeat(32).parse().unwrap();
             fixture.write_sidecar(DictionaryCoding::Brotli, &other);
             assert_eq!(
@@ -490,8 +490,7 @@ mod tests {
 
     #[test]
     fn a_bad_sidecar_is_reported_when_a_later_coding_is_missing() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let other: DictionaryHash = "00".repeat(32).parse().unwrap();
             fixture.write_sidecar(DictionaryCoding::Zstandard, &other);
             assert_eq!(
@@ -503,8 +502,7 @@ mod tests {
 
     #[test]
     fn an_unknown_asset_time_makes_every_sidecar_stale() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
             let request = DictionaryOffer::new(rfc_hash(), ZSTANDARD.to_vec()).unwrap();
             let opened = open_delta(
@@ -521,8 +519,7 @@ mod tests {
 
     #[test]
     fn a_directory_named_like_a_sidecar_is_not_a_sidecar() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             std::fs::create_dir(fixture.sidecar(DictionaryCoding::Zstandard)).unwrap();
             assert_eq!(fixture.open(ZSTANDARD).await, Err(SkipReason::NotAFile));
         });
@@ -531,8 +528,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_refused_symbolic_link_is_unreadable_not_missing() {
-        run(async {
-            let fixture = Fixture::new();
+        run(|fixture| async move {
             let target = fixture.dir.path().join("elsewhere.dcz");
             let mut bytes = DictionaryCoding::Zstandard.header(&rfc_hash());
             bytes.extend_from_slice(b"payload");
