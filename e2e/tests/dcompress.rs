@@ -1,6 +1,10 @@
-use std::io::Read;
+use std::io::{Read, Write};
 
-use testcontainers::core::ContainerPort;
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{ContainerPort, Mount, WaitFor, wait::HttpWaitStrategy},
+    runners::AsyncRunner,
+};
 
 mod common;
 
@@ -206,4 +210,102 @@ async fn test_dynamic_compression_zstd() {
     assert_eq!(decompressed, b"test content");
 
     container.stop().await.unwrap();
+}
+
+/// A proxied backend that answers a `Range` request with `206 Partial
+/// Content`: the partial body and its `Content-Range` pass through
+/// unencoded, while the full response is compressed.
+#[tokio::test]
+async fn test_dynamic_compression_passes_partial_content_through() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let network = "e2e-test-dcompress-partial";
+    let backend = common::build_backend_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(3000))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(3000))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network(network)
+        .with_hostname("backend")
+        .start()
+        .await
+        .unwrap();
+
+    let mut config_file = common::create_temp_file();
+    config_file
+        .as_file_mut()
+        .write_all(
+            br#"
+*:80 {
+  dynamic_compressed
+  proxy "http://backend:3000"
+}
+"#,
+        )
+        .unwrap();
+    let ferron: ContainerAsync<GenericImage> = common::build_ferron_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(80))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(80))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network(network)
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .start()
+        .await
+        .unwrap();
+    let port = ferron
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+    let url = format!("http://localhost:{port}/echo-header-range?name=x-page");
+    let page = "<p>partial content test</p>".repeat(40);
+    let client = reqwest::Client::new();
+
+    // Control: the full response is compressed.
+    let response = client
+        .get(&url)
+        .header("x-page", &page)
+        .header("Accept-Encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let bytes = response.bytes().await.unwrap();
+    let mut decompressed = Vec::new();
+    flate2::read::GzDecoder::new(bytes.as_ref())
+        .read_to_end(&mut decompressed)
+        .unwrap();
+    assert_eq!(decompressed, page.as_bytes());
+
+    let response = client
+        .get(&url)
+        .header("x-page", &page)
+        .header("Accept-Encoding", "gzip")
+        .header("Range", "bytes=100-199")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert!(response.headers().get("content-encoding").is_none());
+    assert_eq!(
+        response.headers()["content-range"],
+        format!("bytes 100-199/{}", page.len()).as_str()
+    );
+    let body = response.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), &page.as_bytes()[100..200]);
+
+    ferron.stop().await.unwrap();
+    backend.stop().await.unwrap();
 }

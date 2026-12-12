@@ -268,6 +268,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
+        // A 206 body is a byte range of the unencoded representation, and its
+        // `Content-Range` counts those bytes. Encoding it would leave offsets
+        // that match no representation the client can combine.
+        if response.status() == http::StatusCode::PARTIAL_CONTENT {
+            ctx.res = Some(HttpResponse::Custom(response));
+            return Ok(());
+        }
+
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -316,13 +324,21 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         // Remove Content-Length (compressed size differs from original)
         parts.headers.remove(header::CONTENT_LENGTH);
 
-        if let Some(etag_suffix) = compression.etag_suffix() {
-            if let Some(etag) = parts.headers.get_mut(header::ETAG) {
-                if let Ok(etag_str) = etag.to_str() {
-                    let new_etag = format!("{etag_str}{etag_suffix}");
-                    if let Ok(val) = http::HeaderValue::from_str(&new_etag) {
-                        *etag = val;
-                    }
+        // Each coding needs its own validator. A value that cannot take the
+        // suffix would give the encoded body the validator of another body, so
+        // it is dropped. Bytes, not `to_str`: an entity tag may hold
+        // `obs-text`.
+        if let (Some(etag_suffix), Some(etag)) =
+            (compression.etag_suffix(), parts.headers.get(header::ETAG))
+        {
+            match suffixed_etag(etag.as_bytes(), etag_suffix)
+                .and_then(|suffixed_bytes| http::HeaderValue::from_bytes(&suffixed_bytes).ok())
+            {
+                Some(suffixed) => {
+                    parts.headers.insert(header::ETAG, suffixed);
+                }
+                None => {
+                    parts.headers.remove(header::ETAG);
                 }
             }
         }
@@ -354,6 +370,24 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         Ok(())
     }
+}
+
+/// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
+/// an entity-tag (RFC 9110 section 8.8.3).
+fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
+    let (weak, opaque): (&[u8], &[u8]) = etag
+        .strip_prefix(b"W/")
+        .map_or((b"", etag), |opaque| (b"W/", opaque));
+    let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    if !tag.iter().chain(suffix.as_bytes()).copied().all(is_etagc) {
+        return None;
+    }
+    Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
+}
+
+/// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
+const fn is_etagc(byte: u8) -> bool {
+    matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff)
 }
 
 /// Check if the client has known broken HTTP compression handling.
@@ -518,3 +552,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod response_tests;
