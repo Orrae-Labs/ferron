@@ -136,10 +136,10 @@ impl MatchPattern {
             return rest.is_empty();
         };
         for middle in literals {
-            let Some(found) = rest.find(middle) else {
+            let Some((_before, after)) = rest.split_once(middle) else {
                 return false;
             };
-            rest = rest.get(found + middle.len()..).unwrap_or_default();
+            rest = after;
         }
         rest.ends_with(last)
     }
@@ -148,7 +148,7 @@ impl MatchPattern {
     /// `/articles/*`. Every path the pattern matches starts with it.
     #[must_use]
     pub fn literal_prefix(&self) -> &str {
-        self.pattern.split('*').next().unwrap_or_default()
+        self.pattern.split_once('*').map_or(&self.pattern, |(prefix, _rest)| prefix)
     }
 
     /// The pattern text, for example `/js/app.*.js`.
