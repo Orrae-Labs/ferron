@@ -13,6 +13,7 @@ use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
 use ferron_http::cache_control::CacheControl;
 use ferron_http::entity_tag::{self, EntityTag, EntityTagCondition};
+use ferron_http::field_list;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use ferron_http::{HttpContext, HttpResponse};
@@ -337,6 +338,11 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         let compression = determine_compression(state.accept_encoding.as_deref());
 
         if compression == Compression::Identity {
+            // `Accept-Encoding` chose the identity body as much as any other
+            // coding (RFC 9110 section 12.5.5), so a cache must key on it
+            // here too, or it could give this body to every client.
+            let mut response = response;
+            update_vary_header(response.headers_mut());
             ctx.res = Some(HttpResponse::Custom(response));
             ctx.get_span_attributes().insert(
                 "ferron.compression.algorithm",
@@ -594,25 +600,39 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
     Compression::Identity
 }
 
-/// Add Accept-Encoding to the Vary header if not already present.
+/// Adds `Accept-Encoding` to `Vary` unless the field already names it or is
+/// `*`. `Vary` is a token list (RFC 9110 section 12.5.5) read from every
+/// line as bytes, so a second line or a non-UTF-8 element doesn't hide an
+/// existing `Accept-Encoding` or stop Ferron from adding one.
+///
+/// The name is joined to the last line with a comma, as Ferron has always
+/// joined it to the existing field, so a one-line `Vary` stays one line. A
+/// line of its own would mean the same (RFC 9110 section 5.3).
 fn update_vary_header(headers: &mut http::HeaderMap) {
-    if let Some(vary) = headers.get_mut(header::VARY) {
-        if let Ok(vary_str) = vary.to_str() {
-            let has_accept_encoding = vary_str
-                .split(',')
-                .any(|v| v.trim().eq_ignore_ascii_case("accept-encoding"));
-            if !has_accept_encoding {
-                let new_vary = format!("{vary_str}, Accept-Encoding");
-                if let Ok(val) = http::HeaderValue::from_str(&new_vary) {
-                    *vary = val;
+    const NAME: &str = "Accept-Encoding";
+    let already_varies = field_list::token_list_of_lines(headers.get_all(header::VARY))
+        .iter()
+        .any(|element| *element == b"*" || element.eq_ignore_ascii_case(NAME.as_bytes()));
+    if already_varies {
+        return;
+    }
+    match headers.entry(header::VARY) {
+        http::header::Entry::Vacant(entry) => {
+            entry.insert(http::HeaderValue::from_static(NAME));
+        }
+        http::header::Entry::Occupied(mut entry) => {
+            if let Some(last) = entry.iter_mut().last() {
+                // Joining two valid values with ", " gives a valid value, so
+                // this holds; a line of its own below means the same.
+                if let Ok(joined) = http::HeaderValue::from_bytes(
+                    &[last.as_bytes(), b", ", NAME.as_bytes()].concat(),
+                ) {
+                    *last = joined;
+                    return;
                 }
             }
+            entry.append(http::HeaderValue::from_static(NAME));
         }
-    } else {
-        headers.insert(
-            header::VARY,
-            http::HeaderValue::from_static("Accept-Encoding"),
-        );
     }
 }
 
@@ -729,6 +749,20 @@ mod tests {
         let mut headers = http::HeaderMap::new();
         headers.append(header::CACHE_CONTROL, "no-transform=1".parse().unwrap());
         assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn accept_encoding_on_any_vary_line_is_not_added_again() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(header::VARY, "Origin".parse().unwrap());
+        headers.append(header::VARY, " ACCEPT-ENCODING ".parse().unwrap());
+        update_vary_header(&mut headers);
+        let lines: Vec<_> = headers.get_all(header::VARY).iter().collect();
+        assert_eq!(lines, ["Origin", " ACCEPT-ENCODING "]);
+
+        let mut headers = http::HeaderMap::new();
+        update_vary_header(&mut headers);
+        assert_eq!(headers[header::VARY], "Accept-Encoding");
     }
 
     #[test]
