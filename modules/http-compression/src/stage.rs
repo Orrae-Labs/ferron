@@ -11,6 +11,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::cache_control::CacheControl;
 use ferron_http::entity_tag::{self, EntityTag, EntityTagCondition};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
@@ -306,6 +307,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             return Ok(());
         }
 
+        // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+        // content of a response marked `no-transform`, and adding a content
+        // coding is such a transformation (RFC 9110 section 7.7).
+        if has_no_transform(response.headers()) {
+            ctx.res = Some(HttpResponse::Custom(response));
+            return Ok(());
+        }
+
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -513,6 +522,25 @@ fn restore_revalidated_tag(
     }
 }
 
+/// Whether any `Cache-Control` field line of `headers` holds the
+/// `no-transform` directive (RFC 9111 section 5.2.2.6), read with the RFC
+/// 9111 section 5.2 grammar so a `no-transform` inside a quoted string does
+/// not count and `obs-text` elsewhere on the line does not hide one.
+///
+/// The directive takes no argument. One sent with an argument anyway is
+/// still honored: skipping compression is always allowed, while
+/// compressing a response that forbids it is not. For the same reason a
+/// field with a malformed element counts as forbidding it: the element
+/// that could not be read may have been `no-transform`.
+fn has_no_transform(headers: &http::HeaderMap) -> bool {
+    let field = CacheControl::parse_lines(headers.get_all(header::CACHE_CONTROL));
+    field.has_malformed_element()
+        || field
+            .directives()
+            .iter()
+            .any(|directive| directive.is("no-transform"))
+}
+
 /// Check if the client has known broken HTTP compression handling.
 fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool {
     // Netscape 4.x (non-IE) has broken compression for certain content types
@@ -648,6 +676,60 @@ compress!(compress_zstd, |reader| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_transform_is_found_in_any_cache_control_line() {
+        let mut headers = http::HeaderMap::new();
+        assert!(!has_no_transform(&headers));
+        headers.append(header::CACHE_CONTROL, "max-age=60".parse().unwrap());
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "no-transformed, private=\"x\"".parse().unwrap(),
+        );
+        assert!(!has_no_transform(&headers));
+        headers.append(
+            header::CACHE_CONTROL,
+            "public,  NO-TRANSFORM ".parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_is_found_next_to_obs_text() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_bytes(b"private=\"caf\xe9\", no-transform").unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_inside_a_quoted_string_is_not_a_directive() {
+        for value in [
+            r#"private="no-transform""#,
+            r#"private="x, no-transform""#,
+            r#"no-cache="a, \"b, no-transform""#,
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.append(header::CACHE_CONTROL, value.parse().unwrap());
+            assert!(!has_no_transform(&headers), "{value}");
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            header::CACHE_CONTROL,
+            r#"private="x, y", no-transform"#.parse().unwrap(),
+        );
+        assert!(has_no_transform(&headers));
+    }
+
+    #[test]
+    fn no_transform_with_an_argument_is_still_honored() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(header::CACHE_CONTROL, "no-transform=1".parse().unwrap());
+        assert!(has_no_transform(&headers));
+    }
 
     #[test]
     fn test_has_broken_compression_netscape4_html() {

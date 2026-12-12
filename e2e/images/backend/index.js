@@ -232,6 +232,17 @@ app.get("/echo-header-range", (req, res, _next) => {
     .send(value.subarray(start, end + 1));
 });
 
+// Like /echo-header, but sets `Cache-Control` from the `cache_control` query
+// parameter.
+app.get("/echo-header-cache-control", (req, res, _next) => {
+  const name = req.query.name || "";
+  res.type("text/html");
+  if (req.query.cache_control) {
+    res.set("Cache-Control", req.query.cache_control);
+  }
+  res.send(Buffer.from(req.headers[name.toLowerCase()] || ""));
+});
+
 const activeHolds = {};
 app.get("/hold", (req, res, _next) => {
   const id = req.query.id || "default";

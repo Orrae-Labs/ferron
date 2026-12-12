@@ -478,3 +478,60 @@ fn a_304_names_the_coding_the_client_would_get_now() {
     );
     assert_eq!(etag(&response), Some(&b"W/\"v1-dynamic-gzip\""[..]));
 }
+
+#[test]
+fn a_no_transform_response_is_passed_through_unencoded() {
+    // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+    // content of a response marked `no-transform`.
+    for cache_control in [
+        "no-transform",
+        "max-age=60, NO-TRANSFORM",
+        "private=\"a, b\", no-transform",
+    ] {
+        let response = respond(
+            &[("accept-encoding", "gzip, br, zstd")],
+            StatusCode::OK,
+            &[("cache-control", HeaderValue::from_static(cache_control))],
+        );
+        assert_eq!(content_encoding(&response), None, "{cache_control}");
+        assert_eq!(etag(&response), Some(&b"\"v1\""[..]), "{cache_control}");
+        let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+        assert_eq!(body, PAGE, "{cache_control}");
+    }
+    // Inside a quoted string, `no-transform` is not a directive.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[(
+            "cache-control",
+            HeaderValue::from_static("private=\"no-transform\""),
+        )],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+}
+
+#[test]
+fn a_cache_control_field_that_cannot_be_read_whole_is_not_transformed() {
+    // A malformed element may have been `no-transform` (here the quote is
+    // never closed, so the rest of the line is unreadable). Skipping
+    // compression is always allowed; compressing against `no-transform` is
+    // not (RFC 9111 section 5.2.2.6).
+    for cache_control in ["public, private=\"x, no-transform", "max age, public"] {
+        let response = respond(
+            &[("accept-encoding", "gzip")],
+            StatusCode::OK,
+            &[("cache-control", HeaderValue::from_static(cache_control))],
+        );
+        assert_eq!(content_encoding(&response), None, "{cache_control}");
+    }
+    // Control: the same directives, well formed, allow compression.
+    let response = respond(
+        &[("accept-encoding", "gzip")],
+        StatusCode::OK,
+        &[(
+            "cache-control",
+            HeaderValue::from_static("public, max-age=60"),
+        )],
+    );
+    assert_eq!(content_encoding(&response), Some(&b"gzip"[..]));
+}
