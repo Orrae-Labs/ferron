@@ -788,17 +788,15 @@ pub(super) fn strip_matched_path_prefix(
 
 #[inline]
 fn is_not_directory_like(error: &io::Error) -> bool {
+    // `ENOTDIR` on Unix, `ERROR_DIRECTORY` on Windows.
     #[cfg(unix)]
-    if error.raw_os_error() == Some(20) {
-        return true;
-    }
-
+    let code = Some(20);
     #[cfg(windows)]
-    if error.raw_os_error() == Some(267) {
-        return true;
-    }
+    let code = Some(267);
+    #[cfg(not(any(unix, windows)))]
+    let code = None;
 
-    false
+    code.is_some() && error.raw_os_error() == code
 }
 
 #[cfg(test)]
