@@ -173,6 +173,10 @@ pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>>
 /// representation. The lines are parsed as one `#entity-tag` list with
 /// [`ferron_http::entity_tag`]; a field that is not a valid list matches
 /// nothing.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "used by the static file stage, a sibling module; `pub` would trip unreachable_pub"
+)]
 pub(crate) fn if_none_match_lists<'a>(
     lines: impl IntoIterator<Item = &'a HeaderValue>,
     opaque: &str,
