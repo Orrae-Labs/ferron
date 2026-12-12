@@ -36,7 +36,7 @@ A named host does not inherit `compressed` from the wildcard `*` host. It still 
 
 `dynamic_compressed [bool]` (`http-compression`) enables on-the-fly compression for dynamic bodies, such as reverse proxy, FastCGI, and CGI responses. Use it when a backend returns compressible text without compressing it itself. Default: `dynamic_compressed false`.
 
-Ferron never compresses `101 Switching Protocols`, `206 Partial Content` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged. A `206` body is a byte range of the uncompressed content, and its `Content-Range` counts uncompressed bytes, so it is passed through as is.
+Ferron never compresses `101 Switching Protocols` or `304 Not Modified` responses. Protocol upgrades such as WebSockets pass through unchanged.
 
 ### Pre-compressed sidecar files
 
@@ -55,6 +55,45 @@ example.com {
 }
 ```
 
+### Dictionary deltas (RFC 9842)
+
+`precompressed_dictionaries [bool]` (`http-static`) serves the `dcz` and `dcb` deltas that `ferron-precompress --dictionaries` writes for versioned assets. A browser that kept an earlier version of a file, such as `app.0c1d2e3f.js`, gets a delta against it instead of the whole new `app.3f9a1c2b.js`. See [Compression Dictionary Transport](https://www.rfc-editor.org/rfc/rfc9842). Default: `precompressed_dictionaries false`.
+
+A named host does not inherit `precompressed_dictionaries` from the wildcard `*` host. It still inherits from global defaults, and a `location` block inherits from its host. The directive does not need `precompressed`. When both are on, a delta takes precedence over a `.zst` or `.br` sidecar.
+
+```ferron
+example.com {
+    root /srv/www/example
+    precompressed
+    precompressed_dictionaries
+}
+```
+
+Ferron sends a delta only when all of these hold:
+
+- Ferron would compress the file: `compressed` is on, the file is larger than 256 bytes, its extension is compressible, and the user agent is not one with known compression bugs.
+- The request arrived over HTTPS. Browsers send `Available-Dictionary` only in secure contexts.
+- The request has one `Available-Dictionary` header with a SHA-256 hash.
+- `Accept-Encoding` lists `dcz` or `dcb` with a weight above 0.
+- The fetch metadata check in RFC 9842 section 9.3.3 passes. The static file stage does not know the response's `Access-Control-Allow-Origin`, so it refuses a cross-origin `cors` request.
+- The sidecar for that hash exists, is not older than the file, and its header names the same hash.
+- The request has no satisfiable `Range` header. Range responses stay uncompressed.
+
+Otherwise Ferron serves the file as it would without dictionaries.
+
+A delta response has `Content-Encoding: dcz` or `Content-Encoding: dcb`. Its ETag names the dictionary, for example `W/"abc123-precompress-dcz-<hash in hex>"`.
+
+Over HTTPS, Ferron also adds `Use-As-Dictionary` to `200` responses for versioned file names when compression is possible. The `match` pattern covers every version of the file in the same directory:
+
+```text
+Use-As-Dictionary: match="/js/app.*.js"
+```
+
+Ferron sends no `Use-As-Dictionary` header when the path has a character that is special in a URL pattern, such as `*`, `:`, `(`, `?`, or `{`.
+
+> [!important]
+> Ferron compares modification times to detect stale deltas. If a deploy copies files without keeping their modification times, deltas can look older than their assets and Ferron stops sending them. Copy with `rsync -a` or `cp -p`, or run `ferron-precompress` after the copy.
+
 ## Algorithm details
 
 | Algorithm | `Content-Encoding` | Sidecar extension | ETag suffix                                       | Encoder settings                               |
@@ -72,12 +111,13 @@ Ferron changes the ETag so each encoding has a distinct validator.
 - Pre-compressed sidecar files get their own ETag, derived from the sidecar metadata.
 - Dynamic responses get a `-dynamic-` suffix, for example `W/"abc123-dynamic-zstd"`.
 - A dynamic response whose ETag is not a valid entity tag, such as `abc123` without quotes or `"release 1"` with a space, loses the ETag when it is compressed. Bytes from 0x80 up are valid in an ETag and are kept.
+- Dictionary deltas get the coding and the dictionary hash, for example `W/"abc123-precompress-dcz-<hash in hex>"`.
 
-With `If-None-Match`, Ferron checks both the base ETag and the compressed variant before it returns `304 Not Modified`.
+With `If-None-Match`, Ferron checks both the base ETag and the compressed variant before it returns `304 Not Modified`. A dictionary delta has its own ETag, which names its coding and dictionary. When a request selects a delta, `If-None-Match` is compared with that ETag only: the delta's own ETag or `*` gives `304 Not Modified` (`412 Precondition Failed` for methods other than `GET` and `HEAD`), and the plain file's ETag or a tag for another dictionary or coding gets the full delta.
 
 ## Vary header
 
-When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding.
+When compression is possible, based on file size and extension, Ferron adds `Accept-Encoding` to `Vary`. Caches then keep separate variants for each client encoding. With `precompressed_dictionaries`, Ferron also adds `Available-Dictionary`, as RFC 9842 section 6.2 requires, and `Sec-Fetch-Mode` and `Sec-Fetch-Site`, because the fetch metadata check reads them. A shared cache then cannot give a delta to a request that Ferron would have refused one.
 
 ## Browser compatibility
 

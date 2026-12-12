@@ -58,6 +58,17 @@ impl ModuleLoader for StaticFileModuleLoader {
             )
             .register(
                 Directive {
+                    name: "precompressed_dictionaries",
+                    usage: "precompressed_dictionaries [bool]",
+                    description: "This directive enables serving RFC 9842 dictionary deltas (.dcz, .dcb) built by ferron-precompress, over HTTPS.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::default(),
+            )
+            .register(
+                Directive {
                     name: "etag",
                     usage: "etag [bool]",
                     description: "This directive enables ETag header generation for static files.",

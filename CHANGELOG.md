@@ -6,6 +6,14 @@
 
 ### Added
 
+#### Precompression utility
+
+- **RFC 9842 dictionary deltas**: `ferron-precompress --dictionaries` writes `dcz` and `dcb` deltas of versioned assets, such as `app.3f9a1c2b.js`, against their earlier versions. `--previous <dir>` also looks in a copy of the previous build, `--max-dictionaries` limits how many versions are used, and `--check` fails on stale deltas or deltas whose header names another dictionary; it still fails when its output pipe closes early. A sidecar too large to measure on the platform is an error, not a size. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
+
+#### Static file serving
+
+- **RFC 9842 dictionary delta serving**: the new `precompressed_dictionaries` directive serves the `dcz` and `dcb` deltas that `ferron-precompress --dictionaries` writes, over HTTPS, when the client's `Available-Dictionary` hash matches a delta. Ferron adds `Available-Dictionary`, `Sec-Fetch-Mode` and `Sec-Fetch-Site` to `Vary` and a `Use-As-Dictionary` header to versioned files, and logs why a request got no delta, such as a missing, stale or unreadable delta or a modification time that cannot be read. `If-None-Match` is compared with the selected delta's ETag, and the resulting `304` or `412` carries that ETag. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1050))
+
 #### Reverse proxy
 
 - **Support for configuring EWMA load balancing parameters**: added `alpha`, `decay_half_life`, `connection_penalty` and `default_ewma` nested directives to the `algorithm` directive inside the reverse proxy configuration.

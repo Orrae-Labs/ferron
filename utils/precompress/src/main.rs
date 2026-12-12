@@ -1,7 +1,18 @@
+pub mod dictionary;
+
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
+
+use std::io::Write as _;
+
+use crate::dictionary::{
+    DeltaOutcome, DeltaReport, DictionarySources, DirectoryIndexes, PlainSizes, PreviousBuild,
+};
+
+/// Default number of earlier versions to build deltas against.
+const DEFAULT_MAX_DICTIONARIES: &str = "3";
 
 const NON_COMPRESSIBLE_EXTENSIONS: &[&str] = &[
     "7z",
@@ -150,6 +161,33 @@ fn parse_arguments() -> ArgMatches {
                 .action(ArgAction::Append)
                 .value_parser(usize::from_str),
         )
+        .arg(
+            Arg::new("dictionaries")
+                .long("dictionaries")
+                .help("Also build RFC 9842 dictionary-compressed deltas (dcz, dcb) of versioned assets, such as app.3f9a1c2b.js, against their earlier versions in the same directory")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("previous")
+                .long("previous")
+                .help("A copy of the previous build. Earlier versions are also looked up at the same relative path in it. Implies --dictionaries")
+                .action(ArgAction::Set)
+                .value_parser(PathBuf::from_str),
+        )
+        .arg(
+            Arg::new("max_dictionaries")
+                .long("max-dictionaries")
+                .help("How many earlier versions, newest first, to build deltas against")
+                .default_value(DEFAULT_MAX_DICTIONARIES)
+                .action(ArgAction::Set)
+                .value_parser(usize::from_str),
+        )
+        .arg(
+            Arg::new("check")
+                .long("check")
+                .help("Write nothing; report deltas that are stale or whose header does not match their name, and note versioned assets with no deltas. Exits with status 1 if a delta is stale or mismatched")
+                .action(ArgAction::SetTrue),
+        )
         .get_matches()
 }
 
@@ -162,11 +200,18 @@ fn get_paths(assets_pathbuf: &PathBuf) -> Result<Vec<PathBuf>, std::io::Error> {
             let path = entry?.path();
             let extension = path.extension().and_then(|ext| ext.to_str());
 
-            // Compressed files
-            match extension {
-                Some("gz") | Some("deflate") | Some("br") | Some("zst") => continue,
-                _ => {}
-            };
+            // Compressed files, including dictionary deltas
+            if matches!(
+                extension,
+                Some("gz" | "deflate" | "br" | "zst" | "dcb" | "dcz")
+            ) {
+                continue;
+            }
+
+            // A delta left half-written by an interrupted run
+            if extension.is_some_and(|ext| ext.starts_with("tmp-")) {
+                continue;
+            }
 
             if extension.is_some_and(|ext| NON_COMPRESSIBLE_EXTENSIONS.contains(&ext)) {
                 continue;
@@ -253,18 +298,125 @@ fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Compresses an asset using multiple compression algorithms
-fn compress_asset(path: &PathBuf) -> Result<(), std::io::Error> {
-    compress_asset_gzip(path)?;
-    compress_asset_deflate(path)?;
-    compress_asset_brotli(path)?;
-    compress_asset_zstd(path)?;
+/// Why an asset could not be compressed.
+#[derive(Debug)]
+enum CompressError {
+    /// Writing a `.gz`, `.deflate`, `.br` or `.zst` sidecar failed.
+    Sidecar(std::io::Error),
+    /// Reading the size of a sidecar failed.
+    SidecarSize(std::io::Error),
+    /// A sidecar is larger than `usize` can count, so a delta's size
+    /// cannot be compared with it.
+    SidecarTooLarge { len: u64 },
+    /// Building a dictionary delta failed.
+    Delta(dictionary::DeltaError),
+    /// Writing the delta report to standard output failed.
+    Report(std::io::Error),
+}
+
+impl std::fmt::Display for CompressError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => {
+                error.fmt(formatter)
+            }
+            Self::SidecarTooLarge { len } => write!(
+                formatter,
+                "a sidecar of {len} bytes is too large to compare with a delta"
+            ),
+            Self::Delta(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CompressError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sidecar(error) | Self::SidecarSize(error) | Self::Report(error) => Some(error),
+            Self::SidecarTooLarge { .. } => None,
+            Self::Delta(error) => Some(error),
+        }
+    }
+}
+
+/// Compresses an asset using multiple compression algorithms, then builds
+/// dictionary deltas when `dictionaries` is set.
+fn compress_asset(
+    path: &PathBuf,
+    dictionaries: Option<(&DictionarySources, &DirectoryIndexes)>,
+) -> Result<(), CompressError> {
+    compress_asset_gzip(path).map_err(CompressError::Sidecar)?;
+    compress_asset_deflate(path).map_err(CompressError::Sidecar)?;
+    compress_asset_brotli(path).map_err(CompressError::Sidecar)?;
+    compress_asset_zstd(path).map_err(CompressError::Sidecar)?;
+    if let Some((sources, indexes)) = dictionaries {
+        let plain_sizes = PlainSizes {
+            zstd: sidecar_len(path, "zst")?,
+            brotli: sidecar_len(path, "br")?,
+        };
+        let reports = dictionary::build_deltas(path, sources, plain_sizes, indexes)
+            .map_err(CompressError::Delta)?;
+        match write_delta_reports(path, &reports) {
+            // Standard output was closed, as by `| head`. The deltas are
+            // already written; only their report stops.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(error) => return Err(CompressError::Report(error)),
+            Ok(()) => {}
+        }
+    }
     Ok(())
+}
+
+/// Writes one line per delta of `path` to standard output.
+fn write_delta_reports(path: &Path, reports: &[DeltaReport]) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    for report in reports {
+        match report.outcome {
+            DeltaOutcome::Written => writeln!(
+                stdout,
+                "Wrote {} delta of {} against {}",
+                report.coding.token(),
+                path.display(),
+                report.dictionary.display()
+            )?,
+            DeltaOutcome::NotSmaller => writeln!(
+                stdout,
+                "Skipped {} delta of {} against {}: not smaller than without a dictionary",
+                report.coding.token(),
+                path.display(),
+                report.dictionary.display()
+            )?,
+        }
+    }
+    Ok(())
+}
+
+/// Size of the precompressed sidecar of `path` with extension `ext`.
+fn sidecar_len(path: &Path, ext: &str) -> Result<usize, CompressError> {
+    let sidecar = path.with_extension(
+        path.extension()
+            .and_then(|existing| existing.to_str())
+            .map_or_else(|| ext.to_string(), |existing| format!("{existing}.{ext}")),
+    );
+    let len = std::fs::metadata(sidecar)
+        .map_err(CompressError::SidecarSize)?
+        .len();
+    usize::try_from(len).map_err(|_too_large| CompressError::SidecarTooLarge { len })
+}
+
+/// The directory an asset argument names: itself, or the directory that
+/// holds a file.
+fn asset_root(assets_pathbuf: &Path) -> PathBuf {
+    if assets_pathbuf.is_dir() {
+        assets_pathbuf.to_path_buf()
+    } else {
+        dictionary::asset_directory(assets_pathbuf).to_path_buf()
+    }
 }
 
 /// Where an asset's sidecars are written: the asset's own path with its
 /// directory resolved. Two inputs with the same key would write the same
-/// `.gz`, `.deflate`, `.br` and `.zst` files.
+/// `.gz`, `.deflate`, `.br`, `.zst` and delta files.
 ///
 /// Only the directory is canonicalized. Sidecars go next to the name the
 /// asset was listed under, so a symbolic link to a file gets sidecars of its
@@ -292,20 +444,108 @@ fn sidecar_key(path: &Path) -> std::io::Result<PathBuf> {
 /// sidecar location ([`sidecar_key`]), so overlapping arguments such as
 /// `dist dist/app.js` never schedule two jobs that write the same sidecars
 /// at once.
-fn without_duplicates(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, (PathBuf, std::io::Error)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut kept = Vec::with_capacity(paths.len());
-    for path in paths {
-        match sidecar_key(&path) {
-            Ok(key) => {
-                if seen.insert(key) {
-                    kept.push(path);
+///
+/// The two entries can disagree on where earlier versions are found: with
+/// `--previous`, `dist` maps `dist/js/app.js` to `<previous>/js/app.js`, but
+/// `dist/js/app.js` alone maps it to `<previous>/app.js`. The first argument
+/// wins, and each disagreement is returned for the caller to report.
+fn without_duplicates<T: PartialEq>(
+    paths: Vec<(PathBuf, T)>,
+) -> Result<Deduplicated<T>, (PathBuf, std::io::Error)> {
+    // The first entry for each key, with its position in `paths` so the
+    // kept entries can be put back in argument order.
+    let mut first_by_key: std::collections::HashMap<PathBuf, (usize, PathBuf, T)> =
+        std::collections::HashMap::with_capacity(paths.len());
+    let mut conflicts = Vec::new();
+    for (position, (path, sources)) in paths.into_iter().enumerate() {
+        let key = match sidecar_key(&path) {
+            Ok(key) => key,
+            Err(err) => return Err((path, err)),
+        };
+        match first_by_key.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let (_position, first, first_sources) = entry.get();
+                if *first_sources != sources {
+                    conflicts.push(SourceConflict {
+                        dropped: path,
+                        kept: first.clone(),
+                    });
                 }
             }
-            Err(err) => return Err((path, err)),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((position, path, sources));
+            }
         }
     }
-    Ok(kept)
+    let mut kept: Vec<(usize, PathBuf, T)> = first_by_key.into_values().collect();
+    kept.sort_unstable_by_key(|(position, _path, _sources)| *position);
+    let kept = kept
+        .into_iter()
+        .map(|(_position, path, sources)| (path, sources))
+        .collect();
+    Ok(Deduplicated { kept, conflicts })
+}
+
+/// The assets [`without_duplicates`] keeps, in argument order, and the
+/// listings it dropped whose sources disagreed with the kept one.
+#[derive(Debug)]
+struct Deduplicated<T> {
+    kept: Vec<(PathBuf, T)>,
+    conflicts: Vec<SourceConflict>,
+}
+
+/// One asset listed under two arguments that look up its earlier versions
+/// in different places. The first listing is kept.
+#[derive(Debug, PartialEq, Eq)]
+struct SourceConflict {
+    /// The later listing, which is dropped.
+    dropped: PathBuf,
+    /// The first listing, which is used.
+    kept: PathBuf,
+}
+
+/// Why `--check` could not finish.
+#[derive(Debug)]
+enum CheckError {
+    /// Reading an asset or its deltas failed.
+    Delta(dictionary::DeltaError),
+    /// Writing the report to standard output failed.
+    Report(std::io::Error),
+}
+
+/// `--check`: prints what is wrong with the existing deltas of `paths`, and
+/// returns how many of the findings are problems.
+fn run_check(paths: &[(PathBuf, std::sync::Arc<DictionarySources>)]) -> Result<usize, CheckError> {
+    let indexes = DirectoryIndexes::of_assets(
+        paths
+            .iter()
+            .map(|(path, sources)| (path.as_path(), sources.as_ref())),
+    )
+    .map_err(|error| CheckError::Delta(error.into()))?;
+    let mut problem_count = 0_usize;
+    let mut stdout = std::io::stdout().lock();
+    // Once standard output is closed, as by `| head`, the check goes on
+    // without printing, so the exit status still counts every problem.
+    let mut stdout_open = true;
+    for (path, sources) in paths {
+        for finding in
+            dictionary::check_deltas(path, sources, &indexes).map_err(CheckError::Delta)?
+        {
+            if stdout_open {
+                match writeln!(stdout, "{finding}") {
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        stdout_open = false;
+                    }
+                    Err(error) => return Err(CheckError::Report(error)),
+                    Ok(()) => {}
+                }
+            }
+            if finding.is_problem() {
+                problem_count += 1;
+            }
+        }
+    }
+    Ok(problem_count)
 }
 
 fn main() {
@@ -327,11 +567,30 @@ fn main() {
         }
     };
 
+    let previous = args.get_one::<PathBuf>("previous").cloned();
+    let build_dictionaries = args.get_flag("dictionaries") || previous.is_some();
+    let check = args.get_flag("check");
+    let Some(&max_dictionaries) = args.get_one::<usize>("max_dictionaries") else {
+        eprintln!("Cannot obtain the maximum number of dictionaries");
+        std::process::exit(1);
+    };
+
     let mut paths = Vec::new();
 
     for assets_pathbuf in assets_pathbufs {
+        let root = asset_root(&assets_pathbuf);
+        // One copy per argument, shared by every asset it lists.
+        let sources = std::sync::Arc::new(DictionarySources {
+            previous_build: previous.clone().map(|previous_root| PreviousBuild {
+                current_root: root.clone(),
+                previous_root,
+            }),
+            max_dictionaries,
+        });
         paths.extend(match get_paths(&assets_pathbuf) {
-            Ok(paths) => paths,
+            Ok(paths) => paths
+                .into_iter()
+                .map(|path| (path, std::sync::Arc::clone(&sources))),
             Err(err) => {
                 eprintln!(
                     "Error obtaining paths at {}: {}",
@@ -345,8 +604,8 @@ fn main() {
 
     // Overlapping arguments list an asset more than once. Two jobs for one
     // asset would truncate and write the same sidecars at the same time.
-    let paths = match without_duplicates(paths) {
-        Ok(paths) => paths,
+    let (paths, conflicts) = match without_duplicates(paths) {
+        Ok(Deduplicated { kept, conflicts }) => (kept, conflicts),
         Err((path, err)) => {
             eprintln!(
                 "Error resolving the directory of {}: {}",
@@ -356,6 +615,25 @@ fn main() {
             std::process::exit(1);
         }
     };
+    for conflict in conflicts {
+        eprintln!(
+            "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
+            conflict.dropped.display(),
+            conflict.kept.display()
+        );
+    }
+
+    if check {
+        match run_check(&paths) {
+            Ok(0) => return,
+            Ok(problem_count) => {
+                eprintln!("{problem_count} dictionary delta problem(s) found");
+            }
+            Err(CheckError::Delta(err)) => eprintln!("Error checking deltas: {err}"),
+            Err(CheckError::Report(err)) => eprintln!("Error writing the check report: {err}"),
+        }
+        std::process::exit(1);
+    }
 
     let thread_pool = match rayon::ThreadPoolBuilder::new()
         .num_threads(num_threads)
@@ -368,13 +646,32 @@ fn main() {
         }
     };
 
+    // Each directory that assets look in is listed once, before any
+    // delta is built.
+    let indexes = if build_dictionaries {
+        let assets = paths
+            .iter()
+            .map(|(path, sources)| (path.as_path(), sources.as_ref()));
+        match DirectoryIndexes::of_assets(assets) {
+            Ok(indexes) => Some(indexes),
+            Err(err) => {
+                eprintln!("Error listing directories: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let indexes = indexes.as_ref();
+
     // Use multithreading with rayon for better CPU utilization,
     // so the assets get compressed faster.
     thread_pool.scope(move |scope| {
-        for path in paths {
+        for (path, sources) in paths {
             println!("Compressing asset at {}...", path.display());
             scope.spawn(move |_| {
-                if let Err(err) = compress_asset(&path) {
+                let dictionaries = indexes.map(|indexes| (sources.as_ref(), indexes));
+                if let Err(err) = compress_asset(&path, dictionaries) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
                     std::process::exit(1);
                 }
@@ -390,24 +687,34 @@ mod tests {
     #[test]
     fn overlapping_inputs_give_one_job_per_file() {
         let directory = tempfile::tempdir().expect("tempdir");
-        let app = directory.path().join("app.js");
+        let app = directory.path().join("app.3f9a1c2b.js");
         let other = directory.path().join("other.js");
         std::fs::write(&app, b"x").expect("write");
         std::fs::write(&other, b"x").expect("write");
-        let mut paths = get_paths(&directory.path().to_path_buf()).expect("listed");
+        let mut paths: Vec<_> = get_paths(&directory.path().to_path_buf())
+            .expect("listed")
+            .into_iter()
+            .map(|path| (path, 1))
+            .collect();
         paths.sort();
-        // `dist dist/app.js`, `dist/./app.js` and `../dist/other.js` name
-        // files the directory argument already listed.
-        paths.push(app.clone());
-        paths.push(directory.path().join(".").join("app.js"));
-        paths.push(
-            directory
-                .path()
-                .join("..")
-                .join(directory.path().file_name().expect("name"))
-                .join("other.js"),
+        paths.push((app.clone(), 1));
+        paths.push((directory.path().join(".").join("app.3f9a1c2b.js"), 1));
+        let other_with_other_sources = directory
+            .path()
+            .join("..")
+            .join(directory.path().file_name().expect("name"))
+            .join("other.js");
+        // Different sources: still dropped, and reported as a conflict.
+        paths.push((other_with_other_sources.clone(), 2));
+        let Deduplicated { kept, conflicts } = without_duplicates(paths).expect("resolved");
+        assert_eq!(kept, [(app, 1), (other.clone(), 1)]);
+        assert_eq!(
+            conflicts,
+            [SourceConflict {
+                dropped: other_with_other_sources,
+                kept: other,
+            }]
         );
-        assert_eq!(without_duplicates(paths).expect("resolved"), [app, other]);
     }
 
     #[cfg(unix)]
@@ -426,12 +733,15 @@ mod tests {
         let public = directory.path().join("public");
         std::os::unix::fs::symlink(&dist, &public).expect("symlink");
         let paths = vec![
-            app.clone(),
-            latest.clone(),
-            public.join("app.js"),
-            public.join("latest.js"),
+            (app.clone(), ()),
+            (latest.clone(), ()),
+            (public.join("app.js"), ()),
+            (public.join("latest.js"), ()),
         ];
-        assert_eq!(without_duplicates(paths).expect("resolved"), [app, latest]);
+        let Deduplicated { kept, conflicts } = without_duplicates(paths).expect("resolved");
+        assert_eq!(kept, [(app, ()), (latest, ())]);
+        // Control: duplicates with the same sources are not conflicts.
+        assert_eq!(conflicts, []);
     }
 
     #[test]
@@ -454,7 +764,7 @@ mod tests {
             sidecar_key(&missing).map_err(|err| err.kind()),
             Err(std::io::ErrorKind::NotFound)
         );
-        let error = without_duplicates(vec![missing.clone()]).expect_err("refused");
+        let error = without_duplicates(vec![(missing.clone(), ())]).expect_err("refused");
         assert_eq!(error.0, missing);
         // Control: the same name in a directory that exists has a key.
         let present = directory.path().join("app.js");
@@ -466,5 +776,20 @@ mod tests {
                 .expect("canonical")
                 .join("app.js")
         );
+    }
+
+    #[test]
+    fn get_paths_skips_sidecars_and_interrupted_deltas() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        for name in [
+            "app.3f9a1c2b.js",
+            "app.3f9a1c2b.js.br",
+            "app.3f9a1c2b.js.aa.dcz",
+            "app.3f9a1c2b.js.aa.dcz.tmp-4242",
+        ] {
+            std::fs::write(directory.path().join(name), b"x").expect("write");
+        }
+        let paths = get_paths(&directory.path().to_path_buf()).expect("listed");
+        assert_eq!(paths, [directory.path().join("app.3f9a1c2b.js")]);
     }
 }

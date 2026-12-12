@@ -1091,6 +1091,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferron-compression-dictionary"
+version = "3.0.0-rc.11"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "ring",
+]
+
+[[package]]
 name = "ferron-config-ferronconf"
 version = "3.0.0-rc.11"
 dependencies = [
@@ -1713,6 +1722,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "ferron-compression-dictionary",
  "ferron-core",
  "ferron-http",
  "ferron-observability",
@@ -1729,6 +1739,7 @@ dependencies = [
  "pin-project-lite",
  "rand 0.10.4",
  "send_wrapper",
+ "tempfile",
  "tokio-util",
  "urlencoding",
  "zincio",
@@ -1990,7 +2001,9 @@ name = "ferron-precompress"
 version = "3.0.0-rc.11"
 dependencies = [
  "brotli",
+ "brotli-decompressor",
  "clap",
+ "ferron-compression-dictionary",
  "flate2",
  "rayon",
  "tempfile",

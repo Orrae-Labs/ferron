@@ -1,0 +1,13 @@
+[package]
+name = "ferron-compression-dictionary"
+version = "3.0.0-rc.11"
+edition = "2024"
+description = "RFC 9842 Compression Dictionary Transport helpers shared by Ferron's static file module and ferron-precompress"
+
+[dependencies]
+base64 = "0.23.1"
+http = "1.5.0"
+ring = "0.17.14"
+
+[lints]
+workspace = true
