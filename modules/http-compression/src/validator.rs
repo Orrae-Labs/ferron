@@ -7,7 +7,7 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_core::validate_directive;
 
-use crate::dictionary::{open_dictionary, DictionarySource, LoadError, DIRECTIVE};
+use crate::dictionary::{open_dictionary, open_file, DictionarySource, LoadError, DIRECTIVE};
 
 pub struct DynamicCompressionConfigurationValidator;
 
@@ -22,7 +22,7 @@ impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
         validate_directive!(config, used_directives, dynamic_compressed, optional
             args(1) => [ferron_core::config::ServerConfigurationValue::Boolean(_, _)], {});
 
-        validate_dictionaries(config, ctx)?;
+        validate_dictionaries(config, ctx, open_file)?;
         check_dictionaries_in_locations(config, ctx);
 
         Ok(())
@@ -30,10 +30,11 @@ impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
 }
 
 /// Each `compression_dictionary` entry has a file Ferron can read and a
-/// supported pattern.
+/// supported pattern. `open` opens each file, as in [`open_dictionary`].
 fn validate_dictionaries(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
+    open: impl Fn(&str) -> std::io::Result<std::fs::File>,
 ) -> Result<(), ConfigurationValidationError> {
     let Some(entries) = config.directives.get(DIRECTIVE) else {
         return Ok(());
@@ -61,7 +62,7 @@ fn validate_dictionaries(
         // The file may not exist where the configuration is checked, such
         // as when documentation examples are validated. Ferron refuses it
         // when it loads the configuration; `ferron doctor` reports it here.
-        if let Err(problem) = open_dictionary(source.file) {
+        if let Err(problem) = open_dictionary(source.file, &open) {
             ctx.add_best_practice_violation(problem.to_string(), entry.span.clone());
         }
     }
@@ -234,25 +235,28 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn doctor_reports_a_file_it_cannot_read() {
-        use std::os::unix::fs::PermissionsExt as _;
-
+    fn doctor_reports_a_file_it_cannot_open() {
         let dir = tempfile::tempdir().unwrap();
         let file = dictionary_file(&dir, b"<html>");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::File::open(&file).is_ok() {
-            // Running as root or with CAP_DAC_OVERRIDE: nothing to check.
-            return;
-        }
         let config = block(vec![(DIRECTIVE, vec![dictionary_entry(&file, "/*")])]);
-        let diagnostics = validate(&config).unwrap();
-        assert_eq!(diagnostics.len(), 1);
+        // Permission bits do not stop root, so the refusal is injected.
+        let diagnostics = |open: fn(&str) -> std::io::Result<std::fs::File>| {
+            let mut ctx = context();
+            validate_dictionaries(&config, &mut ctx, open).unwrap();
+            ctx.diagnostics
+                .into_iter()
+                .map(|diagnostic| diagnostic.message)
+                .collect::<Vec<_>>()
+        };
+        let denied = diagnostics(|_file| Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(denied.len(), 1);
         assert!(
-            diagnostics[0].contains("cannot read compression dictionary"),
-            "{diagnostics:?}"
+            denied[0].contains("cannot read compression dictionary"),
+            "{denied:?}"
         );
+        // The same file, opened for real, passes.
+        assert_eq!(diagnostics(open_file), Vec::<String>::new());
     }
 
     #[cfg(unix)]

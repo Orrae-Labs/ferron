@@ -366,15 +366,29 @@ pub(crate) struct OpenedDictionary {
     len: u64,
 }
 
-/// Opens `file` as a dictionary, with every check loading makes before
-/// it reads.
+/// Opens a file for reading; what [`open_dictionary`] uses outside tests.
+///
+/// # Errors
+///
+/// The error from [`std::fs::File::open`].
+pub(crate) fn open_file(file: &str) -> io::Result<std::fs::File> {
+    std::fs::File::open(file)
+}
+
+/// Opens `file` as a dictionary with `open`, with every check loading
+/// makes before it reads. A test passes an `open` that fails, to check
+/// the error a caller reports, whatever the permissions of the user
+/// running it.
 ///
 /// # Errors
 ///
 /// [`LoadError::Read`] when the metadata cannot be read or the file
 /// cannot be opened, [`LoadError::NotAFile`], [`LoadError::Empty`] or
 /// [`LoadError::TooLarge`].
-pub(crate) fn open_dictionary(file: &str) -> Result<OpenedDictionary, LoadError> {
+pub(crate) fn open_dictionary(
+    file: &str,
+    open: impl FnOnce(&str) -> io::Result<std::fs::File>,
+) -> Result<OpenedDictionary, LoadError> {
     let read_error = |source| LoadError::Read {
         file: file.to_owned(),
         source,
@@ -388,7 +402,7 @@ pub(crate) fn open_dictionary(file: &str) -> Result<OpenedDictionary, LoadError>
         return Err(not_a_file());
     }
     // The metadata can be read without permission to read the file.
-    let opened = std::fs::File::open(file).map_err(read_error)?;
+    let opened = open(file).map_err(read_error)?;
     // The path can be replaced between the two checks; this one is about
     // the file that is actually read.
     let metadata = opened.metadata().map_err(read_error)?;
@@ -407,7 +421,7 @@ pub(crate) fn open_dictionary(file: &str) -> Result<OpenedDictionary, LoadError>
 fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
     use std::io::Read as _;
 
-    let opened = open_dictionary(file)?;
+    let opened = open_dictionary(file, open_file)?;
     // The file can still grow after it was opened, so the read is capped
     // too.
     let mut content = Vec::with_capacity(capacity_hint(opened.len));
