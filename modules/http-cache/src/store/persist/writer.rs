@@ -471,6 +471,10 @@ pub async fn restore_zone(
     mut on_put: impl FnMut(String, StoredEntry) -> bool,
     mut on_delete: impl FnMut(String),
 ) -> RestoreStats {
+    #[expect(
+        clippy::future_not_send,
+        reason = "the future is `Send` exactly when the callbacks are; `restore_zone` awaits it in place and leaves that choice to its caller"
+    )]
     async fn replay_file(
         path: &Path,
         on_put: &mut impl FnMut(String, StoredEntry) -> bool,

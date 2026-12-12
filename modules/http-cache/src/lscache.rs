@@ -77,10 +77,10 @@ pub struct PurgeOperation {
     pub stale: bool,
 }
 
-/// The elements of a LiteSpeed header line: `separator`-separated, with
+/// The elements of a `LiteSpeed` header line: `separator`-separated, with
 /// whitespace (SP, HTAB) around each trimmed and empty ones dropped.
 ///
-/// The LiteSpeed headers have no RFC grammar. LiteSpeed's documentation
+/// The `LiteSpeed` headers have no RFC grammar. `LiteSpeed`'s documentation
 /// (<https://docs.litespeedtech.com/lscache/devguide/controls/>) defines them
 /// as comma-separated lists with no quoting (tags may not contain commas,
 /// spaces or quotes), and `X-LiteSpeed-Purge` separates its public and
@@ -99,8 +99,8 @@ fn litespeed_text_elements(value: &[u8], separator: u8) -> impl Iterator<Item = 
 }
 
 /// A `max-age` or `s-maxage` value: `delta-seconds` (RFC 9111 section
-/// 1.2.2), optionally in double quotes, which LiteSpeed also skips. Unlike
-/// LiteSpeed's `atoi`, trailing characters (`120abc`) make the value
+/// 1.2.2), optionally in double quotes, which `LiteSpeed` also skips. Unlike
+/// `LiteSpeed`'s `atoi`, trailing characters (`120abc`) make the value
 /// invalid, and an invalid value is ignored.
 fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
     let value = value
@@ -111,7 +111,7 @@ fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
 }
 
 /// Parses `X-LiteSpeed-Cache-Control`. Directive names are case-insensitive,
-/// as in LiteSpeed's own parser (`strncasecmp` in OpenLiteSpeed's
+/// as in `LiteSpeed`'s own parser (`strncasecmp` in `OpenLiteSpeed`'s
 /// `CacheCtrl::parse`); unlike it, a name must match whole, so
 /// `no-cache-x` is not `no-cache`.
 pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCacheControl> {
@@ -119,13 +119,16 @@ pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCac
 
     for value in headers.get_all(&LS_CACHE_CONTROL) {
         for directive in litespeed_elements(value.as_bytes(), b',') {
-            let (name, argument) = match directive.iter().position(|&byte| byte == b'=') {
-                Some(equals) => (
-                    ferron_http::field_list::trim_ows(&directive[..equals]),
-                    Some(ferron_http::field_list::trim_ows(&directive[equals + 1..])),
-                ),
-                None => (directive, None),
-            };
+            let (name, argument) = directive
+                .iter()
+                .position(|&byte| byte == b'=')
+                .and_then(|equals| directive.split_at_checked(equals))
+                .map_or((directive, None), |(name, rest)| {
+                    (
+                        ferron_http::field_list::trim_ows(name),
+                        rest.get(1..).map(ferron_http::field_list::trim_ows),
+                    )
+                });
             let is = |expected: &str| name.eq_ignore_ascii_case(expected.as_bytes());
             match argument {
                 None if is("public") => parsed.public = true,
@@ -163,7 +166,7 @@ impl LiteSpeedCacheControl {
     /// rules under `litespeed_override_cache_control`: a field with only
     /// `no-vary`, or with nothing usable, must leave the origin's `private`,
     /// `no-store` and lifetimes in force.
-    pub fn decides_policy(&self) -> bool {
+    pub(crate) const fn decides_policy(&self) -> bool {
         self.public
             || self.private
             || self.shared

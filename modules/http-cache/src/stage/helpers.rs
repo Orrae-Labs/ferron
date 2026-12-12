@@ -47,7 +47,7 @@ pub(super) fn client_conditionals_indicate_not_modified(
         return match condition {
             EntityTagCondition::Any => true,
             EntityTagCondition::Tags(_) => {
-                condition.matches_weak(stored.as_ref().map(|tag| tag.opaque()))
+                condition.matches_weak(stored.as_ref().map(EntityTag::opaque))
             }
         };
     }

@@ -371,8 +371,7 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
     {
         let names = directive
             .argument()
-            .map(cache_control::field_names)
-            .unwrap_or_default();
+            .map_or_else(Vec::new, cache_control::field_names);
         // Omitting a field the stored body can't be read without would
         // serve a different representation: compressed bytes labeled as
         // identity, or content with no media type. Section 5.2.2.4 notes
@@ -506,9 +505,12 @@ pub(crate) fn choose_ttl(
 /// (RFC 9111 section 3.5). A shared cache must not use a stored response
 /// for such a request unless the response has `must-revalidate`, `public`
 /// or `s-maxage`, the same directives that let it store one.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub` would trip `unreachable_pub`; the store and stage modules call it"
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        clippy::redundant_pub_crate,
+        reason = "`pub` would trip `unreachable_pub`; the store and stage modules call it"
+    )
 )]
 pub(crate) fn permits_authorized_reuse(
     headers: &HeaderMap,

@@ -55,7 +55,11 @@ const RECORD_PUT: u8 = 0x04;
 const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 /// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
 /// Decoded, never written.
-pub const RECORD_PUT_LEGACY: u8 = 0x01;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub` would trip `unreachable_pub`; the store tests frame legacy records with it"
+)]
+pub(crate) const RECORD_PUT_LEGACY: u8 = 0x01;
 pub const RECORD_DELETE: u8 = 0x02;
 
 /// Hard sanity cap for a single record's total length. Legitimate records

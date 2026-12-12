@@ -676,8 +676,9 @@ fn overflow_drops_oldest_prefix() {
     let keys: Vec<&str> = records
         .iter()
         .map(|r| match r {
-            DecodedRecord::Put { key, .. } => key.as_str(),
-            DecodedRecord::Delete { key } | DecodedRecord::LegacyPut { key } => key.as_str(),
+            DecodedRecord::Put { key, .. }
+            | DecodedRecord::Delete { key }
+            | DecodedRecord::LegacyPut { key } => key.as_str(),
         })
         .collect();
     assert_eq!(keys, vec!["k2", "k3", "k4", "k5"]);
@@ -822,8 +823,9 @@ fn compact_writes_snapshot_and_truncates_journal() {
     let mut snapshot_keys: Vec<String> = decode_file(&dir.path().join(SNAPSHOT_FILE))
         .iter()
         .map(|record| match record {
-            DecodedRecord::Put { key, .. } => key.clone(),
-            DecodedRecord::Delete { key } | DecodedRecord::LegacyPut { key } => key.clone(),
+            DecodedRecord::Put { key, .. }
+            | DecodedRecord::Delete { key }
+            | DecodedRecord::LegacyPut { key } => key.clone(),
         })
         .collect();
     snapshot_keys.sort();
