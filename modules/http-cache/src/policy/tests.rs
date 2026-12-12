@@ -984,9 +984,12 @@ fn an_invalid_stale_if_error_grants_nothing() {
 #[test]
 fn whitespace_around_equals_makes_the_element_invalid() {
     // `cache-directive = token [ "=" ( token / quoted-string ) ]` allows no
-    // whitespace around "=". The element is skipped; the rest is read.
+    // whitespace around "=". The element is skipped, so it gives no
+    // lifetime, and the rest of the line is still read.
+    let decision = decide(&response_with(&[b"public, max-age = 60"]), false);
+    assert_ne!(decision.ttl, Some(Duration::from_secs(60)));
     let decision = decide(
-        &response_with(&[b"public, max-age = 60, s-maxage=30"]),
+        &response_with(&[b"max-age = 60, public, max-age=30"]),
         false,
     );
     assert_eq!(decision.ttl, Some(Duration::from_secs(30)));
@@ -1076,7 +1079,7 @@ fn malformed_directives_restrict_but_never_authorize_shared_caching() {
 #[test]
 fn malformed_revalidation_directives_still_restrict() {
     // `must-revalidate=1` without a lifetime: no heuristic freshness
-    // (RFC 9111 section 4.2.4), so not storable, and must revalidate.
+    // (RFC 9111 section 4.2.2), so not storable, and must revalidate.
     let mut headers = response_with(&[b"public, must-revalidate=1"]);
     headers.insert(
         header::LAST_MODIFIED,
