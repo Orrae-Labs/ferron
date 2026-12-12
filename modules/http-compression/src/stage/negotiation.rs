@@ -69,35 +69,29 @@ impl DictionaryRequest {
     }
 
     /// Decides whether the response may be compressed against a
-    /// dictionary the client holds. `None` when the request offered none.
-    pub(super) fn delta(
-        self,
-        access_control_allow_origin: Option<&HeaderValue>,
-    ) -> Option<Result<Delta, DeltaSkip>> {
-        let unchecked = match self.offer? {
-            Ok(unchecked) => unchecked,
-            Err(refusal) => return Some(Err(DeltaSkip::Offer(refusal))),
+    /// dictionary the client holds.
+    pub(super) fn delta(self, access_control_allow_origin: Option<&HeaderValue>) -> DeltaDecision {
+        let unchecked = match self.offer {
+            None => return DeltaDecision::NoOffer,
+            Some(Ok(unchecked)) => unchecked,
+            Some(Err(refusal)) => return DeltaDecision::refused(refusal),
         };
         let Some(dictionary) = self
             .matching
             .into_iter()
             .find(|dictionary| dictionary.dictionary().hash() == unchecked.hash())
         else {
-            return Some(Err(DeltaSkip::UnknownDictionary));
+            return DeltaDecision::Skip(DeltaSkip::UnknownDictionary);
         };
-        Some(
-            unchecked
-                .check_origin(access_control_allow_origin)
-                .map_err(DeltaSkip::Offer)
-                .and_then(|offer| {
-                    let coding = offer
-                        .codings()
-                        .first()
-                        .copied()
-                        .ok_or(DeltaSkip::Offer(OfferRefusal::EncodingNotAccepted))?;
-                    Ok(Delta { dictionary, coding })
-                }),
-        )
+        let offer = match unchecked.check_origin(access_control_allow_origin) {
+            Ok(offer) => offer,
+            Err(refusal) => return DeltaDecision::refused(refusal),
+        };
+        // `DictionaryOffer` holds at least one coding, best first.
+        match offer.codings().first() {
+            Some(&coding) => DeltaDecision::Delta(Delta { dictionary, coding }),
+            None => DeltaDecision::Skip(DeltaSkip::EncodingNotAccepted),
+        }
     }
 
     /// The offered hash, when the offer was well formed.
@@ -116,21 +110,54 @@ pub(super) struct Delta {
     pub(super) coding: DictionaryCoding,
 }
 
-/// Why a request that offered a dictionary got no delta.
+/// What a request's dictionary offer allows for the response.
+#[derive(Debug)]
+pub(super) enum DeltaDecision {
+    /// The request offered no dictionary that counts: none at all, or one
+    /// over plain HTTP, which RFC 9842 section 8 ignores.
+    NoOffer,
+    /// The request offered a dictionary, but the response gets no delta.
+    Skip(DeltaSkip),
+    /// Compress the response against a dictionary.
+    Delta(Delta),
+}
+
+impl DeltaDecision {
+    /// The decision for an offer the headers refuse. An offer over plain
+    /// HTTP is no offer at all (RFC 9842 section 8);
+    /// [`DictionaryRequest::new`] already gives such a request nothing.
+    const fn refused(refusal: OfferRefusal) -> Self {
+        match refusal {
+            OfferRefusal::Insecure => Self::NoOffer,
+            OfferRefusal::Malformed => Self::Skip(DeltaSkip::Malformed),
+            OfferRefusal::CrossOrigin => Self::Skip(DeltaSkip::CrossOrigin),
+            OfferRefusal::EncodingNotAccepted => Self::Skip(DeltaSkip::EncodingNotAccepted),
+        }
+    }
+}
+
+/// Why a request that offered a dictionary over HTTPS got no delta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DeltaSkip {
-    /// The request headers rule out a dictionary-compressed response.
-    Offer(OfferRefusal),
+    /// `Available-Dictionary` is repeated or not a SHA-256 sf-binary.
+    Malformed,
+    /// RFC 9842 section 9.3.3 refuses the request.
+    CrossOrigin,
+    /// `Accept-Encoding` lists neither `dcb` nor `dcz`.
+    EncodingNotAccepted,
     /// The offered hash is not one of the dictionaries configured for
     /// this path.
     UnknownDictionary,
 }
 
 impl DeltaSkip {
-    /// The value written to access logs and spans.
+    /// The value written to access logs and spans; the refusals keep
+    /// [`OfferRefusal::as_str`]'s values.
     pub(super) const fn as_str(self) -> &'static str {
         match self {
-            Self::Offer(refusal) => refusal.as_str(),
+            Self::Malformed => OfferRefusal::Malformed.as_str(),
+            Self::CrossOrigin => OfferRefusal::CrossOrigin.as_str(),
+            Self::EncodingNotAccepted => OfferRefusal::EncodingNotAccepted.as_str(),
             Self::UnknownDictionary => "unknown_dictionary",
         }
     }
@@ -218,6 +245,14 @@ mod tests {
         map
     }
 
+    /// The skip reason, when the decision is a skip.
+    fn skip_of(decision: &DeltaDecision) -> Option<DeltaSkip> {
+        match decision {
+            DeltaDecision::Skip(skip) => Some(*skip),
+            DeltaDecision::NoOffer | DeltaDecision::Delta(_) => None,
+        }
+    }
+
     /// The `Available-Dictionary` value for `content`.
     fn offer_for(content: &[u8]) -> String {
         use base64::Engine as _;
@@ -261,7 +296,9 @@ mod tests {
             request.offered_hash(),
             Some(DictionaryHash::of_content(CONTENT).to_string())
         );
-        let delta = request.delta(None).unwrap().unwrap();
+        let DeltaDecision::Delta(delta) = request.delta(None) else {
+            panic!("no delta");
+        };
         assert!(Arc::ptr_eq(&delta.dictionary, &dictionaries[0]));
         assert_eq!(delta.coding, DictionaryCoding::Zstandard);
     }
@@ -276,8 +313,8 @@ mod tests {
         let request =
             DictionaryRequest::new(&dictionaries, "/articles/1", &request_headers, true).unwrap();
         assert_eq!(
-            request.delta(None).map(|delta| delta.map(|_| ())),
-            Some(Err(DeltaSkip::UnknownDictionary))
+            skip_of(&request.delta(None)),
+            Some(DeltaSkip::UnknownDictionary)
         );
     }
 
@@ -296,20 +333,21 @@ mod tests {
         let request =
             || DictionaryRequest::new(&dictionaries, "/api/items", &request_headers, true).unwrap();
         let allowed = HeaderValue::from_static("https://app.example");
-        assert_eq!(
-            request()
-                .delta(Some(&allowed))
-                .map(|delta| delta.map(|delta| delta.coding)),
-            Some(Ok(DictionaryCoding::Brotli))
-        );
+        assert!(matches!(
+            request().delta(Some(&allowed)),
+            DeltaDecision::Delta(Delta {
+                coding: DictionaryCoding::Brotli,
+                ..
+            })
+        ));
         let other = HeaderValue::from_static("https://other.example");
         assert_eq!(
-            request().delta(Some(&other)).map(|delta| delta.map(|_| ())),
-            Some(Err(DeltaSkip::Offer(OfferRefusal::CrossOrigin)))
+            skip_of(&request().delta(Some(&other))),
+            Some(DeltaSkip::CrossOrigin)
         );
         assert_eq!(
-            request().delta(None).map(|delta| delta.map(|_| ())),
-            Some(Err(DeltaSkip::Offer(OfferRefusal::CrossOrigin)))
+            skip_of(&request().delta(None)),
+            Some(DeltaSkip::CrossOrigin)
         );
     }
 
@@ -319,20 +357,36 @@ mod tests {
         let request =
             DictionaryRequest::new(&dictionaries, "/articles/1", &HeaderMap::new(), true).unwrap();
         assert_eq!(request.offered_hash(), None);
-        assert!(request.delta(None).is_none());
+        assert!(matches!(request.delta(None), DeltaDecision::NoOffer));
     }
 
     #[test]
     fn skip_reasons_have_distinct_log_values() {
         let reasons: Vec<DeltaSkip> = OfferRefusal::ALL
             .into_iter()
-            .map(DeltaSkip::Offer)
+            .filter_map(|refusal| skip_of(&DeltaDecision::refused(refusal)))
             .chain([DeltaSkip::UnknownDictionary])
             .collect();
         let mut values: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
         values.sort_unstable();
         values.dedup();
         assert_eq!(values.len(), reasons.len(), "{values:?}");
+    }
+
+    #[test]
+    fn each_https_refusal_is_a_skip_with_the_refusals_log_value() {
+        for refusal in OfferRefusal::ALL {
+            let skip = skip_of(&DeltaDecision::refused(refusal));
+            match refusal {
+                // RFC 9842 section 8: over plain HTTP there is no offer.
+                OfferRefusal::Insecure => assert_eq!(skip, None),
+                OfferRefusal::Malformed
+                | OfferRefusal::CrossOrigin
+                | OfferRefusal::EncodingNotAccepted => {
+                    assert_eq!(skip.map(DeltaSkip::as_str), Some(refusal.as_str()));
+                }
+            }
+        }
     }
 
     #[test]

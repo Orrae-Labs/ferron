@@ -38,7 +38,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 )]
 pub(super) use self::serve::DictionaryServingStage;
 
-use self::negotiation::{find_by_url, request_path, DeltaSkip, DictionaryRequest};
+use self::negotiation::{find_by_url, request_path, DeltaDecision, DeltaSkip, DictionaryRequest};
 use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
@@ -392,7 +392,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                 log_field(ctx, "ferron.compression.dictionary_hash", hash);
             }
             match dictionaries.delta(access_control_allow_origin.as_ref()) {
-                Some(Ok(delta)) => {
+                DeltaDecision::Delta(delta) => {
                     // Unknown length: size the window for content as long
                     // as the dictionary, as for a page built from the same
                     // template.
@@ -416,8 +416,8 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                     log_algorithm(ctx, token);
                     return Ok(());
                 }
-                Some(Err(skip)) => log_dictionary_skip(ctx, skip),
-                None => {}
+                DeltaDecision::Skip(skip) => log_dictionary_skip(ctx, skip),
+                DeltaDecision::NoOffer => {}
             }
             true
         } else {
