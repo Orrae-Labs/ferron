@@ -272,6 +272,30 @@ app.get("/cache-set-cookie", (_req, res, _next) => {
     .send("set-cookie-response");
 });
 
+// Mimics the headers of an RFC 9842 origin. It does not compress anything:
+// with an `Available-Dictionary` request header it labels the response `dcz`
+// and sends the dcz magic bytes followed by the offered
+// `Available-Dictionary` value as ASCII, so a test can
+// tell which request produced a cached response. The body is not a valid
+// dcz stream. Without the header it sends an uncompressed body.
+const DCZ_MAGIC = Buffer.from([0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00]);
+
+app.get("/dictionary-compressed", (req, res, _next) => {
+  const offered = req.headers["available-dictionary"];
+  res
+    .status(200)
+    .set("Cache-Control", "public, max-age=300")
+    .set("Content-Type", "application/javascript")
+    .set("Vary", "Accept-Encoding, Available-Dictionary");
+  if (offered) {
+    res
+      .set("Content-Encoding", "dcz")
+      .send(Buffer.concat([DCZ_MAGIC, Buffer.from(offered)]));
+    return;
+  }
+  res.send("full-response");
+});
+
 app.ws("/echo", (ws, _req) => {
   ws.on("message", (msg) => {
     ws.send(msg);
