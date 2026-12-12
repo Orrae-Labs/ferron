@@ -667,8 +667,19 @@ fn main() {
     // Use multithreading with rayon for better CPU utilization,
     // so the assets get compressed faster.
     thread_pool.scope(move |scope| {
+        let mut progress = Some(std::io::stdout().lock());
         for (path, sources) in paths {
-            println!("Compressing asset at {}...", path.display());
+            if let Some(stdout) = progress.as_mut() {
+                if let Err(err) = writeln!(stdout, "Compressing asset at {}...", path.display()) {
+                    // The progress lines are informational. With standard
+                    // output gone (as after `| head`), the assets are still
+                    // compressed; only the lines stop.
+                    if err.kind() != std::io::ErrorKind::BrokenPipe {
+                        eprintln!("Cannot print progress to standard output: {err}");
+                    }
+                    progress = None;
+                }
+            }
             scope.spawn(move |_| {
                 let dictionaries = indexes.map(|indexes| (sources.as_ref(), indexes));
                 if let Err(err) = compress_asset(&path, dictionaries) {
