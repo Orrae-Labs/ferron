@@ -1993,6 +1993,7 @@ dependencies = [
  "clap",
  "flate2",
  "rayon",
+ "tempfile",
  "winresource",
  "zstd",
 ]
