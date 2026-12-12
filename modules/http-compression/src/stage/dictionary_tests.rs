@@ -37,18 +37,34 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
+/// Whether the backend response states its length.
+#[derive(Clone, Copy)]
+enum BodyLength {
+    Known,
+    Unknown,
+}
+
 impl Fixture {
     fn new() -> Self {
+        Self::with(TEMPLATE, true)
+    }
+
+    /// `dictionary` configured for `/articles/*`, with `dynamic_compressed`
+    /// set to `compressed`.
+    fn with(dictionary: &[u8], compressed: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("articles.dict");
-        std::fs::write(&file, TEMPLATE).unwrap();
+        std::fs::write(&file, dictionary).unwrap();
         let string = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
         let block = Arc::new(ServerConfigurationBlock {
             directives: Arc::new(
                 [
                     (
                         "dynamic_compressed".to_owned(),
-                        vec![ServerConfigurationDirectiveEntry::default()],
+                        vec![ServerConfigurationDirectiveEntry {
+                            args: vec![ServerConfigurationValue::Boolean(compressed, None)],
+                            ..ServerConfigurationDirectiveEntry::default()
+                        }],
                     ),
                     (
                         DIRECTIVE.to_owned(),
@@ -74,7 +90,7 @@ impl Fixture {
             stage: DynamicCompressionStage::new(Arc::clone(&table)),
             serving: DictionaryServingStage::new(table),
             block,
-            hash: DictionaryHash::of_content(TEMPLATE),
+            hash: DictionaryHash::of_content(dictionary),
             _dir: dir,
         }
     }
@@ -133,6 +149,17 @@ impl Fixture {
         status: http::StatusCode,
         response_headers: &[(&str, HeaderValue)],
     ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
+        self.respond_with_length(ctx, status, response_headers, BodyLength::Known)
+    }
+
+    /// [`Fixture::respond_raw`], with or without `Content-Length`.
+    fn respond_with_length(
+        &self,
+        ctx: &mut HttpContext,
+        status: http::StatusCode,
+        response_headers: &[(&str, HeaderValue)],
+        length: BodyLength,
+    ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
         assert!(block_on(self.stage.run(ctx)).unwrap());
         let mut response = http::Response::new(
             Full::new(Bytes::from_static(PAGE))
@@ -146,9 +173,14 @@ impl Fixture {
         response
             .headers_mut()
             .insert(header::ETAG, HeaderValue::from_static("\"v1\""));
-        response
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, HeaderValue::from(PAGE.len()));
+        match length {
+            BodyLength::Known => {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(PAGE.len()));
+            }
+            BodyLength::Unknown => {}
+        }
         for (name, value) in response_headers {
             response.headers_mut().insert(
                 HeaderName::from_bytes(name.as_bytes()).unwrap(),
@@ -433,7 +465,16 @@ fn each_refused_offer_falls_back_and_logs_why() {
         base64::engine::general_purpose::STANDARD
             .encode(DictionaryHash::of_content(b"other").as_bytes())
     );
-    let cases: [RefusalCase<'_>; 3] = [
+    let cases: [RefusalCase<'_>; 4] = [
+        (
+            // Not a 32-byte sf-binary (RFC 9842 section 2.2).
+            &[
+                ("available-dictionary", ":bad:"),
+                ("accept-encoding", "zstd, dcz"),
+            ],
+            &[],
+            "malformed",
+        ),
         (
             &[
                 ("available-dictionary", &other_offer),
@@ -655,4 +696,59 @@ fn two_origins_get_different_codings_and_the_response_varies_on_origin() {
         codings.push(header_text(&response, header::CONTENT_ENCODING));
     }
     assert_eq!(codings, [["dcz"], ["zstd"]]);
+}
+
+#[test]
+fn a_body_of_unknown_length_gets_a_window_for_the_dictionarys_length() {
+    // A 630-byte dictionary. With the 160-byte page's Content-Length, the
+    // window covers 790 bytes: 2^10, the smallest Zstandard window. Without
+    // it, the stage assumes content as long as the dictionary: 1,260 bytes,
+    // so 2^11.
+    let dictionary = TEMPLATE.repeat(5);
+    assert_eq!((dictionary.len(), PAGE.len()), (630, 160));
+    let fixture = Fixture::with(&dictionary, true);
+    let offer = fixture.offer();
+    for (length, expected_window_log) in [(BodyLength::Known, 10), (BodyLength::Unknown, 11)] {
+        let mut ctx = fixture.context(
+            "/articles/1",
+            &[("available-dictionary", &offer), ("accept-encoding", "dcz")],
+            true,
+        );
+        let response = fixture.respond_with_length(&mut ctx, http::StatusCode::OK, &[], length);
+        assert_eq!(header_text(&response, header::CONTENT_ENCODING), ["dcz"]);
+        let stream = body_bytes(response);
+        let header = DictionaryCoding::Zstandard.header(&fixture.hash);
+        let frame = stream.strip_prefix(header.as_slice()).expect("dcz header");
+        // RFC 8878 section 3.1.1.1: the magic number, the
+        // Frame_Header_Descriptor and, with Single_Segment_flag (bit 5)
+        // clear, the Window_Descriptor, whose upper 5 bits are the
+        // exponent: windowLog = 10 + exponent.
+        let [0x28, 0xb5, 0x2f, 0xfd, descriptor, window, ..] = *frame else {
+            panic!("not a Zstandard frame: {frame:02x?}");
+        };
+        assert_eq!(descriptor & 0x20, 0, "single segment");
+        assert_eq!(window & 0x07, 0, "a window that is a power of two");
+        assert_eq!(10 + u32::from(window >> 3), expected_window_log);
+        let mut decoded = Vec::new();
+        zstd::stream::read::Decoder::with_ref_prefix(frame, dictionary.as_slice())
+            .unwrap()
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, PAGE);
+    }
+}
+
+#[test]
+fn the_dictionary_is_not_served_while_dynamic_compression_is_off() {
+    for (compressed, served) in [(true, true), (false, false)] {
+        let fixture = Fixture::with(TEMPLATE, compressed);
+        let mut ctx = fixture.context(&fixture.url(), &[], true);
+        // The serving stage stops the pipeline only when it answers.
+        assert_eq!(
+            block_on(fixture.serving.run(&mut ctx)).unwrap(),
+            !served,
+            "dynamic_compressed {compressed}"
+        );
+        assert_eq!(ctx.res.is_some(), served, "dynamic_compressed {compressed}");
+    }
 }
