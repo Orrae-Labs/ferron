@@ -452,23 +452,19 @@ fn sidecar_key(path: &Path) -> std::io::Result<PathBuf> {
 fn without_duplicates<T: PartialEq>(
     paths: Vec<(PathBuf, T)>,
 ) -> Result<Deduplicated<T>, (PathBuf, std::io::Error)> {
-    let mut kept: Vec<(PathBuf, T)> = Vec::with_capacity(paths.len());
+    // The first entry for each key, with its position in `paths` so the
+    // kept entries can be put back in argument order.
+    let mut first_by_key: std::collections::HashMap<PathBuf, (usize, PathBuf, T)> =
+        std::collections::HashMap::with_capacity(paths.len());
     let mut conflicts = Vec::new();
-    let mut index_by_key: std::collections::HashMap<PathBuf, usize> =
-        std::collections::HashMap::new();
-    for (path, sources) in paths {
+    for (position, (path, sources)) in paths.into_iter().enumerate() {
         let key = match sidecar_key(&path) {
             Ok(key) => key,
             Err(err) => return Err((path, err)),
         };
-        match index_by_key.entry(key) {
+        match first_by_key.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => {
-                // Every index in `index_by_key` was `kept.len()` just before
-                // a push, so this finds the entry. The path is a duplicate
-                // and is dropped either way.
-                let Some((first, first_sources)) = kept.get(*entry.get()) else {
-                    continue;
-                };
+                let (_position, first, first_sources) = entry.get();
                 if *first_sources != sources {
                     conflicts.push(SourceConflict {
                         dropped: path,
@@ -477,11 +473,16 @@ fn without_duplicates<T: PartialEq>(
                 }
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(kept.len());
-                kept.push((path, sources));
+                entry.insert((position, path, sources));
             }
         }
     }
+    let mut kept: Vec<(usize, PathBuf, T)> = first_by_key.into_values().collect();
+    kept.sort_unstable_by_key(|(position, _path, _sources)| *position);
+    let kept = kept
+        .into_iter()
+        .map(|(_position, path, sources)| (path, sources))
+        .collect();
     Ok(Deduplicated { kept, conflicts })
 }
 
