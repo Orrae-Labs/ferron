@@ -101,6 +101,19 @@ pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     let pragma = cache_control::CacheControl::parse_lines(headers.get_all(header::PRAGMA));
     let pragma_no_cache = has_directive(pragma.directives(), "no-cache");
 
+    if cache_control.has_unread_rest() {
+        // An unclosed quoted string hid the rest of a line, which may have
+        // held `no-store` or `no-cache`: revalidate, and store nothing.
+        return RequestCachePolicy {
+            allow_lookup: true,
+            allow_store: false,
+            max_age,
+            min_fresh,
+            only_if_cached,
+            reason: "request-revalidation",
+        };
+    }
+
     if has_directive(directives, "no-store") {
         // RFC 9111 section 5.2.1.5: request `no-store` forbids storing the
         // request and its response, but does not forbid serving a stored
@@ -331,7 +344,11 @@ pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCache
         // it as unqualified, which is always allowed and never leaks the
         // listed fields.
         private: has_directive(directives, "private"),
-        no_store: has_directive(directives, "no-store"),
+        // An unclosed quoted string hid the rest of a line, which may have
+        // held `private` or `no-store`. A shared cache must not store a
+        // `private` response (RFC 9111 section 5.2.2.7), so the response is
+        // not stored at all.
+        no_store: has_directive(directives, "no-store") || field.has_unread_rest(),
         must_revalidate: has_directive(directives, "must-revalidate"),
         proxy_revalidate: has_directive(directives, "proxy-revalidate"),
         max_age: first_lifetime(directives, "max-age"),

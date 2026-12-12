@@ -31,12 +31,13 @@ pub struct Directive<'a> {
     argument: Option<Cow<'a, [u8]>>,
 }
 
-/// The directives of a `Cache-Control` field, and whether any element was
-/// malformed and skipped.
+/// The directives of a `Cache-Control` field, whether any element was
+/// malformed and skipped, and whether part of a line could not be read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CacheControl<'a> {
     directives: Vec<Directive<'a>>,
     has_malformed_element: bool,
+    has_unread_rest: bool,
 }
 
 impl<'a> CacheControl<'a> {
@@ -67,6 +68,14 @@ impl<'a> CacheControl<'a> {
         self.has_malformed_element
     }
 
+    /// Whether a malformed element opened a quoted string that the line
+    /// never closed, so the rest of that line was skipped with it. Any
+    /// directive there, such as `private` or `no-store`, was not read.
+    #[must_use]
+    pub const fn has_unread_rest(&self) -> bool {
+        self.has_unread_rest
+    }
+
     /// Reads the directives of one field line.
     fn read_line(&mut self, value: &'a [u8]) {
         let mut parser = Parser { value, at: 0 };
@@ -92,18 +101,22 @@ impl<'a> CacheControl<'a> {
                         parser.at += 1;
                         self.directives.push(directive);
                     }
-                    Some(_) => {
-                        parser.at = start;
-                        parser.skip_malformed_element();
-                        self.has_malformed_element = true;
-                    }
+                    Some(_) => self.skip_malformed_element(&mut parser, start),
                 }
             } else {
-                parser.at = start;
-                parser.skip_malformed_element();
-                self.has_malformed_element = true;
+                self.skip_malformed_element(&mut parser, start);
             }
         }
+    }
+}
+
+impl CacheControl<'_> {
+    fn skip_malformed_element(&mut self, parser: &mut Parser<'_>, start: usize) {
+        parser.at = start;
+        if !parser.skip_malformed_element() {
+            self.has_unread_rest = true;
+        }
+        self.has_malformed_element = true;
     }
 }
 
@@ -269,7 +282,9 @@ impl<'a> Parser<'a> {
     /// goes. A `"` anywhere else in a malformed element is an invalid byte,
     /// not the start of a string, so it cannot hide the directives after
     /// it: in `x"y, no-store`, `no-store` is still read.
-    fn skip_malformed_element(&mut self) {
+    /// Skips to the end of the element, and returns whether it ended outside
+    /// a quoted string.
+    fn skip_malformed_element(&mut self) -> bool {
         let mut in_quotes = false;
         let mut previous = None;
         while let Some(byte) = self.peek() {
@@ -278,11 +293,12 @@ impl<'a> Parser<'a> {
                 b'\\' if in_quotes => self.at += 1,
                 b'"' if in_quotes => in_quotes = false,
                 b'"' if previous == Some(b'=') => in_quotes = true,
-                b',' if !in_quotes => return,
+                b',' if !in_quotes => return true,
                 _ => {}
             }
             previous = Some(byte);
         }
+        !in_quotes
     }
 }
 
@@ -444,6 +460,13 @@ mod tests {
         ] {
             assert_eq!(names(value), ["public"]);
             assert!(parse(value).has_malformed_element());
+            assert!(parse(value).has_unread_rest());
+        }
+        // A malformed element that ends before the next comma, or a closed
+        // quoted string, leaves the rest of the line read.
+        for value in [&b"max-age = 60, private"[..], br#"ext ="x", private"#] {
+            assert_eq!(names(value), ["private"]);
+            assert!(!parse(value).has_unread_rest());
         }
     }
 

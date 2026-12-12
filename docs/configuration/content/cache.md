@@ -162,6 +162,7 @@ Ferron reads `Cache-Control` as RFC 9111 section 5.2 defines it:
 - Every `Cache-Control` line of a request or response counts, as if the lines were joined with commas.
 - A directive argument can be a token or a quoted string, so `max-age="60"` means `max-age=60`. Commas inside a quoted string do not start a new directive.
 - Directive names are case-insensitive. A malformed element, such as `max-age = 60` with spaces around `=`, is skipped, and the rest of the line is still read.
+- A quoted string that is never closed, as in `max-age=600, ext="x, private`, takes the rest of its line with it, so a directive after it can't be read. Ferron then doesn't store the response, since the unread part may have been `private` or `no-store`. On a request, it revalidates any stored response and doesn't store the new one.
 - When a directive appears more than once, the first occurrence counts.
 - A malformed restriction still restricts caching. For example, `must-revalidate=1` still requires revalidation. A malformed permission grants nothing: `public=yes`, `must-revalidate=1` or `s-maxage=soon` does not let Ferron store a response to an authorized request.
 - A `max-age` or `s-maxage` value that is not a whole number of seconds gives the response a lifetime of zero, so it is stale as soon as it is stored. Values over 2147483648 seconds are capped at that value.

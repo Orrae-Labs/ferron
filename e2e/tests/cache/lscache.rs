@@ -1781,3 +1781,65 @@ async fn test_lscache_purge_propagation_outbound_webhook() {
     assert_eq!(webhook["path"], "/webhook-test");
     assert_eq!(webhook["origin"], "edge-1");
 }
+
+const STANDARD_RULES_CONFIG: &str = r#"
+*:80 {
+  proxy "http://backend:3000"
+  cache {
+    emit_litespeed_headers true
+  }
+}
+"#;
+
+#[tokio::test]
+async fn test_cache_control_with_an_unclosed_quote_is_not_stored() {
+    // The unclosed quoted string hides `private`, so the response must not
+    // be stored in the shared cache: the second request reaches the backend.
+    let ctx = LSCacheTestContext::new("unclosed-quote", STANDARD_RULES_CONFIG).await;
+    let cache_control = r#"max-age=600, ext="x, private"#;
+
+    let resp = ctx
+        .get_with_headers(
+            "/unclosed-quote",
+            &[
+                ("X-Test-Upstream-Cache-Control", cache_control),
+                ("X-Test-Body", "for-the-first-user"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "for-the-first-user");
+
+    let resp = ctx
+        .get_with_headers(
+            "/unclosed-quote",
+            &[
+                ("X-Test-Upstream-Cache-Control", cache_control),
+                ("X-Test-Body", "for-the-second-user"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "for-the-second-user");
+}
+
+#[tokio::test]
+async fn test_cache_control_with_a_closed_quote_is_stored() {
+    // Control: the same field with the quote closed is public and cached.
+    let ctx = LSCacheTestContext::new("closed-quote", STANDARD_RULES_CONFIG).await;
+    let cache_control = r#"max-age=600, ext="x", public"#;
+
+    for body in ["first", "second"] {
+        let resp = ctx
+            .get_with_headers(
+                "/closed-quote",
+                &[
+                    ("X-Test-Upstream-Cache-Control", cache_control),
+                    ("X-Test-Body", body),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "first");
+    }
+}

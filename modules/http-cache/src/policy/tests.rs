@@ -1119,3 +1119,33 @@ fn an_invalid_s_maxage_does_not_make_a_response_public() {
     let decision = decide(&response_with(&[b"max-age=60, s-maxage=soon"]), false);
     assert_eq!(decision.ttl, Some(Duration::ZERO));
 }
+
+#[test]
+fn an_unclosed_quote_hiding_the_rest_of_the_line_prevents_storing() {
+    // The comma split read `private` or `no-store` here. The RFC 9111
+    // parser reads the rest as part of the unclosed string, so the response
+    // must not be stored at all.
+    for value in [
+        &br#"max-age=600, ext="x, private"#[..],
+        br#"public, max-age=600, ext="x, no-store"#,
+    ] {
+        let decision = decide(&response_with(&[value]), false);
+        assert!(!decision.store, "{}", String::from_utf8_lossy(value));
+    }
+    // A malformed element that does not hide the rest is only skipped.
+    let decision = decide(&response_with(&[b"public, max-age=600, ext = 1"]), false);
+    assert!(decision.store);
+}
+
+#[test]
+fn an_unclosed_quote_in_a_request_revalidates_and_stores_nothing() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(r#"ext="x, no-store, no-cache"#),
+    );
+    let policy = parse_request_policy(&headers);
+    assert!(policy.allow_lookup);
+    assert!(!policy.allow_store);
+    assert_eq!(policy.reason, "request-revalidation");
+}
