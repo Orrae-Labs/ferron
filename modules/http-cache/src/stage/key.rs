@@ -135,8 +135,7 @@ pub(super) fn build_vary_rule(
     // field name leaves the cache unable to tell what the response varies
     // on, so the response is not stored either, rather than being keyed on
     // too few fields (or failing the request, as it did before).
-    for element in ferron_http::field_list::elements_of_lines(headers.get_all(http::header::VARY))
-    {
+    for element in ferron_http::field_list::elements_of_lines(headers.get_all(http::header::VARY)) {
         // `*` is a token, so a token-only list would hide it among names.
         // An element that is not a field name is kept by `elements_of_lines`
         // and rejected here, which refuses to store the response.
