@@ -150,6 +150,19 @@ pub fn delta_seconds(argument: &[u8]) -> Option<u64> {
     Some(seconds)
 }
 
+/// The field names of a `#field-name` list, such as the argument of a
+/// qualified `no-cache` or `private` (RFC 9111 sections 5.2.2.4 and
+/// 5.2.2.7). A field name is a token (RFC 9110 section 5.1). Empty elements
+/// and `OWS` are accepted; elements that are not tokens are skipped.
+#[must_use]
+pub fn field_names(argument: &[u8]) -> Vec<&[u8]> {
+    argument
+        .split(|&byte| byte == b',')
+        .map(crate::field_list::trim_ows)
+        .filter(|name| !name.is_empty() && name.iter().copied().all(is_tchar))
+        .collect()
+}
+
 struct Parser<'a> {
     value: &'a [u8],
     at: usize,
