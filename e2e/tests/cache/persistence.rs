@@ -109,10 +109,16 @@ async fn test_cache_persistence_survives_restart() {
     );
     drop(response);
 
-    let journal = persist_dir.path().join("global").join("journal");
-    let journal_written = async {
+    // The writer appends the entry to the journal, but its first snapshot
+    // compaction can run right after and move the entry into the snapshot,
+    // leaving the journal empty. Either file holding it means it was written.
+    let zone_dir = persist_dir.path().join("global");
+    let persisted = async {
         for _ in 0..25 {
-            if std::fs::metadata(&journal).is_ok_and(|meta| meta.len() > 0) {
+            let written = ["journal", "snapshot"].iter().any(|name| {
+                std::fs::metadata(zone_dir.join(name)).is_ok_and(|meta| meta.len() > 0)
+            });
+            if written {
                 return true;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -121,9 +127,9 @@ async fn test_cache_persistence_survives_restart() {
     }
     .await;
     assert!(
-        journal_written,
-        "expected a non-empty journal at {}",
-        journal.display()
+        persisted,
+        "expected a non-empty journal or snapshot in {}",
+        zone_dir.display()
     );
 
     container.stop().await.unwrap();
