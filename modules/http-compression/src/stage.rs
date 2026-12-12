@@ -334,7 +334,11 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                 response.headers_mut(),
                 &state.revalidated,
                 determine_compression(state.accept_encoding.as_deref()),
-                state.dictionaries.is_some(),
+                if state.dictionaries.is_some() {
+                    NegotiatedOn::Dictionary
+                } else {
+                    NegotiatedOn::AcceptEncoding
+                },
             );
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
@@ -378,7 +382,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         let (mut parts, body) = response.into_parts();
 
-        let varies_on_dictionary = if let Some(dictionaries) = state.dictionaries {
+        let negotiated_on = if let Some(dictionaries) = state.dictionaries {
             // RFC 9842 section 2.1: tell the browser where to fetch the
             // dictionaries for this URL.
             for link in dictionaries.links() {
@@ -399,7 +403,12 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                     // bodies, so the hash is part of the validator.
                     let etag_suffix =
                         format!("-dynamic-{token}-{}", delta.dictionary.dictionary().hash());
-                    prepare_encoded_parts(&mut parts, &etag_suffix, token, true);
+                    prepare_encoded_parts(
+                        &mut parts,
+                        &etag_suffix,
+                        token,
+                        NegotiatedOn::Dictionary,
+                    );
                     let body = delta::compress_with_dictionary(
                         body,
                         Arc::clone(delta.dictionary.dictionary()),
@@ -415,25 +424,41 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                 DeltaDecision::Skip(skip) => log_dictionary_skip(ctx, skip),
                 DeltaDecision::NoOffer => {}
             }
-            true
+            NegotiatedOn::Dictionary
         } else {
-            false
+            NegotiatedOn::AcceptEncoding
         };
 
         let compression = determine_compression(state.accept_encoding.as_deref());
-        let (Some(algorithm), Some(etag_suffix)) =
-            (compression.header_value(), compression.etag_suffix())
-        else {
-            // The request headers chose the identity body as much as any
-            // other, so a cache must key on them here too.
-            add_negotiation_vary(&mut parts.headers, varies_on_dictionary);
-            ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
-                parts, body,
-            )));
-            log_algorithm(ctx, "identity");
-            return Ok(());
+        let (algorithm, etag_suffix) = match compression {
+            Compression::Identity => {
+                // The request headers chose the identity body as much as
+                // any other, so a cache must key on them here too.
+                add_negotiation_vary(&mut parts.headers, negotiated_on);
+                ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+                    parts, body,
+                )));
+                log_algorithm(ctx, "identity");
+                return Ok(());
+            }
+            Compression::Gzip | Compression::Brotli | Compression::Deflate | Compression::Zstd => {
+                let (Some(algorithm), Some(etag_suffix)) =
+                    (compression.header_value(), compression.etag_suffix())
+                else {
+                    // Both are `None` only for `Identity`. Hand the
+                    // response back unencoded and report the broken
+                    // invariant.
+                    ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
+                        parts, body,
+                    )));
+                    return Err(PipelineError::custom(format!(
+                        "{compression:?} has no Content-Encoding token or entity-tag suffix"
+                    )));
+                };
+                (algorithm, etag_suffix)
+            }
         };
-        prepare_encoded_parts(&mut parts, etag_suffix, algorithm, varies_on_dictionary);
+        prepare_encoded_parts(&mut parts, etag_suffix, algorithm, negotiated_on);
         let compressed_body = compress_body(body, compression);
         ctx.res = Some(HttpResponse::Custom(http::Response::from_parts(
             parts,
@@ -513,7 +538,7 @@ fn restore_revalidated_tag(
     headers: &mut http::HeaderMap,
     revalidated: &[RevalidatedTag],
     preferred: Compression,
-    varies_on_dictionary: bool,
+    negotiated_on: NegotiatedOn,
 ) {
     let restored = {
         let Some(current) = headers
@@ -539,7 +564,7 @@ fn restore_revalidated_tag(
     };
     if let Some(restored) = restored {
         headers.insert(header::ETAG, restored);
-        add_negotiation_vary(headers, varies_on_dictionary);
+        add_negotiation_vary(headers, negotiated_on);
     }
 }
 
@@ -573,18 +598,28 @@ const DICTIONARY_VARY: [&str; 4] = [
     "Origin",
 ];
 
+/// The request headers that chose a response's coding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NegotiatedOn {
+    /// `Accept-Encoding` alone.
+    AcceptEncoding,
+    /// `Accept-Encoding` and, because a configured dictionary applies to
+    /// the request, [`DICTIONARY_VARY`].
+    Dictionary,
+}
+
 /// Sets the headers of a response whose body is about to be encoded with
 /// `encoding`.
 fn prepare_encoded_parts(
     parts: &mut http::response::Parts,
     etag_suffix: &str,
     encoding: &'static str,
-    varies_on_dictionary: bool,
+    negotiated_on: NegotiatedOn,
 ) {
     // Prevent zerocopy from interfering with the module
     parts.extensions.clear();
 
-    add_negotiation_vary(&mut parts.headers, varies_on_dictionary);
+    add_negotiation_vary(&mut parts.headers, negotiated_on);
 
     // Remove Content-Length (compressed size differs from original)
     parts.headers.remove(header::CONTENT_LENGTH);
@@ -627,11 +662,14 @@ fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
 }
 
 /// Adds the request headers that chose the response's coding to `Vary`.
-fn add_negotiation_vary(headers: &mut http::HeaderMap, varies_on_dictionary: bool) {
+fn add_negotiation_vary(headers: &mut http::HeaderMap, negotiated_on: NegotiatedOn) {
     update_vary_header(headers, "Accept-Encoding");
-    if varies_on_dictionary {
-        for name in DICTIONARY_VARY {
-            update_vary_header(headers, name);
+    match negotiated_on {
+        NegotiatedOn::AcceptEncoding => {}
+        NegotiatedOn::Dictionary => {
+            for name in DICTIONARY_VARY {
+                update_vary_header(headers, name);
+            }
         }
     }
 }
