@@ -50,7 +50,7 @@ impl DictionaryRequest {
         }
         let matching: Vec<_> = configured
             .iter()
-            .filter(|dictionary| dictionary.pattern.matches(path))
+            .filter(|dictionary| dictionary.pattern().matches(path))
             .cloned()
             .collect();
         if matching.is_empty() {
@@ -65,7 +65,7 @@ impl DictionaryRequest {
     /// `Link` values that tell the browser where to fetch each matching
     /// dictionary.
     pub(super) fn links(&self) -> impl Iterator<Item = &HeaderValue> {
-        self.matching.iter().map(|dictionary| &dictionary.link)
+        self.matching.iter().map(|dictionary| dictionary.link())
     }
 
     /// Decides whether the response may be compressed against a
@@ -81,7 +81,7 @@ impl DictionaryRequest {
         let Some(dictionary) = self
             .matching
             .into_iter()
-            .find(|dictionary| dictionary.dictionary.hash == *unchecked.hash())
+            .find(|dictionary| dictionary.dictionary().hash() == unchecked.hash())
         else {
             return Some(Err(DeltaSkip::UnknownDictionary));
         };
@@ -145,7 +145,7 @@ pub(super) fn request_path<'a, B>(ctx: &'a HttpContext, request: &'a http::Reque
 
 /// Whether `path` is the URL one of `configured` is served at.
 pub(super) fn is_dictionary_url(configured: &[Arc<ConfiguredDictionary>], path: &str) -> bool {
-    configured.iter().any(|dictionary| dictionary.url == path)
+    configured.iter().any(|dictionary| dictionary.url() == path)
 }
 
 /// The dictionary response for a `GET` or `HEAD` on a dictionary's URL
@@ -161,8 +161,8 @@ pub(super) fn dictionary_response(
     }
     let dictionary = configured
         .iter()
-        .find(|dictionary| dictionary.url == path)?;
-    let content = &dictionary.dictionary.content;
+        .find(|dictionary| dictionary.url() == path)?;
+    let content = dictionary.dictionary().content();
     let body = if method == Method::HEAD {
         Empty::new().map_err(|never| match never {}).boxed_unsync()
     } else {
@@ -179,7 +179,7 @@ pub(super) fn dictionary_response(
     );
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content.len()));
     headers.insert(header::CACHE_CONTROL, DICTIONARY_CACHE_CONTROL);
-    headers.insert(USE_AS_DICTIONARY, dictionary.use_as_dictionary.clone());
+    headers.insert(USE_AS_DICTIONARY, dictionary.use_as_dictionary().clone());
     Some(response)
 }
 
@@ -189,25 +189,18 @@ mod tests {
     use http::header::HeaderName;
 
     use super::*;
-    use crate::dictionary::{dictionary_url, LoadedDictionary};
+    use crate::dictionary::LoadedDictionary;
 
     const CONTENT: &[u8] = b"<html><head><title>Template</title></head><body>";
 
     fn configured(pattern: &str, content: &'static [u8]) -> Arc<ConfiguredDictionary> {
-        let pattern = MatchPattern::parse(pattern).unwrap();
-        let hash = DictionaryHash::of_content(content);
-        let url = dictionary_url(&pattern, &hash);
-        Arc::new(ConfiguredDictionary {
-            link: HeaderValue::try_from(format!("<{url}>; rel=\"compression-dictionary\""))
-                .unwrap(),
-            use_as_dictionary: pattern.use_as_dictionary_value().clone(),
-            dictionary: Arc::new(LoadedDictionary {
-                content: Bytes::from_static(content),
-                hash,
-            }),
-            pattern,
-            url,
-        })
+        Arc::new(
+            ConfiguredDictionary::new(
+                Arc::new(LoadedDictionary::new(Bytes::from_static(content))),
+                MatchPattern::parse(pattern).unwrap(),
+            )
+            .unwrap(),
+        )
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -240,7 +233,7 @@ mod tests {
         let request = DictionaryRequest::new(&dictionaries, "/articles/1", &HeaderMap::new(), true)
             .expect("one pattern matches");
         let links: Vec<_> = request.links().collect();
-        assert_eq!(links, [&dictionaries[0].link]);
+        assert_eq!(links, [dictionaries[0].link()]);
         assert!(
             DictionaryRequest::new(&dictionaries, "/shop/1", &HeaderMap::new(), true).is_none()
         );
@@ -343,7 +336,7 @@ mod tests {
     #[test]
     fn the_dictionary_is_served_at_its_url_over_https() {
         let dictionaries = [configured("/articles/*", CONTENT)];
-        let url = dictionaries[0].url.clone();
+        let url = dictionaries[0].url().to_owned();
         assert!(
             url.starts_with(&format!(
                 "/articles/.dictionary/{}-",
@@ -390,15 +383,15 @@ mod tests {
             configured("/pages/a*", CONTENT),
             configured("/pages/b*", CONTENT),
         ];
-        assert_ne!(dictionaries[0].url, dictionaries[1].url);
+        assert_ne!(dictionaries[0].url(), dictionaries[1].url());
         for (dictionary, pattern) in dictionaries.iter().zip(["/pages/a*", "/pages/b*"]) {
             assert!(
-                dictionary.url.starts_with("/pages/.dictionary/"),
+                dictionary.url().starts_with("/pages/.dictionary/"),
                 "{}",
-                dictionary.url
+                dictionary.url()
             );
             let response =
-                dictionary_response(&dictionaries, &Method::GET, &dictionary.url, true).unwrap();
+                dictionary_response(&dictionaries, &Method::GET, dictionary.url(), true).unwrap();
             // The dictionary a `Link` from a `/pages/b...` page leads to must
             // be usable there.
             assert_eq!(

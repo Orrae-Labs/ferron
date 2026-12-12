@@ -104,14 +104,14 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
         coding: DictionaryCoding,
         expected_content_len: u64,
     ) -> io::Result<Self> {
-        let header = coding.header(&dictionary.hash);
-        let dictionary_len = u64::try_from(dictionary.content.len()).unwrap_or(u64::MAX);
+        let header = coding.header(dictionary.hash());
+        let dictionary_len = u64::try_from(dictionary.content().len()).unwrap_or(u64::MAX);
         match coding {
             DictionaryCoding::Zstandard => {
                 let mut encoder = zstd::stream::write::Encoder::with_ref_prefix(
                     header,
                     ZSTD_LEVEL,
-                    &dictionary.content,
+                    dictionary.content(),
                 )?;
                 encoder.window_log(zstd_window_log(dictionary_len, expected_content_len))?;
                 encoder.include_checksum(true)?;
@@ -119,7 +119,7 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
             }
             DictionaryCoding::Brotli => Ok(Self::Brotli(Box::new(BrotliDelta::new(
                 header,
-                &dictionary.content,
+                dictionary.content(),
                 brotli_window_log(dictionary_len, expected_content_len),
             )))),
         }
@@ -250,16 +250,12 @@ impl BrotliDelta {
 mod tests {
     use std::io::Read as _;
 
-    use ferron_compression_dictionary::DictionaryHash;
     use http_body_util::Full;
 
     use super::*;
 
     fn dictionary(content: &'static [u8]) -> Arc<LoadedDictionary> {
-        Arc::new(LoadedDictionary {
-            content: Bytes::from_static(content),
-            hash: DictionaryHash::of_content(content),
-        })
+        Arc::new(LoadedDictionary::new(Bytes::from_static(content)))
     }
 
     fn chunked_body(chunks: Vec<&'static [u8]>) -> UnsyncBoxBody<Bytes, io::Error> {
@@ -279,10 +275,10 @@ mod tests {
     /// the 40-byte header, then decode Zstandard with the dictionary as a
     /// raw prefix.
     fn decode_dcz(stream: &[u8], dictionary: &LoadedDictionary) -> Vec<u8> {
-        let header = DictionaryCoding::Zstandard.header(&dictionary.hash);
+        let header = DictionaryCoding::Zstandard.header(dictionary.hash());
         let compressed = stream.strip_prefix(header.as_slice()).expect("dcz header");
         let mut zstd_reader =
-            zstd::stream::read::Decoder::with_ref_prefix(compressed, &dictionary.content).unwrap();
+            zstd::stream::read::Decoder::with_ref_prefix(compressed, dictionary.content()).unwrap();
         let mut decoded = Vec::new();
         zstd_reader.read_to_end(&mut decoded).unwrap();
         decoded
@@ -291,7 +287,7 @@ mod tests {
     /// Decodes a `dcb` stream (RFC 9842 section 4): check the 36-byte
     /// header, then decode Brotli with the dictionary attached.
     fn decode_dcb(stream: &[u8], dictionary: &LoadedDictionary) -> Vec<u8> {
-        let header = DictionaryCoding::Brotli.header(&dictionary.hash);
+        let header = DictionaryCoding::Brotli.header(dictionary.hash());
         let compressed = stream.strip_prefix(header.as_slice()).expect("dcb header");
         let mut decoded = Vec::new();
         let mut input_buffer = [0_u8; 4096];
@@ -301,7 +297,7 @@ mod tests {
             &mut decoded,
             &mut input_buffer,
             &mut output_buffer,
-            dictionary.content.to_vec(),
+            dictionary.content().to_vec(),
         )
         .unwrap();
         decoded

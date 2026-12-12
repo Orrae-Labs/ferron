@@ -31,21 +31,103 @@ pub(crate) const MAX_DICTIONARY_LEN: u64 = (1 << 24) - 16;
 /// Dictionary content and its hash, shared by every response that uses it.
 #[derive(Debug)]
 pub(crate) struct LoadedDictionary {
-    pub(crate) content: Bytes,
-    pub(crate) hash: DictionaryHash,
+    content: Bytes,
+    /// SHA-256 of `content`; [`LoadedDictionary::new`] keeps the two
+    /// together.
+    hash: DictionaryHash,
+}
+
+impl LoadedDictionary {
+    /// Hashes `content`.
+    pub(crate) fn new(content: Bytes) -> Self {
+        let hash = DictionaryHash::of_content(&content);
+        Self { content, hash }
+    }
+
+    /// The dictionary's bytes.
+    #[must_use]
+    pub(crate) const fn content(&self) -> &Bytes {
+        &self.content
+    }
+
+    /// SHA-256 of [`content`](Self::content).
+    #[must_use]
+    pub(crate) const fn hash(&self) -> &DictionaryHash {
+        &self.hash
+    }
 }
 
 /// One `compression_dictionary` entry, ready for requests.
 #[derive(Debug)]
 pub(crate) struct ConfiguredDictionary {
-    pub(crate) dictionary: Arc<LoadedDictionary>,
-    pub(crate) pattern: MatchPattern,
+    dictionary: Arc<LoadedDictionary>,
+    pattern: MatchPattern,
     /// The path Ferron serves the dictionary at.
-    pub(crate) url: String,
+    url: String,
     /// `Use-As-Dictionary` for the dictionary response.
-    pub(crate) use_as_dictionary: HeaderValue,
+    use_as_dictionary: HeaderValue,
     /// `Link` for responses the pattern matches.
-    pub(crate) link: HeaderValue,
+    link: HeaderValue,
+}
+
+impl ConfiguredDictionary {
+    /// Configures `dictionary` for `pattern`: its URL, its
+    /// `Use-As-Dictionary` value and the `Link` value for matching
+    /// responses, all derived from the two.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Header`] when a derived header value is invalid.
+    pub(crate) fn new(
+        dictionary: Arc<LoadedDictionary>,
+        pattern: MatchPattern,
+    ) -> Result<Self, LoadError> {
+        let url = dictionary_url(&pattern, dictionary.hash());
+        let header = |value: String| {
+            HeaderValue::try_from(value).map_err(|_invalid| LoadError::Header {
+                pattern: pattern.as_str().to_owned(),
+            })
+        };
+        let use_as_dictionary = pattern.use_as_dictionary_value().clone();
+        let link = header(format!("<{url}>; rel=\"compression-dictionary\""))?;
+        Ok(Self {
+            dictionary,
+            pattern,
+            url,
+            use_as_dictionary,
+            link,
+        })
+    }
+
+    /// The loaded file.
+    #[must_use]
+    pub(crate) const fn dictionary(&self) -> &Arc<LoadedDictionary> {
+        &self.dictionary
+    }
+
+    /// The request paths the dictionary applies to.
+    #[must_use]
+    pub(crate) const fn pattern(&self) -> &MatchPattern {
+        &self.pattern
+    }
+
+    /// The path Ferron serves the dictionary at.
+    #[must_use]
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// `Use-As-Dictionary` for the dictionary response.
+    #[must_use]
+    pub(crate) const fn use_as_dictionary(&self) -> &HeaderValue {
+        &self.use_as_dictionary
+    }
+
+    /// `Link` for responses the pattern matches.
+    #[must_use]
+    pub(crate) const fn link(&self) -> &HeaderValue {
+        &self.link
+    }
 }
 
 /// The two arguments of a `compression_dictionary` entry, as written.
@@ -221,7 +303,7 @@ impl DictionaryTable {
                 loaded.insert(source.file, Arc::clone(&dictionary));
                 dictionary
             };
-            let configured = configure(dictionary, pattern)?;
+            let configured = ConfiguredDictionary::new(dictionary, pattern)?;
             table
                 .by_file
                 .entry(source.file.to_owned())
@@ -289,32 +371,7 @@ fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
         .read_to_end(&mut content)
         .map_err(read_error)?;
     check_len(file, u64::try_from(content.len()).unwrap_or(u64::MAX))?;
-    let hash = DictionaryHash::of_content(&content);
-    Ok(LoadedDictionary {
-        content: Bytes::from(content),
-        hash,
-    })
-}
-
-fn configure(
-    dictionary: Arc<LoadedDictionary>,
-    pattern: MatchPattern,
-) -> Result<ConfiguredDictionary, LoadError> {
-    let url = dictionary_url(&pattern, &dictionary.hash);
-    let header = |value: String| {
-        HeaderValue::try_from(value).map_err(|_invalid| LoadError::Header {
-            pattern: pattern.as_str().to_owned(),
-        })
-    };
-    let use_as_dictionary = pattern.use_as_dictionary_value().clone();
-    let link = header(format!("<{url}>; rel=\"compression-dictionary\""))?;
-    Ok(ConfiguredDictionary {
-        dictionary,
-        pattern,
-        url,
-        use_as_dictionary,
-        link,
-    })
+    Ok(LoadedDictionary::new(Bytes::from(content)))
 }
 
 #[cfg(test)]
@@ -391,31 +448,31 @@ mod tests {
             .get(source(shared, "/articles/*"))
             .expect("nested entry");
         // One file named twice is read once.
-        assert!(Arc::ptr_eq(&global.dictionary, &nested.dictionary));
+        assert!(Arc::ptr_eq(global.dictionary(), nested.dictionary()));
         assert_eq!(
-            global.dictionary.hash,
+            *global.dictionary().hash(),
             DictionaryHash::of_content(b"shared template")
         );
         let pattern_id = |pattern: &str| {
             DictionaryHash::of_content(pattern.as_bytes()).to_string()[..16].to_owned()
         };
         assert_eq!(
-            global.url,
+            global.url(),
             format!(
                 "/.dictionary/{}-{}",
-                global.dictionary.hash,
+                global.dictionary().hash(),
                 pattern_id("/*.html")
             )
         );
         assert_eq!(
-            nested.link,
+            *nested.link(),
             format!(
                 "</articles/.dictionary/{}-{}>; rel=\"compression-dictionary\"",
-                nested.dictionary.hash,
+                nested.dictionary().hash(),
                 pattern_id("/articles/*")
             )
         );
-        assert_eq!(nested.use_as_dictionary, r#"match="/articles/*""#);
+        assert_eq!(nested.use_as_dictionary(), r#"match="/articles/*""#);
         assert!(loaded.get(source(shared, "/other/*")).is_none());
     }
 

@@ -398,18 +398,18 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                             // Unknown length: size the window for content as
                             // long as the dictionary, as for a page built from
                             // the same template.
-                            u64::try_from(delta.dictionary.dictionary.content.len())
+                            u64::try_from(delta.dictionary.dictionary().content().len())
                                 .unwrap_or(u64::MAX)
                         });
                     let token = delta.coding.token();
                     // Deltas against different dictionaries are different
                     // bodies, so the hash is part of the validator.
                     let etag_suffix =
-                        format!("-dynamic-{token}-{}", delta.dictionary.dictionary.hash);
+                        format!("-dynamic-{token}-{}", delta.dictionary.dictionary().hash());
                     prepare_encoded_parts(&mut parts, &etag_suffix, token, true);
                     let body = delta::compress_with_dictionary(
                         body,
-                        Arc::clone(&delta.dictionary.dictionary),
+                        Arc::clone(delta.dictionary.dictionary()),
                         delta.coding,
                         expected_content_len,
                     );
