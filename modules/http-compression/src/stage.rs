@@ -393,14 +393,11 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             }
             match dictionaries.delta(access_control_allow_origin.as_ref()) {
                 Some(Ok(delta)) => {
-                    let expected_content_len =
-                        content_length(&parts.headers).unwrap_or_else(|| {
-                            // Unknown length: size the window for content as
-                            // long as the dictionary, as for a page built from
-                            // the same template.
-                            u64::try_from(delta.dictionary.dictionary().content().len())
-                                .unwrap_or(u64::MAX)
-                        });
+                    // Unknown length: size the window for content as long
+                    // as the dictionary, as for a page built from the same
+                    // template.
+                    let expected_content_len = content_length(&parts.headers)
+                        .unwrap_or_else(|| delta.dictionary.dictionary().content_len());
                     let token = delta.coding.token();
                     // Deltas against different dictionaries are different
                     // bodies, so the hash is part of the validator.

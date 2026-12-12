@@ -105,7 +105,7 @@ impl<'dictionary> DeltaEncoder<'dictionary> {
         expected_content_len: u64,
     ) -> io::Result<Self> {
         let header = coding.header(dictionary.hash());
-        let dictionary_len = u64::try_from(dictionary.content().len()).unwrap_or(u64::MAX);
+        let dictionary_len = dictionary.content_len();
         match coding {
             DictionaryCoding::Zstandard => {
                 let mut encoder = zstd::stream::write::Encoder::with_ref_prefix(

@@ -50,6 +50,12 @@ impl LoadedDictionary {
         &self.content
     }
 
+    /// The length of [`content`](Self::content) in bytes.
+    #[must_use]
+    pub(crate) fn content_len(&self) -> u64 {
+        byte_len(&self.content)
+    }
+
     /// SHA-256 of [`content`](Self::content).
     #[must_use]
     pub(crate) const fn hash(&self) -> &DictionaryHash {
@@ -216,6 +222,20 @@ impl std::error::Error for LoadError {
     }
 }
 
+/// The length of `bytes` as a `u64`. Exact wherever `usize` has at most
+/// 64 bits, which is every target Rust supports; saturates at `u64::MAX`
+/// rather than wrapping on a wider one.
+pub(crate) fn byte_len(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+/// The capacity to reserve for a file of `len` bytes: `len` when it fits
+/// a `usize`, else nothing, and the read grows the buffer as it goes.
+/// Only an allocation hint; it never limits what is read.
+fn capacity_hint(len: u64) -> usize {
+    usize::try_from(len).unwrap_or(0)
+}
+
 /// Checks the size of a dictionary file.
 ///
 /// # Errors
@@ -365,12 +385,12 @@ fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
     }
     check_len(file, metadata.len())?;
     // The file can still grow after `metadata`, so the read is capped too.
-    let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    let mut content = Vec::with_capacity(capacity_hint(metadata.len()));
     opened
         .take(MAX_DICTIONARY_LEN + 1)
         .read_to_end(&mut content)
         .map_err(read_error)?;
-    check_len(file, u64::try_from(content.len()).unwrap_or(u64::MAX))?;
+    check_len(file, byte_len(&content))?;
     Ok(LoadedDictionary::new(Bytes::from(content)))
 }
 
