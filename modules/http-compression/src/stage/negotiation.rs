@@ -143,9 +143,15 @@ pub(super) fn request_path<'a, B>(ctx: &'a HttpContext, request: &'a http::Reque
         .map_or_else(|| request.uri().path(), http::Uri::path)
 }
 
-/// Whether `path` is the URL one of `configured` is served at.
-pub(super) fn is_dictionary_url(configured: &[Arc<ConfiguredDictionary>], path: &str) -> bool {
-    configured.iter().any(|dictionary| dictionary.url() == path)
+/// The dictionary among `configured` that is served at `path`.
+pub(super) fn find_by_url<'configured>(
+    configured: &'configured [Arc<ConfiguredDictionary>],
+    path: &str,
+) -> Option<&'configured ConfiguredDictionary> {
+    configured
+        .iter()
+        .map(Arc::as_ref)
+        .find(|dictionary| dictionary.url() == path)
 }
 
 /// The dictionary response for a `GET` or `HEAD` on a dictionary's URL
@@ -159,9 +165,7 @@ pub(super) fn dictionary_response(
     if !encrypted || !(method == Method::GET || method == Method::HEAD) {
         return None;
     }
-    let dictionary = configured
-        .iter()
-        .find(|dictionary| dictionary.url() == path)?;
+    let dictionary = find_by_url(configured, path)?;
     let content = dictionary.dictionary().content();
     let body = if method == Method::HEAD {
         Empty::new().map_err(|never| match never {}).boxed_unsync()

@@ -38,7 +38,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 )]
 pub(super) use self::serve::DictionaryServingStage;
 
-use self::negotiation::{is_dictionary_url, request_path, DeltaSkip, DictionaryRequest};
+use self::negotiation::{find_by_url, request_path, DeltaSkip, DictionaryRequest};
 use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
@@ -277,7 +277,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                 let path = request_path(ctx, request);
                 // The dictionary itself, served by `DictionaryServingStage`,
                 // gets only ordinary compression.
-                if is_dictionary_url(&configured, path) {
+                if find_by_url(&configured, path).is_some() {
                     None
                 } else {
                     DictionaryRequest::new(&configured, path, request.headers(), ctx.encrypted)
