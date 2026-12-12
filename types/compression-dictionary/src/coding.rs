@@ -27,10 +27,9 @@ pub enum HeaderError {
 }
 
 impl DictionaryCoding {
-    /// Both codings, in the order the static file module prefers them when a
-    /// client accepts both. Zstandard comes first, as `zstd` does for
-    /// ordinary precompressed files.
-    pub const PREFERENCE: [Self; 2] = [Self::Zstandard, Self::Brotli];
+    /// Every coding. The order carries no preference; the server's
+    /// preference is `preference_rank` in the negotiation module.
+    pub const ALL: [Self; 2] = [Self::Zstandard, Self::Brotli];
 
     /// The `Content-Encoding` token, also used as the sidecar extension.
     #[must_use]
@@ -45,7 +44,7 @@ impl DictionaryCoding {
     /// case-insensitive (RFC 9110 section 8.4.1).
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
-        Self::PREFERENCE
+        Self::ALL
             .into_iter()
             .find(|coding| coding.token().eq_ignore_ascii_case(token))
     }
@@ -132,7 +131,7 @@ mod tests {
 
     #[test]
     fn parse_header_reads_back_the_hash() {
-        for coding in DictionaryCoding::PREFERENCE {
+        for coding in DictionaryCoding::ALL {
             let mut stream = coding.header(&HASH);
             stream.extend_from_slice(b"compressed payload");
             assert_eq!(coding.parse_header(&stream), Ok(HASH), "{coding:?}");
@@ -155,7 +154,7 @@ mod tests {
 
     #[test]
     fn parse_header_refuses_every_truncation() {
-        for coding in DictionaryCoding::PREFERENCE {
+        for coding in DictionaryCoding::ALL {
             let header = coding.header(&HASH);
             for available in 0..header.len() {
                 let prefix = header.get(..available).expect("in range");

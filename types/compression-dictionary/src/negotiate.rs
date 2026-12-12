@@ -9,7 +9,7 @@ use crate::coding::DictionaryCoding;
 /// client list them exactly when it also sends `Available-Dictionary`, so a
 /// bare `*` is not taken as consent. An entry with `q=0`, or with a weight
 /// that is not valid under RFC 9110 section 12.4.2, is not accepted. Ties
-/// keep [`DictionaryCoding::PREFERENCE`] order.
+/// go to the coding the server prefers: Zstandard, then Brotli.
 #[must_use]
 pub fn accepted_dictionary_codings(accept_encoding: &str) -> Vec<DictionaryCoding> {
     let mut accepted: Vec<(u16, DictionaryCoding)> = accept_encoding
@@ -43,11 +43,14 @@ pub fn accepted_dictionary_codings(accept_encoding: &str) -> Vec<DictionaryCodin
     codings
 }
 
-fn preference_rank(coding: DictionaryCoding) -> usize {
-    DictionaryCoding::PREFERENCE
-        .iter()
-        .position(|preferred| *preferred == coding)
-        .unwrap_or(DictionaryCoding::PREFERENCE.len())
+/// The server's preference when a client gives two codings the same
+/// weight, lowest first. Zstandard comes first, as `zstd` does for
+/// ordinary precompressed files.
+const fn preference_rank(coding: DictionaryCoding) -> u8 {
+    match coding {
+        DictionaryCoding::Zstandard => 0,
+        DictionaryCoding::Brotli => 1,
+    }
 }
 
 /// Parses an RFC 9110 section 12.4.2 `weight` value into thousandths:

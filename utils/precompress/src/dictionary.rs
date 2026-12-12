@@ -146,7 +146,7 @@ pub fn build_deltas(
         .iter()
         .filter(|dictionary| dictionary.hash != content_hash)
     {
-        for coding in DictionaryCoding::PREFERENCE {
+        for coding in DictionaryCoding::ALL {
             let delta = encode_delta(&content, dictionary, coding)
                 .map_err(|source| PathError::new(&dictionary.path, source))?;
             let delta_path =
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(reports.len(), 2);
 
         let old_hash = DictionaryHash::of_content(&old);
-        for coding in DictionaryCoding::PREFERENCE {
+        for coding in DictionaryCoding::ALL {
             let delta_path = directory
                 .path()
                 .join(sidecar_file_name(NEW_NAME, &old_hash, coding));
