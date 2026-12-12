@@ -512,27 +512,19 @@ mod tests {
             .expect("nested entry");
         // One file named twice is read once.
         assert!(Arc::ptr_eq(global.dictionary(), nested.dictionary()));
-        assert_eq!(
-            *global.dictionary().hash(),
-            DictionaryHash::of_content(b"shared template")
-        );
-        let pattern_id = |pattern: &str| {
-            DictionaryHash::of_content(pattern.as_bytes()).to_string()[..16].to_owned()
-        };
+        // SHA-256("shared template"), from `sha256sum`.
+        let content_hash = "0b8ece6c130ec554a1e9e20b5b778df220315fb8a28b5d338c809a7ac9214fe6";
+        assert_eq!(global.dictionary().hash().to_string(), content_hash);
+        // The ids are the first 16 hex digits of SHA-256("/*.html") and
+        // SHA-256("/articles/*").
         assert_eq!(
             global.url(),
-            format!(
-                "/.dictionary/{}-{}",
-                global.dictionary().hash(),
-                pattern_id("/*.html")
-            )
+            format!("/.dictionary/{content_hash}-9778c79b85292da8")
         );
         assert_eq!(
             *nested.link(),
             format!(
-                "</articles/.dictionary/{}-{}>; rel=\"compression-dictionary\"",
-                nested.dictionary().hash(),
-                pattern_id("/articles/*")
+                "</articles/.dictionary/{content_hash}-595dc12b25fff648>; rel=\"compression-dictionary\""
             )
         );
         assert_eq!(nested.use_as_dictionary(), r#"match="/articles/*""#);
@@ -632,24 +624,26 @@ mod tests {
     #[test]
     fn the_url_sits_in_the_patterns_literal_directory() {
         let hash = DictionaryHash::of_content(b"template");
+        // SHA-256("template"), from `sha256sum`.
+        assert_eq!(
+            hash.to_string(),
+            "5cde0f1298f41f7d1c8b907a36992a7a513225a2615bd6e307bf1a9149b06b40"
+        );
         let url = |pattern: &str| dictionary_url(&MatchPattern::parse(pattern).unwrap(), &hash);
-        let id = |pattern: &str| {
-            DictionaryHash::of_content(pattern.as_bytes()).to_string()[..16].to_owned()
-        };
-        for (pattern, directory) in [
-            ("/articles/*", "/articles/"),
-            ("/a/b*", "/a/"),
-            ("/a/*/b/*", "/a/"),
-            ("/*.html", "/"),
-            ("/page", "/"),
+        // Each id is the first 16 hex digits of SHA-256(pattern), from
+        // `printf '%s' <pattern> | sha256sum`.
+        for (pattern, directory, id) in [
+            ("/articles/*", "/articles/", "595dc12b25fff648"),
+            ("/a/b*", "/a/", "0045165e0fe8592a"),
+            ("/a/*/b/*", "/a/", "ae5cb60483dcf1e6"),
+            ("/*.html", "/", "9778c79b85292da8"),
+            ("/page", "/", "c6377dd9ce6a1c2c"),
         ] {
             assert_eq!(
                 url(pattern),
-                format!("{directory}.dictionary/{hash}-{}", id(pattern)),
+                format!("{directory}.dictionary/{hash}-{id}"),
                 "{pattern}"
             );
         }
-        // SHA-256("/articles/*") starts with these 16 hex digits.
-        assert_eq!(id("/articles/*").len(), 16);
     }
 }
