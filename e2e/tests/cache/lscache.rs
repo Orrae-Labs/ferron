@@ -1843,3 +1843,74 @@ async fn test_cache_control_with_a_closed_quote_is_stored() {
         assert_eq!(resp.text().await.unwrap(), "first");
     }
 }
+
+#[tokio::test]
+async fn test_cache_authorized_request_skips_an_entry_without_permission() {
+    // RFC 9111 section 3.5: a request without `Authorization` stores a
+    // `max-age` response, but a request with `Authorization` must not get
+    // it from the cache: it goes to the backend.
+    let ctx = LSCacheTestContext::new("authorized-lookup", STANDARD_RULES_CONFIG).await;
+
+    let resp = ctx
+        .get_with_headers(
+            "/authorized-lookup",
+            &[
+                ("X-Test-Upstream-Cache-Control", "max-age=600"),
+                ("X-Test-Body", "anonymous"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.text().await.unwrap(), "anonymous");
+
+    let resp = ctx
+        .get_with_headers(
+            "/authorized-lookup",
+            &[
+                ("X-Test-Upstream-Cache-Control", "max-age=600"),
+                ("X-Test-Body", "from-backend"),
+                ("Authorization", "Bearer t"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.text().await.unwrap(), "from-backend");
+
+    // The anonymous entry is still there for requests without credentials.
+    let resp = ctx
+        .get_with_headers(
+            "/authorized-lookup",
+            &[
+                ("X-Test-Upstream-Cache-Control", "max-age=600"),
+                ("X-Test-Body", "should-not-appear"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.text().await.unwrap(), "anonymous");
+}
+
+#[tokio::test]
+async fn test_cache_authorized_request_uses_a_public_entry() {
+    let ctx = LSCacheTestContext::new("authorized-public", STANDARD_RULES_CONFIG).await;
+
+    let resp = ctx
+        .get_with_headers(
+            "/authorized-public",
+            &[
+                ("X-Test-Upstream-Cache-Control", "public, max-age=600"),
+                ("X-Test-Body", "shared"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.text().await.unwrap(), "shared");
+
+    let resp = ctx
+        .get_with_headers(
+            "/authorized-public",
+            &[
+                ("X-Test-Upstream-Cache-Control", "public, max-age=600"),
+                ("X-Test-Body", "should-not-appear"),
+                ("Authorization", "Bearer t"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.text().await.unwrap(), "shared");
+}

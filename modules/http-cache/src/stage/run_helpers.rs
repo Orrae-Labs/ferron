@@ -855,6 +855,11 @@ pub(super) async fn run_inverse_handler(
 
     let vary_rule = build_vary_rule(response.headers(), &state.config, &ls_vary, no_vary)?;
     let lsc_cookies = collect_lsc_cookies(response.headers());
+    let answers_authorized = crate::policy::permits_authorized_reuse(
+        response.headers(),
+        ls_control.as_ref(),
+        state.config.litespeed_override_cache_control,
+    );
     let mut response = response;
 
     if decision.store && vary_rule.is_some() {
@@ -918,6 +923,7 @@ pub(super) async fn run_inverse_handler(
                     stale_while_revalidate: decision.stale_while_revalidate,
                     stale_if_error: decision.stale_if_error,
                     must_revalidate: decision.must_revalidate,
+                    answers_authorized,
                 };
                 let (stats, items) = state.store.insert_with_request(
                     stored_entry,

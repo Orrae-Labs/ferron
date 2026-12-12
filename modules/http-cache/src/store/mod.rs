@@ -344,9 +344,19 @@ impl CacheStore {
         );
 
         let now = Instant::now();
+        let has_authorization = headers.contains_key(header::AUTHORIZATION);
         let mut first_stale: Option<(LookupEntry, String, LookupHit)> = None;
         for key in &candidate_keys {
             if let Some(entry) = self.entries.get(key) {
+                // RFC 9111 section 3.5: a shared cache must not use a stored
+                // response for a request with `Authorization` unless the
+                // response allows it. Such a request goes to the origin.
+                if has_authorization
+                    && entry.scope == CacheScope::Public
+                    && !entry.answers_authorized
+                {
+                    continue;
+                }
                 let age = now.saturating_duration_since(entry.created_at);
                 if age <= entry.ttl {
                     return LookupOutcome {
@@ -663,6 +673,11 @@ impl CacheStore {
         entry.stale_while_revalidate = stale_while_revalidate;
         entry.stale_if_error = stale_if_error;
         entry.must_revalidate = must_revalidate;
+        entry.answers_authorized = crate::policy::permits_authorized_reuse(
+            &entry.headers,
+            ls_control.as_ref(),
+            litespeed_override_cache_control,
+        );
 
         let entry2 = entry.clone();
         let replaced = self

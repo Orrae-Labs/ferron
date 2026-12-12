@@ -53,6 +53,9 @@ pub struct StoredEntry {
     pub stale_while_revalidate: Option<Duration>,
     pub stale_if_error: Option<Duration>,
     pub must_revalidate: bool,
+    /// Whether the response may answer a request with `Authorization`
+    /// (RFC 9111 section 3.5). Only checked for public entries.
+    pub answers_authorized: bool,
 }
 
 #[derive(Clone)]

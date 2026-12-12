@@ -245,18 +245,10 @@ pub fn evaluate_response_policy(
         };
     };
 
-    // RFC 9111 section 3.5: a shared cache may store a response to an authorized
-    // request when the response explicitly authorizes shared caching. That
-    // section names must-revalidate, public and s-maxage. proxy-revalidate is
-    // not one of them: it only forbids reusing a stale response without
-    // validation (section 5.2.2.8). When LiteSpeed overrides the policy, only
-    // the LiteSpeed scope directives authorize shared caching; standard
-    // directives are ignored.
-    let shared_cache_authorized = if litespeed_overrides_response_policy {
-        explicit_public
-    } else {
-        explicit_public || standard.shared_cache_permitted
-    };
+    // RFC 9111 section 3.5: a shared cache may store a response to an
+    // authorized request only when the response explicitly authorizes it.
+    let shared_cache_authorized =
+        shared_cache_authorized(&standard, ls_control, litespeed_overrides_response_policy);
 
     if has_authorization && scope == CacheScope::Public && !shared_cache_authorized {
         return ResponseCacheDecision {
@@ -510,6 +502,45 @@ pub(crate) fn choose_ttl(
 /// from the 304 response's headers. This function re-parses Cache-Control (and
 /// optionally LiteSpeed Cache-Control) from the merged headers and returns
 /// the new TTL, stale-while-revalidate, stale-if-error, and must-revalidate.
+/// Whether a stored response may answer a request with `Authorization`
+/// (RFC 9111 section 3.5). A shared cache must not use a stored response
+/// for such a request unless the response has `must-revalidate`, `public`
+/// or `s-maxage`, the same directives that let it store one.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub` would trip `unreachable_pub`; the store and stage modules call it"
+)]
+pub(crate) fn permits_authorized_reuse(
+    headers: &HeaderMap,
+    ls_control: Option<&LiteSpeedCacheControl>,
+    litespeed_override_cache_control: bool,
+) -> bool {
+    let litespeed_overrides = litespeed_override_cache_control
+        && ls_control.is_some_and(LiteSpeedCacheControl::decides_policy);
+    shared_cache_authorized(
+        &parse_standard_cache_control(headers),
+        ls_control,
+        litespeed_overrides,
+    )
+}
+
+/// RFC 9111 section 3.5 names `must-revalidate`, `public` and `s-maxage`.
+/// `proxy-revalidate` is not one of them: it only forbids reusing a stale
+/// response without validation (section 5.2.2.8). When
+/// `X-LiteSpeed-Cache-Control` overrides the policy, only its scope
+/// directives count; standard directives are ignored.
+fn shared_cache_authorized(
+    standard: &StandardCacheControl,
+    ls_control: Option<&LiteSpeedCacheControl>,
+    litespeed_overrides: bool,
+) -> bool {
+    if litespeed_overrides {
+        ls_control.is_some_and(|control| control.public || control.shared)
+    } else {
+        standard.shared_cache_permitted
+    }
+}
+
 pub(crate) fn recalculate_freshness(
     scope: CacheScope,
     headers: &HeaderMap,

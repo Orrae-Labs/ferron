@@ -5,7 +5,7 @@
 //! ```text
 //! u32 total_len      length in bytes of everything after this field
 //! u32 crc32          CRC32 of `kind` + `payload`
-//! u8  kind           0x03 = Put (full entry), 0x02 = Delete (key)
+//! u8  kind           0x04 = Put (full entry), 0x02 = Delete (key)
 //! payload            record-specific body
 //! ```
 //!
@@ -19,6 +19,11 @@
 //! [`DecodedRecord::LegacyPut`] and restore drops them. When a later policy
 //! change again admits less than before, give `Put` a new kind and treat the
 //! previous one as legacy in the same way.
+//!
+//! `0x04` adds one byte after the entry: whether the entry may answer a
+//! request with `Authorization` (RFC 9111 section 3.5). `0x03` has no such
+//! byte, so its entries are restored with that permission off: requests with
+//! `Authorization` go to the origin until the entry is replaced.
 //!
 //! A `Put` payload carries every `StoredEntry` field. `created_at: Instant`
 //! is stored as a Unix epoch millisecond timestamp and re-derived on decode.
@@ -43,7 +48,11 @@ use crate::policy::CacheScope;
 use crate::store::types::{StoredEntry, VaryRule};
 
 /// `Put` admitted under the current cache policy.
-pub const RECORD_PUT: u8 = 0x03;
+const RECORD_PUT: u8 = 0x04;
+/// `Put` admitted under the current policy, without the byte that says
+/// whether the entry may answer a request with `Authorization`. Decoded,
+/// never written.
+const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 /// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
 /// Decoded, never written.
 pub const RECORD_PUT_LEGACY: u8 = 0x01;
@@ -87,6 +96,7 @@ pub enum DecodedRecord {
 pub fn encode_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
     let mut payload = Vec::with_capacity(128 + estimate_entry_bytes(entry));
     encode_entry_payload(&mut payload, key, entry);
+    payload.push(u8::from(entry.answers_authorized));
     frame(RECORD_PUT, &payload)
 }
 
@@ -179,10 +189,17 @@ pub fn decode_next(data: &[u8], pos: usize) -> Result<Option<(DecodedRecord, usi
     }
 
     let record = match kind {
-        RECORD_PUT => {
+        RECORD_PUT | RECORD_PUT_WITHOUT_AUTHORIZED => {
             let mut dec = Decoder::new(payload);
             let key = dec.str()?;
-            let entry = decode_entry(&mut dec)?;
+            let mut entry = decode_entry(&mut dec)?;
+            if kind == RECORD_PUT {
+                entry.answers_authorized = match dec.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(DecodeError::Payload),
+                };
+            }
             if !dec.is_done() {
                 return Err(DecodeError::Payload);
             }
@@ -346,6 +363,7 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         stale_while_revalidate,
         stale_if_error,
         must_revalidate,
+        answers_authorized: false,
     })
 }
 
@@ -587,7 +605,7 @@ mod tests {
 
     use super::{
         decode_next, encode_delete, encode_entry_payload, encode_put, frame, DecodeError,
-        DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY,
+        DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY, RECORD_PUT_WITHOUT_AUTHORIZED,
     };
 
     fn test_entry() -> StoredEntry {
@@ -643,6 +661,7 @@ mod tests {
             stale_while_revalidate: Some(Duration::from_secs(300)),
             stale_if_error: Some(Duration::from_secs(600)),
             must_revalidate: true,
+            answers_authorized: true,
         }
     }
 
@@ -739,15 +758,13 @@ mod tests {
     fn put_without_no_vary_flag_decodes_as_false() {
         // Records written before the `no-vary` flag existed end right after
         // the vary value. They must decode as `no_vary: false` (automatic
-        // vary cookies apply) rather than failing.
+        // vary cookies apply) rather than failing. Such records predate the
+        // `Authorization` byte, so they have the `0x03` kind.
         let entry = test_entry();
-        let mut bytes = encode_put("k", &entry);
-        bytes.truncate(bytes.len() - 1);
-        // Fix the frame length and CRC for the truncated payload.
-        let total_len = (bytes.len() - 4) as u32;
-        bytes[0..4].copy_from_slice(&total_len.to_be_bytes());
-        let crc = crc32fast::hash(&bytes[8..]);
-        bytes[4..8].copy_from_slice(&crc.to_be_bytes());
+        let mut payload = Vec::new();
+        encode_entry_payload(&mut payload, "k", &entry);
+        payload.truncate(payload.len() - 1);
+        let bytes = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload);
 
         let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
         let DecodedRecord::Put { entry: decoded, .. } = record else {
@@ -894,6 +911,43 @@ mod tests {
         encode_entry_payload(&mut payload, "old", &test_entry());
         payload.truncate(payload.len() - 3);
         let blob = frame(RECORD_PUT_LEGACY, &payload);
+        assert_eq!(decode_next(&blob, 0), Err(DecodeError::Payload));
+    }
+
+    #[test]
+    fn put_roundtrip_preserves_the_authorized_permission() {
+        for answers_authorized in [false, true] {
+            let mut entry = test_entry();
+            entry.answers_authorized = answers_authorized;
+            let bytes = encode_put("k", &entry);
+            let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
+            let DecodedRecord::Put { entry: decoded, .. } = record else {
+                panic!("expected Put record");
+            };
+            assert_eq!(decoded.answers_authorized, answers_authorized);
+        }
+    }
+
+    #[test]
+    fn put_without_the_authorized_byte_is_restored_without_the_permission() {
+        let mut payload = Vec::new();
+        encode_entry_payload(&mut payload, "k", &test_entry());
+        let blob = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload);
+        let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
+        let DecodedRecord::Put { entry, .. } = record else {
+            panic!("expected Put record");
+        };
+        assert!(!entry.answers_authorized);
+        assert_eq!(end, blob.len());
+    }
+
+    #[test]
+    fn an_invalid_authorized_byte_is_corruption() {
+        let mut blob = encode_put("k", &test_entry());
+        let last = blob.len() - 1;
+        blob[last] = 2;
+        let crc = crc32fast::hash(&blob[8..]);
+        blob[4..8].copy_from_slice(&crc.to_be_bytes());
         assert_eq!(decode_next(&blob, 0), Err(DecodeError::Payload));
     }
 

@@ -652,6 +652,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         stale_while_revalidate: Some(Duration::from_secs(10)),
         stale_if_error: None,
         must_revalidate: false,
+        answers_authorized: true,
     };
     store.insert_with_request(
         entry.clone(),

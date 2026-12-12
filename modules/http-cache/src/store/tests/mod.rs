@@ -60,5 +60,6 @@ fn stored_entry(base_key: &str, scope: CacheScope, body: &str, vary: VaryRule) -
         stale_while_revalidate: None,
         stale_if_error: None,
         must_revalidate: false,
+        answers_authorized: true,
     }
 }

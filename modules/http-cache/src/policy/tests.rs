@@ -1149,3 +1149,22 @@ fn an_unclosed_quote_in_a_request_revalidates_and_stores_nothing() {
     assert!(!policy.allow_store);
     assert_eq!(policy.reason, "request-revalidation");
 }
+
+#[test]
+fn only_section_3_5_directives_permit_answering_an_authorized_request() {
+    for (value, permitted) in [
+        (&b"public, max-age=60"[..], true),
+        (b"max-age=60, must-revalidate", true),
+        (b"s-maxage=60", true),
+        (b"max-age=60", false),
+        (b"max-age=60, proxy-revalidate", false),
+        (b"public=yes, max-age=60", false),
+    ] {
+        assert_eq!(
+            permits_authorized_reuse(&response_with(&[value]), None, false),
+            permitted,
+            "{}",
+            String::from_utf8_lossy(value)
+        );
+    }
+}

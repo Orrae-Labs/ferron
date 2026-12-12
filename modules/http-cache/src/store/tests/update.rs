@@ -681,3 +681,111 @@ fn vary_value_partitions_stored_variants() {
         Some(bytes::Bytes::from_static(b"desktop-body"))
     );
 }
+
+fn authorized_request() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer t"),
+    );
+    headers
+}
+
+fn serves(
+    store: &CacheStore,
+    base_key: &str,
+    headers: &HeaderMap,
+    private_key: Option<&str>,
+) -> bool {
+    store
+        .lookup(
+            base_key,
+            headers,
+            &AHashMap::default(),
+            private_key,
+            &FxHashMap::default(),
+        )
+        .entry
+        .is_some()
+}
+
+#[test]
+fn an_authorized_request_uses_a_public_entry_only_with_permission() {
+    // RFC 9111 section 3.5: without `public`, `must-revalidate` or
+    // `s-maxage`, a stored response must not answer a request with
+    // `Authorization`, even when a request without it stored the response.
+    for answers_authorized in [false, true] {
+        let store = CacheStore::new(4);
+        let base_key = "https://example.com/page";
+        let mut entry = stored_entry(base_key, CacheScope::Public, "body", VaryRule::default());
+        entry.answers_authorized = answers_authorized;
+        store.insert_with_request(
+            entry,
+            None,
+            &HeaderMap::new(),
+            &AHashMap::default(),
+            &FxHashMap::default(),
+        );
+        assert!(serves(&store, base_key, &HeaderMap::new(), None));
+        assert_eq!(
+            serves(&store, base_key, &authorized_request(), None),
+            answers_authorized
+        );
+    }
+}
+
+#[test]
+fn an_authorized_request_still_uses_its_own_private_entry() {
+    let store = CacheStore::new(4);
+    let base_key = "https://example.com/account";
+    let mut entry = stored_entry(base_key, CacheScope::Private, "mine", VaryRule::default());
+    entry.answers_authorized = false;
+    store.insert_with_request(
+        entry,
+        Some("user=1"),
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+    assert!(serves(
+        &store,
+        base_key,
+        &authorized_request(),
+        Some("user=1")
+    ));
+}
+
+#[test]
+fn revalidation_recomputes_the_authorized_permission() {
+    let store = CacheStore::new(4);
+    let base_key = "https://example.com/page";
+    let key = "https://example.com/page\nscope=public";
+    let mut entry = stored_entry(base_key, CacheScope::Public, "body", VaryRule::default());
+    let mut headers = HeaderMap::new();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
+    entry.headers = Arc::new(headers);
+    entry.answers_authorized = false;
+    store.insert_with_request(
+        entry,
+        None,
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+    assert!(!serves(&store, base_key, &authorized_request(), None));
+
+    // A 304 that now says `public` grants the permission.
+    let mut not_modified = HeaderMap::new();
+    not_modified.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=60"),
+    );
+    store.update_entry_headers_by_key(key, not_modified, false);
+    assert!(serves(&store, base_key, &authorized_request(), None));
+
+    // One that drops it again takes it away.
+    let mut not_modified = HeaderMap::new();
+    not_modified.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
+    store.update_entry_headers_by_key(key, not_modified, false);
+    assert!(!serves(&store, base_key, &authorized_request(), None));
+}

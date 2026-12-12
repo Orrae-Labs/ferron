@@ -265,7 +265,7 @@ Ferron stores each zone under `<persist dir>/<zone>`. Global zones use `global`,
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferron replays the snapshot and then the journal.
 
-Each stored entry records which version of the cache rules admitted it. When an upgrade makes those rules stricter, Ferron drops the entries that older rules admitted, because it can't re-check them: the stored record doesn't say whether the original request carried `Authorization`. The cache refills from the origin, and the startup log reports how many entries were dropped. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
+Each stored entry records which version of the cache rules admitted it. When an upgrade makes those rules stricter, Ferron drops the entries that older rules admitted, because it can't re-check them: the stored record doesn't say whether the original request carried `Authorization`. The cache refills from the origin, and the startup log reports how many entries were dropped. Entries written before Ferron recorded whether an entry may answer a request with `Authorization` are kept, without that permission: such requests go to the origin until the entry is replaced. Downgrading Ferron with a newer persistence directory stops the replay at the first newer record and logs a corruption warning, so delete the directory when you downgrade.
 
 Settings apply per zone in this order:
 
@@ -349,6 +349,7 @@ Host: example.com
 - A private response with no client identity is served uncached and not stored. Clients behind the same public IP do not share private data.
 - The private cache key uses at most 8 cookie components and truncates each cookie value to 256 characters. This bounds the key space against arbitrary session cookies.
 - Ferron stores a public response to a request with an `Authorization` header only when the response has `must-revalidate`, `public` or `s-maxage`, the directives RFC 9111 section 3.5 lists. A bare `max-age` does not allow it, and neither does `proxy-revalidate`, which only restricts reuse once the response is stale.
+- The same rule applies when reading the cache. A request with `Authorization` gets a stored public response only when that response has `must-revalidate`, `public` or `s-maxage`, even when a request without `Authorization` stored it. Otherwise the request goes to the origin and the stored response stays for other requests. A `304 Not Modified` that revalidates an entry can grant or remove this permission.
 
 ### Stale-while-revalidate
 

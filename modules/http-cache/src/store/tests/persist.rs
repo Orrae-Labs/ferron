@@ -126,9 +126,12 @@ fn round_trip_restores_inserted_entries() {
 }
 
 /// Re-frame a current `Put` with the legacy kind byte, as a release before
-/// the policy fixes wrote it.
+/// the policy fixes wrote it: without the trailing `Authorization` byte.
 fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
     let mut blob = encode_put(key, entry);
+    blob.truncate(blob.len() - 1);
+    let total_len = u32::try_from(blob.len() - 4).unwrap();
+    blob[0..4].copy_from_slice(&total_len.to_be_bytes());
     blob[8] = RECORD_PUT_LEGACY;
     let crc = crc32fast::hash(&blob[8..]);
     blob[4..8].copy_from_slice(&crc.to_be_bytes());
@@ -509,6 +512,7 @@ fn public_entry() -> StoredEntry {
         stale_while_revalidate: None,
         stale_if_error: None,
         must_revalidate: false,
+        answers_authorized: true,
     }
 }
 
