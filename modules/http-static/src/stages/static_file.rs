@@ -940,9 +940,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
                 .unwrap_or_else(|| request.uri())
                 .path();
             if let Some(pattern) = MatchPattern::for_request_path(request_path) {
-                if let Ok(value) = HeaderValue::from_str(&pattern.use_as_dictionary_value()) {
-                    builder = builder.header(USE_AS_DICTIONARY, value);
-                }
+                builder = builder.header(USE_AS_DICTIONARY, pattern.use_as_dictionary_value());
             }
         }
 
