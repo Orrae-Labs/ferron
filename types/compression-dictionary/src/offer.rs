@@ -44,8 +44,7 @@ impl OfferRefusal {
 /// `Access-Control-Allow-Origin`, which a caller may only know later.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncheckedOffer {
-    hash: DictionaryHash,
-    codings: Vec<DictionaryCoding>,
+    offer: DictionaryOffer,
     sec_fetch_site: Option<HeaderValue>,
     sec_fetch_mode: Option<HeaderValue>,
     origin: Option<HeaderValue>,
@@ -124,13 +123,10 @@ fn checked_offer(
         .filter_map(|value| value.to_str().ok())
         .collect::<Vec<_>>()
         .join(",");
-    let codings = accepted_dictionary_codings(&accept_encoding);
-    if codings.is_empty() {
-        return Err(OfferRefusal::EncodingNotAccepted);
-    }
+    let offer = DictionaryOffer::new(hash, accepted_dictionary_codings(&accept_encoding))
+        .ok_or(OfferRefusal::EncodingNotAccepted)?;
     Ok(UncheckedOffer {
-        hash,
-        codings,
+        offer,
         sec_fetch_site: headers.get(SEC_FETCH_SITE).cloned(),
         sec_fetch_mode: headers.get(SEC_FETCH_MODE).cloned(),
         origin: headers.get(header::ORIGIN).cloned(),
@@ -160,13 +156,13 @@ impl UncheckedOffer {
         {
             return Err(OfferRefusal::CrossOrigin);
         }
-        DictionaryOffer::new(self.hash, self.codings).ok_or(OfferRefusal::EncodingNotAccepted)
+        Ok(self.offer)
     }
 
     /// The dictionary the client holds.
     #[must_use]
     pub const fn hash(&self) -> &DictionaryHash {
-        &self.hash
+        self.offer.hash()
     }
 }
 
