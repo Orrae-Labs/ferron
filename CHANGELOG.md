@@ -46,6 +46,7 @@
 #### Precompression utility
 
 - **`ferron-precompress` with overlapping arguments**: arguments such as `dist dist/app.js` listed a file twice, and two threads truncated and wrote its `.gz`, `.deflate`, `.br` and `.zst` sidecars at the same time, which could leave a corrupt sidecar. Each file is now compressed once, keyed by where its sidecars go, so a symbolic link to a file still gets sidecars of its own. A file whose directory cannot be resolved stops the run with an error instead of being keyed as spelled.
+- **`ferron-precompress` with a closed standard output**: when standard output was closed, for example `ferron-precompress dist | head -1` after `head` exits, the first progress line panicked with "failed printing to stdout" and exited with status 101 before any asset was compressed. The progress lines now stop and the assets are still compressed.
 
 #### HTTP cache
 
