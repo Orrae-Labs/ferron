@@ -690,6 +690,10 @@ fn stale_dictionary_delta_is_served_only_for_the_same_available_dictionary() {
         "delta-against-first",
         vary_on(&["accept-encoding", "available-dictionary"]),
     );
+    // The store reads the clock itself, so the entry is made stale by
+    // backdating it: expired 1 second ago, inside a 60-second
+    // stale-while-revalidate window. The test holds while it runs in under
+    // 59 seconds.
     entry.ttl = Duration::ZERO;
     entry.created_at = Instant::now()
         .checked_sub(Duration::from_secs(1))
