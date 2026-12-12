@@ -184,13 +184,19 @@ fn authorization_rejected_when_litespeed_overrides_and_standard_must_revalidate(
         HeaderValue::from_static("must-revalidate, max-age=3600"),
     );
     // Under override, the standard directives are ignored; the LS control
-    // does not authorize shared caching, so the authorized response is rejected.
+    // decides the lifetime but does not authorize shared caching, so the
+    // authorized response is rejected. (An LS control that decides nothing
+    // does not override at all; see
+    // `an_unusable_litespeed_field_keeps_the_standard_restrictions`.)
     let decision = evaluate_response_policy(
         StatusCode::OK,
         &headers,
         true,
         false,
-        Some(&LiteSpeedCacheControl::default()),
+        Some(&LiteSpeedCacheControl {
+            max_age: Some(Duration::from_secs(60)),
+            ..LiteSpeedCacheControl::default()
+        }),
         true,
     );
     assert!(!decision.store);
@@ -775,4 +781,49 @@ fn recalculate_freshness_must_revalidate_without_lifetime_keeps_zero_ttl() {
         recalculate_freshness(CacheScope::Public, &headers, None, false);
     assert_eq!(ttl, Duration::ZERO);
     assert!(must_revalidate);
+}
+
+#[test]
+fn an_unusable_litespeed_field_keeps_the_standard_restrictions() {
+    // With the override enabled, a LiteSpeed field that decides nothing must
+    // not replace the origin's `private` or `no-store`.
+    for ls_line in [&b"\xff\xfe"[..], b"esi=on", b"no-vary", b"max-age=soon"] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=60"),
+        );
+        headers.insert(
+            crate::lscache::LS_CACHE_CONTROL,
+            HeaderValue::from_bytes(ls_line).unwrap(),
+        );
+        let ls_control = crate::lscache::parse_litespeed_cache_control(&headers);
+        let decision = evaluate_response_policy(
+            StatusCode::OK,
+            &headers,
+            false,
+            false,
+            ls_control.as_ref(),
+            true,
+        );
+        assert_eq!(decision.scope, Some(CacheScope::Private), "{ls_line:?}");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            crate::lscache::LS_CACHE_CONTROL,
+            HeaderValue::from_bytes(ls_line).unwrap(),
+        );
+        let ls_control = crate::lscache::parse_litespeed_cache_control(&headers);
+        let decision = evaluate_response_policy(
+            StatusCode::OK,
+            &headers,
+            false,
+            false,
+            ls_control.as_ref(),
+            true,
+        );
+        assert!(!decision.store, "{ls_line:?}");
+        assert_eq!(decision.reason, "response-no-store");
+    }
 }

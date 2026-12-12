@@ -394,7 +394,7 @@ Ferron reads these response headers from upstream applications and origin handle
 | `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferron converts it to `Set-Cookie` before sending the response.                                                              |
 | `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferron sets this header itself when enabled and ignores origin values.                                                       |
 
-`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`.
+`X-LiteSpeed-Cache-Control` accepts LSCache-style directives such as `public`, `private`, `max-age`, `s-maxage`, `no-cache`, `no-store`, and `no-vary`. As in LiteSpeed, directive names are case-insensitive. `max-age` and `s-maxage` take a whole number of seconds, optionally quoted, and other values are ignored. The LiteSpeed headers are plain comma-separated lists, with `;` between the parts of `X-LiteSpeed-Purge`. An element that is not valid UTF-8 is skipped on its own. With `litespeed_override_cache_control`, the override applies only when `X-LiteSpeed-Cache-Control` holds a directive that sets scope, storage or lifetime: `public`, `private`, `shared`, `no-cache`, `no-store`, `max-age` or `s-maxage`. Otherwise the standard rules, including `private` and `no-store`, still apply.
 
 `X-LiteSpeed-Vary: value=<name>` varies on the request variable `<name>`, resolved per request and empty when unset. Populate it with `set_var`, which runs before cache lookup:
 

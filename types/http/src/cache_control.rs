@@ -113,6 +113,41 @@ impl Directive<'_> {
     pub const fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name.as_bytes())
     }
+
+    /// The argument, a token as sent or a quoted string with quoted-pairs
+    /// unescaped. `None` when the directive was sent without `=`.
+    #[must_use]
+    pub fn argument(&self) -> Option<&[u8]> {
+        self.argument.as_deref()
+    }
+
+    /// The argument as `delta-seconds` (RFC 9111 section 1.2.2), from either
+    /// the token or the quoted-string form. `None` when there is no argument
+    /// or it is not `1*DIGIT`. A value too large to represent becomes
+    /// 2147483648 (2^31).
+    #[must_use]
+    pub fn delta_seconds(&self) -> Option<u64> {
+        delta_seconds(self.argument()?)
+    }
+}
+
+/// The value of a `delta-seconds` argument (RFC 9111 section 1.2.2):
+/// `1*DIGIT`, so no sign, space or fraction. A value too large to
+/// represent becomes 2147483648 (2^31), as that section requires.
+#[must_use]
+pub fn delta_seconds(argument: &[u8]) -> Option<u64> {
+    const CAP: u64 = 2_147_483_648;
+    if argument.is_empty() || !argument.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut seconds: u64 = 0;
+    for digit in argument {
+        seconds = seconds
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(u64::from(*digit - b'0')))
+            .map_or(CAP, |value| value.min(CAP));
+    }
+    Some(seconds)
 }
 
 struct Parser<'a> {
