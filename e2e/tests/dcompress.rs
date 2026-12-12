@@ -309,3 +309,93 @@ async fn test_dynamic_compression_passes_partial_content_through() {
     ferron.stop().await.unwrap();
     backend.stop().await.unwrap();
 }
+
+/// A client revalidating a compressed response from a proxied backend
+/// sends the compressed ETag. The backend gets its own ETag back, answers
+/// `304 Not Modified`, and the client gets the compressed ETag again.
+#[tokio::test]
+async fn test_dynamic_compression_revalidates_through_the_backend() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let network = "e2e-test-dcompress-revalidate";
+    let backend = common::build_backend_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(3000))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(3000))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network(network)
+        .with_hostname("backend")
+        .start()
+        .await
+        .unwrap();
+
+    let mut config_file = common::create_temp_file();
+    config_file
+        .as_file_mut()
+        .write_all(
+            br#"
+*:80 {
+  dynamic_compressed
+  proxy "http://backend:3000"
+}
+"#,
+        )
+        .unwrap();
+    let ferron: ContainerAsync<GenericImage> = common::build_ferron_image()
+        .await
+        .unwrap()
+        .with_exposed_port(ContainerPort::Tcp(80))
+        .with_wait_for(WaitFor::Http(Box::new(
+            HttpWaitStrategy::new("/")
+                .with_port(ContainerPort::Tcp(80))
+                .with_response_matcher(|_| true),
+        )))
+        .with_network(network)
+        .with_mount(Mount::bind_mount(
+            config_file.path().to_string_lossy(),
+            "/etc/ferron.conf",
+        ))
+        .start()
+        .await
+        .unwrap();
+    let port = ferron
+        .get_host_port_ipv4(ContainerPort::Tcp(80))
+        .await
+        .unwrap();
+    let url = format!("http://localhost:{port}/cache-etag?id=dcompress-revalidate");
+    let client = reqwest::Client::new();
+
+    let response = client
+        .get(&url)
+        .header("Accept-Encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let etag = response.headers()["etag"].clone();
+    assert_eq!(etag, "W/\"v1-dynamic-gzip\"");
+
+    let response = client
+        .get(&url)
+        .header("Accept-Encoding", "gzip")
+        .header("If-None-Match", etag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()["etag"], etag);
+    let vary = response.headers()["vary"].to_str().unwrap();
+    assert!(
+        vary.split(',')
+            .any(|name| name.trim().eq_ignore_ascii_case("accept-encoding")),
+        "Vary: {vary}"
+    );
+
+    ferron.stop().await.unwrap();
+    backend.stop().await.unwrap();
+}

@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
-use ferron_http::entity_tag::{self, EntityTag};
+use ferron_http::entity_tag::{self, EntityTag, EntityTagCondition};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use ferron_http::{HttpContext, HttpResponse};
@@ -154,10 +154,28 @@ impl Compression {
     }
 }
 
+/// The codings that change the body, each with its entity tag suffix.
+const ENCODED: [Compression; 4] = [
+    Compression::Zstd,
+    Compression::Brotli,
+    Compression::Gzip,
+    Compression::Deflate,
+];
+
+/// A tag from `If-None-Match` that Ferron gave a compressed response,
+/// mapped back to the backend tag it was made from.
+struct RevalidatedTag {
+    backend_opaque: Vec<u8>,
+    compression: Compression,
+}
+
 /// State captured during `run()` and used in `run_inverse()`.
 pub(crate) struct CapturedState {
     pub(crate) accept_encoding: Option<String>,
     pub(crate) user_agent: Option<String>,
+    /// The tags `run()` mapped back in `If-None-Match`, so a 304 can carry
+    /// the compressed tag again.
+    revalidated: Vec<RevalidatedTag>,
 }
 
 struct CapturedStateKey;
@@ -222,9 +240,14 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         let compression_enabled = ctx.configuration.get_flag("dynamic_compressed", true);
 
         if compression_enabled {
+            let revalidated = ctx
+                .req
+                .as_mut()
+                .map_or_else(Vec::new, |request| map_if_none_match(request.headers_mut()));
             ctx.extensions.insert::<CapturedStateKey>(CapturedState {
                 accept_encoding,
                 user_agent,
+                revalidated,
             });
         }
 
@@ -265,6 +288,12 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
         // 304 means HTTP response is cached, and should not be compressed either
         if response.status() == http::StatusCode::NOT_MODIFIED {
+            let mut response = response;
+            restore_revalidated_tag(
+                response.headers_mut(),
+                &state.revalidated,
+                determine_compression(state.accept_encoding.as_deref()),
+            );
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
         }
@@ -385,6 +414,103 @@ fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some([b"W/\"", tag.opaque(), suffix.as_bytes(), b"\""].concat())
+}
+
+/// Maps each tag in `If-None-Match` that Ferron gave a compressed response,
+/// such as `W/"v1-dynamic-gzip"`, back to the backend's tag, `W/"v1"`, and
+/// returns what it mapped.
+///
+/// The backend only knows its own tag, so without this it never answers a
+/// revalidation of a compressed response with 304. `If-None-Match` uses
+/// weak comparison (RFC 9110 section 13.1.2), so `W/"v1"` matches the
+/// backend's `"v1"`. Ferron's tags are always weak, so a strong tag is not
+/// one of them and is left alone, as is a value that is not a tag list.
+fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
+    let mut revalidated = Vec::new();
+    let mapped = {
+        let Ok(Some(EntityTagCondition::Tags(tags))) =
+            EntityTagCondition::parse_lines(headers.get_all(header::IF_NONE_MATCH))
+        else {
+            return revalidated;
+        };
+        let mut elements = Vec::with_capacity(tags.len());
+        for tag in &tags {
+            let found = backend_tag(tag);
+            elements.push(found.as_ref().map_or_else(
+                || {
+                    let weak: &[u8] = if tag.is_weak() { b"W/" } else { b"" };
+                    [weak, b"\"", tag.opaque(), b"\""].concat()
+                },
+                |found| [b"W/\"", found.backend_opaque.as_slice(), b"\""].concat(),
+            ));
+            revalidated.extend(found);
+        }
+        elements.join(&b", "[..])
+    };
+    if revalidated.is_empty() {
+        return revalidated;
+    }
+    // Every byte is `etagc` or one of `W/", `, all valid in a header value,
+    // so this succeeds. If it did not, the field would stay as sent.
+    http::HeaderValue::from_bytes(&mapped).map_or_else(
+        |_invalid| Vec::new(),
+        |value| {
+            headers.insert(header::IF_NONE_MATCH, value);
+            revalidated
+        },
+    )
+}
+
+/// The backend tag and coding of `tag`, when `tag` is a weak tag Ferron
+/// made by adding a coding's suffix.
+fn backend_tag(tag: &EntityTag<'_>) -> Option<RevalidatedTag> {
+    if !tag.is_weak() {
+        return None;
+    }
+    ENCODED.into_iter().find_map(|compression| {
+        let suffix = compression.etag_suffix()?;
+        let backend_opaque = tag.opaque().strip_suffix(suffix.as_bytes())?;
+        Some(RevalidatedTag {
+            backend_opaque: backend_opaque.to_vec(),
+            compression,
+        })
+    })
+}
+
+/// Gives a backend 304 for a mapped tag the compressed tag and `Vary` a
+/// 200 would have had (RFC 9110 section 15.4.5). When the client sent
+/// tags for several codings, the one Ferron would choose now wins.
+fn restore_revalidated_tag(
+    headers: &mut http::HeaderMap,
+    revalidated: &[RevalidatedTag],
+    preferred: Compression,
+) {
+    let restored = {
+        let Some(current) = headers
+            .get(header::ETAG)
+            .and_then(|value| EntityTag::parse(value.as_bytes()))
+        else {
+            return;
+        };
+        let mut matching = revalidated
+            .iter()
+            .filter(|tag| tag.backend_opaque == current.opaque());
+        let Some(first) = matching.next() else {
+            return;
+        };
+        let chosen = std::iter::once(first)
+            .chain(matching)
+            .find(|tag| tag.compression == preferred)
+            .unwrap_or(first);
+        chosen.compression.etag_suffix().and_then(|suffix| {
+            let opaque = [current.opaque(), suffix.as_bytes()].concat();
+            http::HeaderValue::from_bytes(&[b"W/\"", opaque.as_slice(), b"\""].concat()).ok()
+        })
+    };
+    if let Some(restored) = restored {
+        headers.insert(header::ETAG, restored);
+        update_vary_header(headers);
+    }
 }
 
 /// Check if the client has known broken HTTP compression handling.
