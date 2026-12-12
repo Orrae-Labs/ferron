@@ -206,6 +206,8 @@ The static file stage sets these attributes on its `ferron.stage.static_file` sp
 | `sidecar_not_a_file` | Something other than a file has the delta's name. |
 | `unreadable_sidecar` | The delta exists but could not be opened or read, for example because of its permissions or a refused symbolic link. |
 | `stale_sidecar`         | The delta is older than the file.                                               |
+| `unknown_modification_time` | The file's or the delta's modification time could not be read, so Ferron cannot tell whether the delta is stale. |
+| `asset_name_not_utf8` | The file name is not valid UTF-8, so Ferron cannot build the delta's name. |
 | `header_mismatch`       | The delta's header does not name the offered hash.                              |
 
 The directory listing stage sets these attributes on its `ferron.stage.directory_listing` span.

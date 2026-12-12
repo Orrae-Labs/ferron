@@ -27,8 +27,13 @@ pub(super) enum SkipReason {
     /// The sidecar exists but could not be opened or read, for example
     /// because of its permissions or a refused symbolic link.
     Unreadable,
-    /// The sidecar is older than the asset, or a timestamp is unreadable.
+    /// The sidecar is older than the asset.
     StaleSidecar,
+    /// The asset's or the sidecar's modification time could not be read,
+    /// so freshness cannot be checked.
+    UnknownModificationTime,
+    /// The asset's file name is not UTF-8, so no sidecar name can be built.
+    AssetNameNotUtf8,
     /// The sidecar's header does not name the offered hash.
     HeaderMismatch,
 }
@@ -42,6 +47,8 @@ impl SkipReason {
             Self::NotAFile => "sidecar_not_a_file",
             Self::Unreadable => "unreadable_sidecar",
             Self::StaleSidecar => "stale_sidecar",
+            Self::UnknownModificationTime => "unknown_modification_time",
+            Self::AssetNameNotUtf8 => "asset_name_not_utf8",
             Self::HeaderMismatch => "header_mismatch",
         }
     }
@@ -92,8 +99,11 @@ pub(super) async fn open_delta(
     asset_modified: Option<SystemTime>,
     request: &DictionaryOffer,
 ) -> Result<SelectedDelta, SkipReason> {
-    let Some(file_name) = asset_path.file_name().and_then(|name| name.to_str()) else {
+    let Some(file_name) = asset_path.file_name() else {
         return Err(SkipReason::NoSidecar);
+    };
+    let Some(file_name) = file_name.to_str() else {
+        return Err(SkipReason::AssetNameNotUtf8);
     };
     let mut reason = SkipReason::NoSidecar;
     for &coding in request.codings() {
@@ -144,11 +154,11 @@ async fn open_sidecar(
     if !metadata.is_file() {
         return Err(SkipReason::NotAFile);
     }
-    let fresh = match (metadata.modified().ok(), asset_modified) {
-        (Some(sidecar_modified), Some(asset_modified)) => sidecar_modified >= asset_modified,
-        (None, _) | (_, None) => false,
+    let (Some(sidecar_modified), Some(asset_modified)) = (metadata.modified().ok(), asset_modified)
+    else {
+        return Err(SkipReason::UnknownModificationTime);
     };
-    if !fresh {
+    if sidecar_modified < asset_modified {
         return Err(SkipReason::StaleSidecar);
     }
     let header = read_prefix(&file, coding.header_len()).await?;
@@ -274,6 +284,11 @@ mod tests {
             (SkipReason::NotAFile, "sidecar_not_a_file"),
             (SkipReason::Unreadable, "unreadable_sidecar"),
             (SkipReason::StaleSidecar, "stale_sidecar"),
+            (
+                SkipReason::UnknownModificationTime,
+                "unknown_modification_time",
+            ),
+            (SkipReason::AssetNameNotUtf8, "asset_name_not_utf8"),
             (SkipReason::HeaderMismatch, "header_mismatch"),
         ] {
             assert_eq!(reason.as_str(), value);
@@ -501,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_asset_time_makes_every_sidecar_stale() {
+    fn an_unknown_asset_time_is_its_own_reason() {
         run(|fixture| async move {
             fixture.write_sidecar(DictionaryCoding::Zstandard, &rfc_hash());
             let request = DictionaryOffer::new(rfc_hash(), ZSTANDARD.to_vec()).unwrap();
@@ -513,7 +528,43 @@ mod tests {
                 &request,
             )
             .await;
-            assert_eq!(opened.err(), Some(SkipReason::StaleSidecar));
+            assert_eq!(opened.err(), Some(SkipReason::UnknownModificationTime));
+            // Control: with the asset's time the same sidecar is used.
+            assert!(fixture.open(ZSTANDARD).await.is_ok());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_asset_name_is_its_own_reason() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        run(|fixture| async move {
+            let request = DictionaryOffer::new(rfc_hash(), ZSTANDARD.to_vec()).unwrap();
+            let asset = fixture
+                .dir
+                .path()
+                .join(std::ffi::OsStr::from_bytes(b"app.\xff.3f9a1c2b.js"));
+            let opened = open_delta(
+                &asset,
+                fixture.dir.path(),
+                SymlinkMode::On,
+                fixture.asset_modified(),
+                &request,
+            )
+            .await;
+            assert_eq!(opened.err(), Some(SkipReason::AssetNameNotUtf8));
+            // Control: a UTF-8 name with no sidecar is only missing one.
+            let asset = fixture.dir.path().join("app.0c1d2e3f.js");
+            let opened = open_delta(
+                &asset,
+                fixture.dir.path(),
+                SymlinkMode::On,
+                fixture.asset_modified(),
+                &request,
+            )
+            .await;
+            assert_eq!(opened.err(), Some(SkipReason::NoSidecar));
         });
     }
 
