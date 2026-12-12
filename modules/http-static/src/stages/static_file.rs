@@ -488,11 +488,11 @@ impl Stage<HttpFileContext> for StaticFileStage {
                         .status(StatusCode::NOT_MODIFIED)
                         .header(header::ETAG, construct_etag(&opaque, None, true))
                         .header(header::VARY, vary_header);
-                    if let Some(cc) = cache_control
+                    if let Some(cache_control_value) = cache_control
                         .as_deref()
-                        .and_then(|cc| HeaderValue::from_str(cc).ok())
+                        .and_then(|text| HeaderValue::from_str(text).ok())
                     {
-                        builder = builder.header(header::CACHE_CONTROL, cc);
+                        builder = builder.header(header::CACHE_CONTROL, cache_control_value);
                     }
                     let Ok(response) =
                         builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
