@@ -333,7 +333,11 @@ fn decode(token: &str, body: &[u8], dictionary: &[u8], hash: &[u8]) -> Vec<u8> {
             assert_eq!(header_hash, hash);
             let mut decoder =
                 zstd::stream::read::Decoder::with_ref_prefix(stream, dictionary).unwrap();
-            decoder.window_log_max(27).unwrap();
+            // RFC 9842 section 5: the window must be below 8 MB for a
+            // dictionary of at most 6.4 MB, such as the 64 KiB one here.
+            // 2^22 is the largest power of two below 8,000,000.
+            assert!(dictionary.len() <= 6_400_000);
+            decoder.window_log_max(22).unwrap();
             decoder.read_to_end(&mut out).unwrap();
         }
         "dcb" => {
