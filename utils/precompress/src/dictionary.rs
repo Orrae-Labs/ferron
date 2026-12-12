@@ -568,7 +568,7 @@ fn encode_delta(
         DictionaryCoding::Brotli => {
             let params = brotli::enc::BrotliEncoderParams {
                 quality: BROTLI_DELTA_QUALITY,
-                lgwin: brotli_lgwin(dictionary_len, content_len)?,
+                lgwin: i32::from(brotli_window_log(dictionary_len, content_len)),
                 ..brotli::enc::BrotliEncoderParams::default()
             };
             let mut input_buffer = [0_u8; 4096];
@@ -609,16 +609,6 @@ fn encode_delta(
 /// builds for.
 fn byte_count(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
-}
-
-/// [`brotli_window_log`] as the `i32` that brotli's encoder takes.
-fn brotli_lgwin(dictionary_len: u64, content_len: u64) -> io::Result<i32> {
-    i32::try_from(brotli_window_log(dictionary_len, content_len)).map_err(|_out_of_range| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "brotli window log does not fit in i32",
-        )
-    })
 }
 
 /// Writes to a temporary file in the same directory, then renames it, so a

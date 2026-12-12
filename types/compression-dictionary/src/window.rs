@@ -4,7 +4,7 @@
 const ZSTD_MIN_WINDOW_LOG: u32 = 10;
 /// Smallest and largest Brotli window log (RFC 7932 section 9.1). 24 also
 /// keeps the window within the 16 MB that RFC 9842 section 4 allows.
-const BROTLI_WINDOW_LOG: std::ops::RangeInclusive<u32> = 10..=24;
+const BROTLI_WINDOW_LOG: std::ops::RangeInclusive<u8> = 10..=24;
 
 /// RFC 9842 section 5 sizes the `dcz` window limit in "MB" without saying
 /// whether that is 10^6 or 2^20 bytes. The window must be strictly below the
@@ -31,12 +31,17 @@ pub fn zstd_window_log(dictionary_len: u64, content_len: u64) -> u32 {
         .clamp(ZSTD_MIN_WINDOW_LOG, largest_allowed)
 }
 
-/// The Brotli window log (`lgwin`) for a `dcb` delta: large enough for the
-/// dictionary plus the content, within Brotli's 10 to 24.
+/// The Brotli window log (`lgwin`) for a `dcb` delta: the smallest from 10
+/// to 24 that covers the dictionary plus the content, or 24 when none
+/// does. A `u8`, so it converts to the encoder's `i32` without a check.
 #[must_use]
-pub fn brotli_window_log(dictionary_len: u64, content_len: u64) -> u32 {
-    ceil_log2(dictionary_len.saturating_add(content_len))
-        .clamp(*BROTLI_WINDOW_LOG.start(), *BROTLI_WINDOW_LOG.end())
+pub fn brotli_window_log(dictionary_len: u64, content_len: u64) -> u8 {
+    let total = dictionary_len.saturating_add(content_len);
+    let largest = *BROTLI_WINDOW_LOG.end();
+    BROTLI_WINDOW_LOG
+        .into_iter()
+        .find(|&window_log| total <= 1_u64 << window_log)
+        .unwrap_or(largest)
 }
 
 /// The smallest `n` with `2^n >= value`; 0 for 0 and 1.
@@ -67,6 +72,9 @@ mod tests {
         assert_eq!(brotli_window_log(300 * 1024, 300 * 1024), 20);
         // Exactly a power of two fits without rounding up.
         assert_eq!(zstd_window_log(MIB / 2, MIB / 2), 20);
+        assert_eq!(brotli_window_log(MIB / 2, MIB / 2), 20);
+        // One byte more needs the next power of two.
+        assert_eq!(brotli_window_log(MIB / 2, MIB / 2 + 1), 21);
     }
 
     #[test]
