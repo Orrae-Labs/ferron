@@ -1,9 +1,5 @@
 //! A parser for `Cache-Control` field values (RFC 9111 section 5.2).
 //!
-//! It also reads `Pragma`. RFC 9111 section 5.4 deprecates that field and no
-//! longer gives it a grammar; its one directive in use, `no-cache`, has the
-//! form of a cache directive, so the same parser reads it.
-//!
 //! ```text
 //! Cache-Control   = #cache-directive
 //! cache-directive = token [ "=" ( token / quoted-string ) ]
@@ -17,7 +13,8 @@
 //! Recipients must accept empty list elements (RFC 9110 section 5.6.1.2).
 //! An element that does not match `cache-directive` is skipped up to the
 //! next comma outside a quoted string, and the elements around it are still
-//! read.
+//! read. The result records that an element was skipped, so a caller can
+//! refuse to act on a field it could only partly read.
 
 use std::borrow::Cow;
 
@@ -28,10 +25,86 @@ use crate::field_list::is_tchar;
 pub struct Directive<'a> {
     /// The directive name as sent. Names are case-insensitive (RFC 9111
     /// section 5.2), so compare with [`Directive::is`].
-    pub name: &'a [u8],
+    name: &'a [u8],
     /// The argument: a token as sent, or a quoted string with its
     /// quoted-pairs (`\x`) unescaped.
-    pub argument: Option<Cow<'a, [u8]>>,
+    argument: Option<Cow<'a, [u8]>>,
+}
+
+/// The directives of a `Cache-Control` field, and whether any element was
+/// malformed and skipped.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CacheControl<'a> {
+    directives: Vec<Directive<'a>>,
+    has_malformed_element: bool,
+}
+
+impl<'a> CacheControl<'a> {
+    /// Reads every field line in `values`, in order.
+    ///
+    /// A field that is sent as several lines means the same as one line that
+    /// joins them with commas (RFC 9110 section 5.3), so every line must be
+    /// read.
+    pub fn parse_lines(values: impl IntoIterator<Item = &'a http::HeaderValue>) -> Self {
+        let mut field = Self::default();
+        for value in values {
+            field.read_line(value.as_bytes());
+        }
+        field
+    }
+
+    /// The well-formed directives, in order.
+    #[must_use]
+    pub fn directives(&self) -> &[Directive<'a>] {
+        &self.directives
+    }
+
+    /// Whether an element did not match `cache-directive` and was skipped.
+    /// What it meant is unknown: it may have been a directive the caller
+    /// would have had to honor.
+    #[must_use]
+    pub const fn has_malformed_element(&self) -> bool {
+        self.has_malformed_element
+    }
+
+    /// Reads the directives of one field line.
+    fn read_line(&mut self, value: &'a [u8]) {
+        let mut parser = Parser { value, at: 0 };
+        loop {
+            parser.skip_ows();
+            if parser.at_end() {
+                break;
+            }
+            if parser.peek() == Some(b',') {
+                // An empty list element.
+                parser.at += 1;
+                continue;
+            }
+            let start = parser.at;
+            if let Some(directive) = parser.directive() {
+                parser.skip_ows();
+                match parser.peek() {
+                    None => {
+                        self.directives.push(directive);
+                        break;
+                    }
+                    Some(b',') => {
+                        parser.at += 1;
+                        self.directives.push(directive);
+                    }
+                    Some(_) => {
+                        parser.at = start;
+                        parser.skip_malformed_element();
+                        self.has_malformed_element = true;
+                    }
+                }
+            } else {
+                parser.at = start;
+                parser.skip_malformed_element();
+                self.has_malformed_element = true;
+            }
+        }
+    }
 }
 
 impl Directive<'_> {
@@ -40,99 +113,6 @@ impl Directive<'_> {
     pub const fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name.as_bytes())
     }
-
-    /// The argument as `delta-seconds`, from either the token or the
-    /// quoted-string form: RFC 9111 section 5.2 asks recipients to accept
-    /// both.
-    #[must_use]
-    pub fn delta_seconds(&self) -> Option<u64> {
-        delta_seconds(self.argument.as_deref()?)
-    }
-}
-
-/// The well-formed directives of every field line in `values`, in order.
-///
-/// A field that is sent as several lines means the same as one line that
-/// joins them with commas (RFC 9110 section 5.3), so every line must be read.
-pub fn parse_lines<'a>(
-    values: impl IntoIterator<Item = &'a http::HeaderValue>,
-) -> Vec<Directive<'a>> {
-    values
-        .into_iter()
-        .flat_map(|value| parse(value.as_bytes()))
-        .collect()
-}
-
-/// The value of a `delta-seconds` argument (RFC 9111 section 1.2.2):
-/// `1*DIGIT`, so no sign, space or fraction. A value too large to
-/// represent becomes 2147483648 (2^31), as that section requires.
-pub fn delta_seconds(argument: &[u8]) -> Option<u64> {
-    const CAP: u64 = 2_147_483_648;
-    if argument.is_empty() || !argument.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut seconds: u64 = 0;
-    for digit in argument {
-        seconds = seconds
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(u64::from(digit - b'0')))
-            .map_or(CAP, |value| value.min(CAP));
-    }
-    Some(seconds)
-}
-
-/// The field names of a `#field-name` list.
-///
-/// Such a list is the argument of a qualified `no-cache` or `private`
-/// (RFC 9111 sections 5.2.2.4 and 5.2.2.7). A field name is a token
-/// (RFC 9110 section 5.1). Empty elements and OWS are accepted; elements
-/// that are not tokens are skipped.
-pub fn field_names(argument: &[u8]) -> Vec<&[u8]> {
-    argument
-        .split(|&byte| byte == b',')
-        .map(crate::field_list::trim_ows)
-        .filter(|name| !name.is_empty() && name.iter().copied().all(is_tchar))
-        .collect()
-}
-
-/// The well-formed directives of one field line, in order.
-#[must_use]
-pub fn parse(value: &[u8]) -> Vec<Directive<'_>> {
-    let mut parser = Parser { value, at: 0 };
-    let mut directives = Vec::new();
-    loop {
-        parser.skip_ows();
-        if parser.at_end() {
-            break;
-        }
-        if parser.peek() == Some(b',') {
-            // An empty list element.
-            parser.at += 1;
-            continue;
-        }
-        let start = parser.at;
-        if let Some(directive) = parser.directive() {
-            parser.skip_ows();
-            match parser.peek() {
-                None => {
-                    directives.push(directive);
-                    break;
-                }
-                Some(b',') => {
-                    parser.at += 1;
-                    directives.push(directive);
-                }
-                Some(_) => {
-                    parser.at = start;
-                    parser.skip_malformed_element();
-                }
-            }
-        } else {
-            parser.at = start;
-            parser.skip_malformed_element();
-        }
-    }
-    directives
 }
 
 struct Parser<'a> {
@@ -267,8 +247,15 @@ const fn is_vchar_or_obs_text(byte: u8) -> bool {
 mod tests {
     use super::*;
 
+    fn parse(value: &[u8]) -> CacheControl<'_> {
+        let mut field = CacheControl::default();
+        field.read_line(value);
+        field
+    }
+
     fn names(value: &[u8]) -> Vec<String> {
         parse(value)
+            .directives()
             .iter()
             .map(|directive| String::from_utf8_lossy(directive.name).into_owned())
             .collect()
@@ -276,6 +263,7 @@ mod tests {
 
     fn argument(value: &[u8], name: &str) -> Option<Vec<u8>> {
         parse(value)
+            .directives
             .into_iter()
             .find(|directive| directive.is(name))
             .and_then(|directive| directive.argument.map(Cow::into_owned))
@@ -283,10 +271,9 @@ mod tests {
 
     #[test]
     fn directives_with_and_without_arguments() {
-        assert_eq!(
-            names(b"public, max-age=60, no-transform"),
-            ["public", "max-age", "no-transform"]
-        );
+        let value = b"public, max-age=60, no-transform";
+        assert_eq!(names(value), ["public", "max-age", "no-transform"]);
+        assert!(!parse(value).has_malformed_element());
         assert_eq!(
             argument(b"public, max-age=60", "max-age"),
             Some(b"60".to_vec())
@@ -296,19 +283,19 @@ mod tests {
 
     #[test]
     fn names_compare_case_insensitively() {
-        assert!(parse(b"No-Transform")[0].is("no-transform"));
-        assert!(!parse(b"no-transformed")[0].is("no-transform"));
+        assert!(parse(b"No-Transform").directives()[0].is("no-transform"));
+        assert!(!parse(b"no-transformed").directives()[0].is("no-transform"));
     }
 
     #[test]
     fn whitespace_and_empty_elements_are_accepted() {
         // RFC 9110 section 5.6.1.2: `, ,` and OWS around elements.
-        assert_eq!(
-            names(b" ,\tpublic ,, ,no-transform\t, "),
-            ["public", "no-transform"]
-        );
+        let value = b" ,\tpublic ,, ,no-transform\t, ";
+        assert_eq!(names(value), ["public", "no-transform"]);
+        assert!(!parse(value).has_malformed_element());
         assert_eq!(names(b""), Vec::<String>::new());
         assert_eq!(names(b" , "), Vec::<String>::new());
+        assert!(!parse(b" , ").has_malformed_element());
     }
 
     #[test]
@@ -336,7 +323,48 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_element_is_skipped_and_the_rest_still_read() {
+    fn the_qdtext_edges_are_accepted() {
+        // RFC 9110 section 5.6.4: `qdtext = HTAB / SP / %x21 / %x23-5B /
+        // %x5D-7E / obs-text`, and obs-text is %x80-FF.
+        let content = b"\t !#[]~\x80\xff";
+        let mut value = b"private=\"".to_vec();
+        value.extend_from_slice(content);
+        value.extend_from_slice(b"\"");
+        assert_eq!(argument(&value, "private"), Some(content.to_vec()));
+        assert!(!parse(&value).has_malformed_element());
+    }
+
+    #[test]
+    fn bytes_just_outside_qdtext_are_refused() {
+        // 0x7F (DEL) and a control byte sit next to qdtext ranges.
+        for byte in [0x7F_u8, 0x01] {
+            let value = [b'p', b'=', b'"', b'a', byte, b'"'];
+            let field = parse(&value);
+            assert!(field.directives().is_empty(), "{byte:#04x}");
+            assert!(field.has_malformed_element(), "{byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn the_quoted_pair_edges_are_accepted() {
+        // RFC 9110 section 5.6.4: `quoted-pair = "\" ( HTAB / SP / VCHAR /
+        // obs-text )`.
+        let value = b"p=\"\\\t\\ \\!\\~\\\x80\\\xff\"";
+        assert_eq!(argument(value, "p"), Some(b"\t !~\x80\xff".to_vec()));
+    }
+
+    #[test]
+    fn a_quoted_pair_of_a_control_byte_is_refused() {
+        for byte in [0x7F_u8, 0x01] {
+            let value = [b'p', b'=', b'"', b'\\', byte, b'"'];
+            let field = parse(&value);
+            assert!(field.directives().is_empty(), "{byte:#04x}");
+            assert!(field.has_malformed_element(), "{byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_element_is_skipped_reported_and_the_rest_still_read() {
         for value in [
             &b"max-age = 60, no-transform"[..],
             b"max-age=, no-transform",
@@ -351,62 +379,41 @@ mod tests {
             b"\"x, no-transform",
             b"x=a\"b, no-transform",
         ] {
-            assert_eq!(
-                names(value),
-                ["no-transform"],
-                "{}",
-                String::from_utf8_lossy(value)
-            );
+            let shown = String::from_utf8_lossy(value);
+            assert_eq!(names(value), ["no-transform"], "{shown}");
+            assert!(parse(value).has_malformed_element(), "{shown}");
         }
     }
 
     #[test]
     fn an_unterminated_quoted_string_runs_to_the_end_of_the_line() {
         // Everything after the opening quote is inside the string, so the
-        // `no-transform` there is not a directive.
-        assert_eq!(names(br#"public, private="x, no-transform"#), ["public"]);
-        assert_eq!(names(br#"public, private="x\"#), ["public"]);
-    }
-
-    #[test]
-    fn delta_seconds_is_digits_only_and_capped() {
-        assert_eq!(delta_seconds(b"0"), Some(0));
-        assert_eq!(delta_seconds(b"0060"), Some(60));
-        assert_eq!(delta_seconds(b"2147483647"), Some(2_147_483_647));
-        assert_eq!(delta_seconds(b"2147483649"), Some(2_147_483_648));
-        assert_eq!(
-            delta_seconds(b"99999999999999999999999"),
-            Some(2_147_483_648)
-        );
-        for invalid in [&b""[..], b"+60", b"-1", b" 60", b"60 ", b"6.0", b"0x10"] {
-            assert_eq!(delta_seconds(invalid), None, "{invalid:?}");
+        // `no-transform` there is not a directive, and the field reports
+        // that it could not read all of it.
+        for value in [
+            &br#"public, private="x, no-transform"#[..],
+            br#"public, private="x\"#,
+        ] {
+            assert_eq!(names(value), ["public"]);
+            assert!(parse(value).has_malformed_element());
         }
-    }
-
-    #[test]
-    fn a_quoted_delta_seconds_is_accepted() {
-        let directives = parse(br#"max-age="60", s-maxage=30"#);
-        assert_eq!(directives[0].delta_seconds(), Some(60));
-        assert_eq!(directives[1].delta_seconds(), Some(30));
-        assert_eq!(parse(b"max-age")[0].delta_seconds(), None);
-    }
-
-    #[test]
-    fn field_name_lists_accept_ows_and_empty_elements() {
-        assert_eq!(
-            field_names(b" Set-Cookie ,, X-Foo,\tbad name, "),
-            [&b"Set-Cookie"[..], b"X-Foo"]
-        );
-        assert_eq!(field_names(b""), Vec::<&[u8]>::new());
     }
 
     #[test]
     fn every_field_line_is_read() {
         let mut headers = http::HeaderMap::new();
         headers.append(http::header::CACHE_CONTROL, "max-age=60".parse().unwrap());
-        headers.append(http::header::CACHE_CONTROL, "no-store".parse().unwrap());
-        let directives = parse_lines(headers.get_all(http::header::CACHE_CONTROL));
-        let names: Vec<_> = directives.iter().map(|directive| directive.name).collect();
+        headers.append(
+            http::header::CACHE_CONTROL,
+            "no-store, x y".parse().unwrap(),
+        );
+        let field = CacheControl::parse_lines(headers.get_all(http::header::CACHE_CONTROL));
+        let names: Vec<_> = field
+            .directives()
+            .iter()
+            .map(|directive| directive.name)
+            .collect();
         assert_eq!(names, [&b"max-age"[..], b"no-store"]);
+        assert!(field.has_malformed_element());
     }
 }

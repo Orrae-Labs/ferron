@@ -16,9 +16,12 @@
 //! Values are read as bytes, so `obs-text` in one element does not make the
 //! other elements of the line unreadable.
 
-/// The non-empty elements of every line in `values`, in order, each trimmed
-/// of `OWS`. A field sent as several lines means the same as one line that
-/// joins them with commas (RFC 9110 section 5.3).
+/// The tokens of every line in `values`, in order.
+///
+/// A field sent as several lines means the same as one line that joins
+/// them with commas (RFC 9110 section 5.3). Each element is trimmed of
+/// `OWS`; empty elements and elements that are not a `token` are dropped,
+/// so every item returned is a token.
 pub fn token_list_of_lines<'a>(
     values: impl IntoIterator<Item = &'a http::HeaderValue>,
 ) -> Vec<&'a [u8]> {
@@ -28,21 +31,19 @@ pub fn token_list_of_lines<'a>(
         .collect()
 }
 
-/// The non-empty elements of one line of a list whose elements are tokens,
-/// split on every comma and trimmed of `OWS`. The elements are not checked;
-/// use [`is_token`] on each.
-pub fn token_list(value: &[u8]) -> Vec<&[u8]> {
+/// The tokens of one line, split on every comma and trimmed of `OWS`.
+fn token_list(value: &[u8]) -> Vec<&[u8]> {
     value
         .split(|&byte| byte == b',')
         .map(trim_ows)
-        .filter(|element| !element.is_empty())
+        .filter(|element| is_token(element))
         .collect()
 }
 
 /// `value` without leading and trailing `OWS` (SP and HTAB, RFC 9110
 /// section 5.6.3).
 #[must_use]
-pub const fn trim_ows(value: &[u8]) -> &[u8] {
+pub(crate) const fn trim_ows(value: &[u8]) -> &[u8] {
     let mut value = value;
     while let [b' ' | b'\t', rest @ ..] = value {
         value = rest;
@@ -54,13 +55,13 @@ pub const fn trim_ows(value: &[u8]) -> &[u8] {
 }
 
 /// Whether `value` is a `token` (`1*tchar`, RFC 9110 section 5.6.2).
-pub fn is_token(value: &[u8]) -> bool {
+fn is_token(value: &[u8]) -> bool {
     !value.is_empty() && value.iter().copied().all(is_tchar)
 }
 
 /// `tchar` (RFC 9110 section 5.6.2).
 #[must_use]
-pub const fn is_tchar(byte: u8) -> bool {
+pub(crate) const fn is_tchar(byte: u8) -> bool {
     matches!(
         byte,
         b'!' | b'#'
@@ -98,16 +99,22 @@ mod tests {
 
     #[test]
     fn a_quote_does_not_hide_later_elements() {
-        assert_eq!(
-            token_list(br#"a, "b, c, d""#),
-            [&b"a"[..], br#""b"#, b"c", br#"d""#]
-        );
-        assert_eq!(token_list(br#"x"y, z"#), [&br#"x"y"#[..], b"z"]);
+        // `"b` and `d"` are not tokens and are dropped; `c` is still read.
+        assert_eq!(token_list(br#"a, "b, c, d""#), [&b"a"[..], b"c"]);
+        assert_eq!(token_list(br#"x"y, z"#), [&b"z"[..]]);
     }
 
     #[test]
     fn obs_text_does_not_hide_other_elements() {
-        assert_eq!(token_list(b"caf\xe9, b"), [&b"caf\xe9"[..], b"b"]);
+        assert_eq!(token_list(b"caf\xe9, b"), [&b"b"[..]]);
+    }
+
+    #[test]
+    fn elements_that_are_not_tokens_are_dropped() {
+        assert_eq!(
+            token_list(b"Accept-Encoding, a b, a/b, a=b, x!#$%&'*+-.^_`|~9"),
+            [&b"Accept-Encoding"[..], b"x!#$%&'*+-.^_`|~9"]
+        );
     }
 
     #[test]

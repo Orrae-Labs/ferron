@@ -13,13 +13,14 @@
 //! character, not an escape, so an `If-None-Match` list is not split with
 //! the quoted-string rules.
 
-/// A parsed entity tag.
+use std::fmt;
+
+/// An entity tag that matched the grammar. Only [`EntityTag::parse`] builds
+/// one, so every value holds a valid opaque tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntityTag<'a> {
-    /// Whether the tag has the `W/` prefix (case-sensitive).
-    pub weak: bool,
-    /// The opaque tag without its quotes.
-    pub opaque: &'a [u8],
+    weak: bool,
+    opaque: &'a [u8],
 }
 
 impl<'a> EntityTag<'a> {
@@ -44,27 +45,26 @@ impl<'a> EntityTag<'a> {
         Some((Self { weak, opaque }, after))
     }
 
-    /// Weak comparison (RFC 9110 section 8.8.3.2): the opaque tags match,
-    /// whether or not either tag is weak.
+    /// Whether the tag has the `W/` prefix (case-sensitive).
     #[must_use]
-    pub fn weak_eq(&self, other: &EntityTag<'_>) -> bool {
-        self.opaque == other.opaque
+    pub const fn is_weak(&self) -> bool {
+        self.weak
     }
 
-    /// Strong comparison (RFC 9110 section 8.8.3.2): neither tag is weak
-    /// and the opaque tags match.
+    /// The opaque tag without its quotes.
     #[must_use]
-    pub fn strong_eq(&self, other: &EntityTag<'_>) -> bool {
-        !self.weak && !other.weak && self.opaque == other.opaque
+    pub const fn opaque(&self) -> &'a [u8] {
+        self.opaque
     }
 }
 
 /// `etagc` (RFC 9110 section 8.8.3).
-const fn is_etagc(byte: u8) -> bool {
+#[must_use]
+pub const fn is_etagc(byte: u8) -> bool {
     matches!(byte, 0x21 | 0x23..=0x7E | 0x80..=0xFF)
 }
 
-/// A parsed `If-None-Match` (or `If-Match`) field.
+/// A parsed `If-None-Match` field.
 #[derive(Debug, PartialEq, Eq)]
 pub enum EntityTagCondition<'a> {
     /// `*`: any current representation.
@@ -73,70 +73,85 @@ pub enum EntityTagCondition<'a> {
     Tags(Vec<EntityTag<'a>>),
 }
 
+/// A field value that is neither `*` nor a list of entity tags, for example
+/// an unquoted tag, or `*` combined with tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidEntityTagList;
+
+impl fmt::Display for InvalidEntityTagList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the field is neither \"*\" nor a list of entity tags")
+    }
+}
+
+impl std::error::Error for InvalidEntityTagList {}
+
 impl<'a> EntityTagCondition<'a> {
-    /// Parses every line of the field. Returns `None` when the field is
-    /// absent or its value is not `"*" / #entity-tag`, for example an
-    /// unquoted tag, or `*` combined with tags. A list of only empty
-    /// elements is valid (`#` allows zero elements, RFC 9110 section 5.6.1)
-    /// and holds no tags, so it matches nothing.
-    pub fn parse_lines(values: impl IntoIterator<Item = &'a http::HeaderValue>) -> Option<Self> {
+    /// Parses every line of the field. `Ok(None)` means the field is
+    /// absent. A list of only empty elements is valid (`#` allows zero
+    /// elements, RFC 9110 section 5.6.1) and holds no tags, so it matches
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidEntityTagList`] when the value is not `"*" / #entity-tag`.
+    pub fn parse_lines(
+        values: impl IntoIterator<Item = &'a http::HeaderValue>,
+    ) -> Result<Option<Self>, InvalidEntityTagList> {
+        let mut values = values.into_iter();
+        let Some(first) = values.next() else {
+            return Ok(None);
+        };
+        let second = values.next();
+        // `*` is valid only as the whole field value: one line holding `*`
+        // and nothing else. A second line makes a list (RFC 9110 section 5.3
+        // joins lines with a comma), and a list may only hold entity tags.
+        if second.is_none() && crate::field_list::trim_ows(first.as_bytes()) == b"*" {
+            return Ok(Some(Self::Any));
+        }
         let mut tags = Vec::new();
-        let mut stars = 0_usize;
-        let mut commas = 0_usize;
-        let mut lines = 0_usize;
-        for value in values {
-            lines += 1;
-            let mut rest = value.as_bytes();
-            loop {
-                rest = crate::field_list::trim_ows(rest);
-                if rest.is_empty() {
-                    break;
-                }
-                if let Some(after) = rest.strip_prefix(b",") {
-                    commas += 1;
-                    rest = after;
-                    continue;
-                }
-                let after = if let Some(after) = rest.strip_prefix(b"*") {
-                    stars += 1;
-                    after
-                } else {
-                    let (tag, after) = EntityTag::parse_prefix(rest)?;
-                    tags.push(tag);
-                    after
-                };
-                rest = crate::field_list::trim_ows(after);
-                match rest.split_first() {
-                    None => break,
-                    Some((b',', tail)) => {
-                        commas += 1;
-                        rest = tail;
-                    }
-                    Some(_) => return None,
-                }
-            }
+        for value in std::iter::once(first).chain(second).chain(values) {
+            read_list_line(value.as_bytes(), &mut tags)?;
         }
-        // `"*" / #entity-tag`: `*` is valid only as the whole field value:
-        // one line holding `*` and nothing else. Two `*`s, a comma next to a
-        // `*`, or a second line (RFC 9110 section 5.3 joins lines with a
-        // comma) make a list, and a list may only hold entity tags.
-        if stars > 0 {
-            return (stars == 1 && tags.is_empty() && commas == 0 && lines == 1)
-                .then_some(Self::Any);
-        }
-        (lines > 0).then_some(Self::Tags(tags))
+        Ok(Some(Self::Tags(tags)))
     }
 
-    /// Whether the condition matches a current representation whose entity
-    /// tag is `current`, using weak comparison, as `If-None-Match` does
-    /// (RFC 9110 section 13.1.2). `current` is `None` when the
-    /// representation has no valid entity tag; `*` still matches it.
+    /// Whether the condition matches a current representation whose opaque
+    /// tag is `current`, by weak comparison (RFC 9110 sections 8.8.3.2 and
+    /// 13.1.2): only the opaque tags are compared, whether or not either
+    /// tag is weak. `current` is `None` when the representation has no
+    /// entity tag; `*` still matches it.
     #[must_use]
-    pub fn matches_weak(&self, current: Option<&EntityTag<'_>>) -> bool {
+    pub fn matches_weak(&self, current: Option<&[u8]>) -> bool {
         match self {
             Self::Any => true,
             Self::Tags(tags) => {
-                current.is_some_and(|current| tags.iter().any(|tag| tag.weak_eq(current)))
+                current.is_some_and(|current| tags.iter().any(|tag| tag.opaque == current))
+            }
+        }
+    }
+}
+
+/// Appends the entity tags of one line of an `#entity-tag` list to `tags`.
+fn read_list_line<'a>(
+    line: &'a [u8],
+    tags: &mut Vec<EntityTag<'a>>,
+) -> Result<(), InvalidEntityTagList> {
+    let mut rest = line;
+    loop {
+        rest = crate::field_list::trim_ows(rest);
+        match rest.split_first() {
+            None => return Ok(()),
+            Some((b',', tail)) => rest = tail,
+            Some(_) => {
+                let (tag, after) = EntityTag::parse_prefix(rest).ok_or(InvalidEntityTagList)?;
+                tags.push(tag);
+                rest = crate::field_list::trim_ows(after);
+                match rest.split_first() {
+                    None => return Ok(()),
+                    Some((b',', tail)) => rest = tail,
+                    Some(_) => return Err(InvalidEntityTagList),
+                }
             }
         }
     }
@@ -159,22 +174,12 @@ mod tests {
 
     #[test]
     fn tags_parse_strictly() {
-        assert_eq!(
-            tag(b"\"v1\""),
-            EntityTag {
-                weak: false,
-                opaque: b"v1"
-            }
-        );
-        assert_eq!(
-            tag(b" W/\"v1\" "),
-            EntityTag {
-                weak: true,
-                opaque: b"v1"
-            }
-        );
-        assert_eq!(tag(b"\"\"").opaque, b"");
-        assert_eq!(tag(b"\"a,b\\c\xe9\"").opaque, b"a,b\\c\xe9");
+        assert!(!tag(b"\"v1\"").is_weak());
+        assert_eq!(tag(b"\"v1\"").opaque(), b"v1");
+        assert!(tag(b" W/\"v1\" ").is_weak());
+        assert_eq!(tag(b" W/\"v1\" ").opaque(), b"v1");
+        assert_eq!(tag(b"\"\"").opaque(), b"");
+        assert_eq!(tag(b"\"a,b\\c\xe9\"").opaque(), b"a,b\\c\xe9");
         for invalid in [
             &b"v1"[..],
             b"w/\"v1\"",
@@ -189,23 +194,43 @@ mod tests {
     }
 
     #[test]
-    fn weak_and_strong_comparison() {
-        // RFC 9110 section 8.8.3.2, table 3.
-        assert!(tag(b"W/\"1\"").weak_eq(&tag(b"W/\"1\"")));
-        assert!(!tag(b"W/\"1\"").strong_eq(&tag(b"W/\"1\"")));
-        assert!(!tag(b"W/\"1\"").weak_eq(&tag(b"W/\"2\"")));
-        assert!(tag(b"W/\"1\"").weak_eq(&tag(b"\"1\"")));
-        assert!(!tag(b"W/\"1\"").strong_eq(&tag(b"\"1\"")));
-        assert!(tag(b"\"1\"").strong_eq(&tag(b"\"1\"")));
+    fn the_etagc_edges_are_accepted() {
+        // RFC 9110 section 8.8.3: `%x21 / %x23-7E / obs-text`, and obs-text
+        // is %x80-FF (section 5.5).
+        assert_eq!(tag(b"\"!#~\x80\xff\"").opaque(), b"!#~\x80\xff");
+    }
+
+    #[test]
+    fn bytes_just_outside_etagc_are_refused() {
+        for byte in [0x20_u8, 0x22, 0x7F] {
+            let value = [b'"', b'a', byte, b'"'];
+            assert_eq!(EntityTag::parse(&value), None, "{byte:#04x}");
+        }
+        // Control: the same tag with an etagc byte in that place.
+        assert!(EntityTag::parse(b"\"a!\"").is_some());
+    }
+
+    #[test]
+    fn weak_comparison_ignores_the_weak_prefix() {
+        // RFC 9110 section 8.8.3.2, table 3, weak comparison column.
+        let matches = |line: &[u8], current: &[u8]| {
+            EntityTagCondition::parse_lines(&header_values(&[line]))
+                .unwrap()
+                .unwrap()
+                .matches_weak(Some(current))
+        };
+        assert!(matches(b"W/\"1\"", b"1"));
+        assert!(!matches(b"W/\"1\"", b"2"));
+        assert!(matches(b"\"1\"", b"1"));
     }
 
     #[test]
     fn a_comma_inside_an_opaque_tag_is_part_of_it() {
         let values = header_values(&[b"\"a,b\", W/\"c\""]);
-        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
-        assert!(parsed.matches_weak(Some(&tag(b"\"a,b\""))));
-        assert!(!parsed.matches_weak(Some(&tag(b"\"a\""))));
-        assert!(parsed.matches_weak(Some(&tag(b"\"c\""))));
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap().unwrap();
+        assert!(parsed.matches_weak(Some(b"a,b")));
+        assert!(!parsed.matches_weak(Some(b"a")));
+        assert!(parsed.matches_weak(Some(b"c")));
     }
 
     #[test]
@@ -214,66 +239,76 @@ mod tests {
         let parsed = EntityTagCondition::parse_lines(&values).unwrap();
         assert_eq!(
             parsed,
-            EntityTagCondition::Tags(vec![tag(b"\"a\\\""), tag(b"\"b\"")])
+            Some(EntityTagCondition::Tags(vec![
+                tag(b"\"a\\\""),
+                tag(b"\"b\"")
+            ]))
         );
     }
 
     #[test]
     fn every_line_and_empty_elements_are_read() {
         let values = header_values(&[b" , \"a\" ,", b"\"b\""]);
-        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
-        assert!(parsed.matches_weak(Some(&tag(b"\"b\""))));
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap().unwrap();
+        assert!(parsed.matches_weak(Some(b"a")));
+        assert!(parsed.matches_weak(Some(b"b")));
     }
 
     #[test]
     fn star_matches_any_representation() {
         assert_eq!(
             EntityTagCondition::parse_lines(&header_values(&[b" * "])),
-            Some(EntityTagCondition::Any)
+            Ok(Some(EntityTagCondition::Any))
         );
         assert!(EntityTagCondition::Any.matches_weak(None));
     }
 
     #[test]
-    fn invalid_fields_are_none() {
-        for lines in [
-            &[&b"v1"[..]][..],
+    fn an_absent_field_is_not_an_invalid_one() {
+        assert_eq!(
+            EntityTagCondition::parse_lines(std::iter::empty::<&http::HeaderValue>()),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn invalid_fields_are_errors() {
+        let cases: [&[&[u8]]; 12] = [
+            &[b"v1"],
             &[b"\"a\" \"b\""],
             &[b"*, \"a\""],
             &[b"*", b"\"a\""],
             &[b"*, *"],
             &[b"*", b"*"],
-            &[&b"*,"[..], b" * "],
+            &[b"*,", b" * "],
             &[b"*,"],
             &[b"*", b""],
             &[b"**"],
             &[b"\"a"],
             &[b"\"a\"; x"],
-        ] {
+        ];
+        for lines in cases {
             assert_eq!(
                 EntityTagCondition::parse_lines(&header_values(lines)),
-                None,
+                Err(InvalidEntityTagList),
                 "{lines:?}"
             );
         }
-        assert_eq!(
-            EntityTagCondition::parse_lines(std::iter::empty::<&http::HeaderValue>()),
-            None
-        );
     }
 
     #[test]
     fn a_list_of_empty_elements_holds_no_tags() {
         let values = header_values(&[b", ,", b""]);
-        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap().unwrap();
         assert_eq!(parsed, EntityTagCondition::Tags(Vec::new()));
-        assert!(!parsed.matches_weak(Some(&tag(b"\"a\""))));
+        assert!(!parsed.matches_weak(Some(b"a")));
     }
 
     #[test]
     fn tags_do_not_match_a_representation_without_one() {
         assert!(
             !EntityTagCondition::parse_lines(&header_values(&[b"\"a\""]))
+                .unwrap()
                 .unwrap()
                 .matches_weak(None)
         );
