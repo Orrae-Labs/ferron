@@ -25,6 +25,7 @@ pub struct EntityTag<'a> {
 impl<'a> EntityTag<'a> {
     /// Parses a field value that holds exactly one entity tag, such as
     /// `ETag`, allowing `OWS` around it.
+    #[must_use]
     pub fn parse(value: &'a [u8]) -> Option<Self> {
         let (tag, rest) = Self::parse_prefix(crate::field_list::trim_ows(value))?;
         rest.is_empty().then_some(tag)
@@ -33,32 +34,26 @@ impl<'a> EntityTag<'a> {
     /// Parses an entity tag at the start of `value` and returns it with the
     /// bytes after it.
     fn parse_prefix(value: &'a [u8]) -> Option<(Self, &'a [u8])> {
-        let (weak, value) = match value.strip_prefix(b"W/") {
-            Some(rest) => (true, rest),
-            None => (false, value),
-        };
+        let (weak, value) = value
+            .strip_prefix(b"W/")
+            .map_or((false, value), |rest| (true, rest));
         let value = value.strip_prefix(b"\"")?;
         let end = value.iter().position(|&byte| !is_etagc(byte))?;
-        if value[end] != b'"' {
-            return None;
-        }
-        Some((
-            Self {
-                weak,
-                opaque: &value[..end],
-            },
-            &value[end + 1..],
-        ))
+        let (opaque, after) = value.split_at_checked(end)?;
+        let after = after.strip_prefix(b"\"")?;
+        Some((Self { weak, opaque }, after))
     }
 
     /// Weak comparison (RFC 9110 section 8.8.3.2): the opaque tags match,
     /// whether or not either tag is weak.
+    #[must_use]
     pub fn weak_eq(&self, other: &EntityTag<'_>) -> bool {
         self.opaque == other.opaque
     }
 
     /// Strong comparison (RFC 9110 section 8.8.3.2): neither tag is weak
     /// and the opaque tags match.
+    #[must_use]
     pub fn strong_eq(&self, other: &EntityTag<'_>) -> bool {
         !self.weak && !other.weak && self.opaque == other.opaque
     }
@@ -111,11 +106,11 @@ impl<'a> EntityTagCondition<'a> {
                     after
                 };
                 rest = crate::field_list::trim_ows(after);
-                match rest.first() {
+                match rest.split_first() {
                     None => break,
-                    Some(b',') => {
+                    Some((b',', tail)) => {
                         commas += 1;
-                        rest = &rest[1..];
+                        rest = tail;
                     }
                     Some(_) => return None,
                 }
@@ -136,6 +131,7 @@ impl<'a> EntityTagCondition<'a> {
     /// tag is `current`, using weak comparison, as `If-None-Match` does
     /// (RFC 9110 section 13.1.2). `current` is `None` when the
     /// representation has no valid entity tag; `*` still matches it.
+    #[must_use]
     pub fn matches_weak(&self, current: Option<&EntityTag<'_>>) -> bool {
         match self {
             Self::Any => true,
@@ -150,13 +146,11 @@ impl<'a> EntityTagCondition<'a> {
 mod tests {
     use super::*;
 
-    fn condition(lines: &[&[u8]]) -> Option<EntityTagCondition<'static>> {
-        let values: Vec<http::HeaderValue> = lines
+    fn header_values(lines: &[&[u8]]) -> Vec<http::HeaderValue> {
+        lines
             .iter()
             .map(|line| http::HeaderValue::from_bytes(line).unwrap())
-            .collect();
-        let values: &'static [http::HeaderValue] = Box::leak(values.into_boxed_slice());
-        EntityTagCondition::parse_lines(values)
+            .collect()
     }
 
     fn tag(value: &'static [u8]) -> EntityTag<'static> {
@@ -207,7 +201,8 @@ mod tests {
 
     #[test]
     fn a_comma_inside_an_opaque_tag_is_part_of_it() {
-        let parsed = condition(&[b"\"a,b\", W/\"c\""]).unwrap();
+        let values = header_values(&[b"\"a,b\", W/\"c\""]);
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
         assert!(parsed.matches_weak(Some(&tag(b"\"a,b\""))));
         assert!(!parsed.matches_weak(Some(&tag(b"\"a\""))));
         assert!(parsed.matches_weak(Some(&tag(b"\"c\""))));
@@ -215,7 +210,8 @@ mod tests {
 
     #[test]
     fn a_backslash_is_not_an_escape() {
-        let parsed = condition(&[b"\"a\\\", \"b\""]).unwrap();
+        let values = header_values(&[b"\"a\\\", \"b\""]);
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
         assert_eq!(
             parsed,
             EntityTagCondition::Tags(vec![tag(b"\"a\\\""), tag(b"\"b\"")])
@@ -224,13 +220,17 @@ mod tests {
 
     #[test]
     fn every_line_and_empty_elements_are_read() {
-        let parsed = condition(&[b" , \"a\" ,", b"\"b\""]).unwrap();
+        let values = header_values(&[b" , \"a\" ,", b"\"b\""]);
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
         assert!(parsed.matches_weak(Some(&tag(b"\"b\""))));
     }
 
     #[test]
     fn star_matches_any_representation() {
-        assert_eq!(condition(&[b" * "]), Some(EntityTagCondition::Any));
+        assert_eq!(
+            EntityTagCondition::parse_lines(&header_values(&[b" * "])),
+            Some(EntityTagCondition::Any)
+        );
         assert!(EntityTagCondition::Any.matches_weak(None));
     }
 
@@ -250,7 +250,11 @@ mod tests {
             &[b"\"a"],
             &[b"\"a\"; x"],
         ] {
-            assert_eq!(condition(lines), None, "{lines:?}");
+            assert_eq!(
+                EntityTagCondition::parse_lines(&header_values(lines)),
+                None,
+                "{lines:?}"
+            );
         }
         assert_eq!(
             EntityTagCondition::parse_lines(std::iter::empty::<&http::HeaderValue>()),
@@ -260,13 +264,18 @@ mod tests {
 
     #[test]
     fn a_list_of_empty_elements_holds_no_tags() {
-        let parsed = condition(&[b", ,", b""]).unwrap();
+        let values = header_values(&[b", ,", b""]);
+        let parsed = EntityTagCondition::parse_lines(&values).unwrap();
         assert_eq!(parsed, EntityTagCondition::Tags(Vec::new()));
         assert!(!parsed.matches_weak(Some(&tag(b"\"a\""))));
     }
 
     #[test]
     fn tags_do_not_match_a_representation_without_one() {
-        assert!(!condition(&[b"\"a\""]).unwrap().matches_weak(None));
+        assert!(
+            !EntityTagCondition::parse_lines(&header_values(&[b"\"a\""]))
+                .unwrap()
+                .matches_weak(None)
+        );
     }
 }

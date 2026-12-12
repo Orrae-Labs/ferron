@@ -36,13 +36,15 @@ pub struct Directive<'a> {
 
 impl Directive<'_> {
     /// Whether this directive is `name`, compared case-insensitively.
-    pub fn is(&self, name: &str) -> bool {
+    #[must_use]
+    pub const fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name.as_bytes())
     }
 
     /// The argument as `delta-seconds`, from either the token or the
     /// quoted-string form: RFC 9111 section 5.2 asks recipients to accept
     /// both.
+    #[must_use]
     pub fn delta_seconds(&self) -> Option<u64> {
         delta_seconds(self.argument.as_deref()?)
     }
@@ -79,10 +81,12 @@ pub fn delta_seconds(argument: &[u8]) -> Option<u64> {
     Some(seconds)
 }
 
-/// The field names of a `#field-name` list, such as the argument of a
-/// qualified `no-cache` or `private` (RFC 9111 sections 5.2.2.4 and
-/// 5.2.2.7). A field name is a token (RFC 9110 section 5.1). Empty elements
-/// and OWS are accepted; elements that are not tokens are skipped.
+/// The field names of a `#field-name` list.
+///
+/// Such a list is the argument of a qualified `no-cache` or `private`
+/// (RFC 9111 sections 5.2.2.4 and 5.2.2.7). A field name is a token
+/// (RFC 9110 section 5.1). Empty elements and OWS are accepted; elements
+/// that are not tokens are skipped.
 pub fn field_names(argument: &[u8]) -> Vec<&[u8]> {
     argument
         .split(|&byte| byte == b',')
@@ -92,6 +96,7 @@ pub fn field_names(argument: &[u8]) -> Vec<&[u8]> {
 }
 
 /// The well-formed directives of one field line, in order.
+#[must_use]
 pub fn parse(value: &[u8]) -> Vec<Directive<'_>> {
     let mut parser = Parser { value, at: 0 };
     let mut directives = Vec::new();
@@ -106,28 +111,25 @@ pub fn parse(value: &[u8]) -> Vec<Directive<'_>> {
             continue;
         }
         let start = parser.at;
-        match parser.directive() {
-            Some(directive) => {
-                parser.skip_ows();
-                match parser.peek() {
-                    None => {
-                        directives.push(directive);
-                        break;
-                    }
-                    Some(b',') => {
-                        parser.at += 1;
-                        directives.push(directive);
-                    }
-                    Some(_) => {
-                        parser.at = start;
-                        parser.skip_malformed_element();
-                    }
+        if let Some(directive) = parser.directive() {
+            parser.skip_ows();
+            match parser.peek() {
+                None => {
+                    directives.push(directive);
+                    break;
+                }
+                Some(b',') => {
+                    parser.at += 1;
+                    directives.push(directive);
+                }
+                Some(_) => {
+                    parser.at = start;
+                    parser.skip_malformed_element();
                 }
             }
-            None => {
-                parser.at = start;
-                parser.skip_malformed_element();
-            }
+        } else {
+            parser.at = start;
+            parser.skip_malformed_element();
         }
     }
     directives
@@ -139,7 +141,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn at_end(&self) -> bool {
+    const fn at_end(&self) -> bool {
         self.at >= self.value.len()
     }
 
@@ -160,7 +162,9 @@ impl<'a> Parser<'a> {
         while self.peek().is_some_and(is_tchar) {
             self.at += 1;
         }
-        (self.at > start).then(|| &self.value[start..self.at])
+        self.value
+            .get(start..self.at)
+            .filter(|token| !token.is_empty())
     }
 
     /// `quoted-string = DQUOTE *( qdtext / quoted-pair ) DQUOTE`
@@ -179,7 +183,7 @@ impl<'a> Parser<'a> {
                 b'"' => {
                     let content = match unescaped {
                         Some(owned) => Cow::Owned(owned),
-                        None => Cow::Borrowed(&self.value[start..self.at]),
+                        None => Cow::Borrowed(self.value.get(start..self.at)?),
                     };
                     self.at += 1;
                     return Some(content);
@@ -190,8 +194,9 @@ impl<'a> Parser<'a> {
                     if !(escaped == b'\t' || escaped == b' ' || is_vchar_or_obs_text(escaped)) {
                         return None;
                     }
+                    let before_escape = self.value.get(start..self.at)?;
                     unescaped
-                        .get_or_insert_with(|| self.value[start..self.at].to_vec())
+                        .get_or_insert_with(|| before_escape.to_vec())
                         .push(escaped);
                     self.at += 2;
                 }
@@ -302,8 +307,8 @@ mod tests {
             names(b" ,\tpublic ,, ,no-transform\t, "),
             ["public", "no-transform"]
         );
-        assert!(names(b"").is_empty());
-        assert!(names(b" , ").is_empty());
+        assert_eq!(names(b""), Vec::<String>::new());
+        assert_eq!(names(b" , "), Vec::<String>::new());
     }
 
     #[test]
@@ -392,7 +397,7 @@ mod tests {
             field_names(b" Set-Cookie ,, X-Foo,\tbad name, "),
             [&b"Set-Cookie"[..], b"X-Foo"]
         );
-        assert!(field_names(b"").is_empty());
+        assert_eq!(field_names(b""), Vec::<&[u8]>::new());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The list rule shared by many HTTP fields (RFC 9110 section 5.6.1):
+//! The list rule shared by many HTTP fields (RFC 9110 section 5.6.1).
+//!
 //! `#element` means elements separated by commas, with optional whitespace
 //! (`OWS`, section 5.6.3) around them. Recipients must accept and ignore
 //! empty elements (section 5.6.1.2).
@@ -40,17 +41,16 @@ pub fn token_list(value: &[u8]) -> Vec<&[u8]> {
 
 /// `value` without leading and trailing `OWS` (SP and HTAB, RFC 9110
 /// section 5.6.3).
-pub fn trim_ows(value: &[u8]) -> &[u8] {
-    let is_ows = |byte: &u8| *byte == b' ' || *byte == b'\t';
-    let start = value
-        .iter()
-        .position(|byte| !is_ows(byte))
-        .unwrap_or(value.len());
-    let end = value
-        .iter()
-        .rposition(|byte| !is_ows(byte))
-        .map_or(start, |end| end + 1);
-    &value[start..end]
+#[must_use]
+pub const fn trim_ows(value: &[u8]) -> &[u8] {
+    let mut value = value;
+    while let [b' ' | b'\t', rest @ ..] = value {
+        value = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
 }
 
 /// Whether `value` is a `token` (`1*tchar`, RFC 9110 section 5.6.2).
@@ -59,6 +59,7 @@ pub fn is_token(value: &[u8]) -> bool {
 }
 
 /// `tchar` (RFC 9110 section 5.6.2).
+#[must_use]
 pub const fn is_tchar(byte: u8) -> bool {
     matches!(
         byte,
@@ -91,8 +92,8 @@ mod tests {
     #[test]
     fn empty_elements_are_dropped() {
         assert_eq!(token_list(b",, a , ,b,"), [&b"a"[..], b"b"]);
-        assert!(token_list(b"").is_empty());
-        assert!(token_list(b" , \t, ").is_empty());
+        assert_eq!(token_list(b""), Vec::<&[u8]>::new());
+        assert_eq!(token_list(b" , \t, "), Vec::<&[u8]>::new());
     }
 
     #[test]
