@@ -133,14 +133,40 @@ fn an_etag_with_obs_text_keeps_its_bytes() {
 }
 
 #[test]
+fn each_coding_gets_its_own_entity_tag() {
+    // RFC 9110 section 8.8.3: each content coding is a different
+    // representation, so each needs its own entity tag, still quoted.
+    let codings = ["gzip", "br", "deflate", "zstd"];
+    let tags: Vec<Vec<u8>> = codings
+        .iter()
+        .map(|coding| {
+            let response = respond(
+                &[("accept-encoding", coding)],
+                StatusCode::OK,
+                &[("etag", HeaderValue::from_static("\"v1\""))],
+            );
+            assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
+            etag(&response).unwrap().to_vec()
+        })
+        .collect();
+    for (coding, tag) in codings.iter().zip(&tags) {
+        assert!(tag.starts_with(b"\"v1") && tag.ends_with(b"\""), "{coding}");
+        assert_ne!(tag.as_slice(), b"\"v1\"", "{coding}");
+    }
+    let distinct: std::collections::BTreeSet<&Vec<u8>> = tags.iter().collect();
+    assert_eq!(distinct.len(), codings.len());
+}
+
+#[test]
 fn an_etag_with_the_edge_etagc_bytes_is_kept() {
-    // `etagc` starts at 0x21, skips 0x22 (`"`) and runs to 0x7E.
+    // `etagc` starts at 0x21, skips 0x22 (`"`), runs to 0x7E, and takes all
+    // of `obs-text` (0x80 to 0xFF).
     let response = respond(
         &[("accept-encoding", "gzip")],
         StatusCode::OK,
-        &[("etag", HeaderValue::from_static("\"!#~\""))],
+        &[("etag", HeaderValue::from_bytes(b"\"!#~\x80\xff\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"!#~-dynamic-gzip\""[..]));
+    assert_eq!(etag(&response), Some(&b"\"!#~\x80\xff-dynamic-gzip\""[..]));
 }
 
 #[test]
@@ -207,11 +233,22 @@ fn a_partial_response_is_passed_through_unencoded() {
 
 #[test]
 fn the_same_response_with_status_200_is_encoded() {
-    // Control for the partial response: only the status differs.
+    // Control for the partial response: only the status differs. A server
+    // may ignore `Range` and send 200, and that body is encoded as usual.
+    let content_range = format!("bytes 0-{}/{}", PAGE.len() - 1, PAGE.len() * 2);
     let response = respond(
-        &[("accept-encoding", "gzip, br, zstd")],
+        &[("accept-encoding", "gzip, br, zstd"), ("range", "bytes=0-")],
         StatusCode::OK,
-        &[],
+        &[(
+            "content-range",
+            HeaderValue::from_str(&content_range).unwrap(),
+        )],
     );
-    assert_eq!(content_encoding(&response), Some(&b"zstd"[..]));
+    // Any of the offered codings satisfies the request (RFC 9110 section
+    // 12.5.3); which one is Ferron's preference, not part of this rule.
+    assert!(
+        matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd")),
+        "{:?}",
+        content_encoding(&response)
+    );
 }
