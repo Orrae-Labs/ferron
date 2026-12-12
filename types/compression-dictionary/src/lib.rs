@@ -20,7 +20,7 @@ pub use offer::{
     AVAILABLE_DICTIONARY, DictionaryOffer, OfferRefusal, USE_AS_DICTIONARY, UncheckedOffer,
     read_offer,
 };
-pub use pattern::MatchPattern;
+pub use pattern::{MatchPattern, PatternError};
 pub use versioned::{AssetKey, VersionedName};
 pub use window::{brotli_window_log, zstd_window_log};
 
