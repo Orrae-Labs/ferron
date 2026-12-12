@@ -752,3 +752,84 @@ fn the_dictionary_is_not_served_while_dynamic_compression_is_off() {
         assert_eq!(ctx.res.is_some(), served, "dynamic_compressed {compressed}");
     }
 }
+
+#[test]
+fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
+    // The client revalidates a delta with the tag Ferron gave it. The
+    // backend only knows its own tag (RFC 9110 section 13.1.2).
+    let fixture = Fixture::new();
+    for coding in DictionaryCoding::ALL {
+        let sent = format!("W/\"v1-dynamic-{}-{}\"", coding.token(), fixture.hash);
+        let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
+        assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
+        let request = ctx.req.as_ref().unwrap();
+        assert_eq!(
+            request.headers()[header::IF_NONE_MATCH],
+            "W/\"v1\"",
+            "{sent}"
+        );
+    }
+    // A hash that is not 64 lowercase hexadecimal digits was not made by
+    // Ferron.
+    let short = format!("W/\"v1-dynamic-dcz-{}\"", &fixture.hash.to_string()[1..]);
+    let upper = format!(
+        "W/\"v1-dynamic-dcz-{}\"",
+        fixture.hash.to_string().to_ascii_uppercase()
+    );
+    for sent in [short, upper] {
+        let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
+        assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
+        let request = ctx.req.as_ref().unwrap();
+        assert_eq!(request.headers()[header::IF_NONE_MATCH], sent.as_str());
+    }
+}
+
+#[test]
+fn a_backend_304_gets_the_delta_tag_back() {
+    let fixture = Fixture::new();
+    let offer = fixture.offer();
+    let delta_tag = format!("W/\"v1-dynamic-dcz-{}\"", fixture.hash);
+    // The client holds a zstd response too; it offers the dictionary, so a
+    // 200 would be the delta.
+    let tags = format!("W/\"v1-dynamic-zstd\", {delta_tag}");
+    let mut ctx = fixture.context(
+        "/articles/1",
+        &[
+            ("available-dictionary", &offer),
+            ("accept-encoding", "gzip, br, zstd, dcb, dcz"),
+            ("sec-fetch-site", "same-origin"),
+            ("sec-fetch-mode", "navigate"),
+            ("if-none-match", &tags),
+        ],
+        true,
+    );
+    let response = fixture.respond_raw(&mut ctx, http::StatusCode::NOT_MODIFIED, &[]);
+    assert_eq!(response.status(), http::StatusCode::NOT_MODIFIED);
+    assert_eq!(header_text(&response, header::ETAG), [delta_tag]);
+    assert_eq!(vary_names(&response), DICTIONARY_VARY);
+}
+
+#[test]
+fn a_304_names_the_plain_coding_when_the_request_gets_no_delta() {
+    // The client holds both a delta and a zstd response, but no longer
+    // offers the dictionary: a 200 would be zstd, so the 304 says so.
+    let fixture = Fixture::new();
+    let tags = format!(
+        "W/\"v1-dynamic-dcz-{}\", W/\"v1-dynamic-zstd\"",
+        fixture.hash
+    );
+    let mut ctx = fixture.context(
+        "/articles/1",
+        &[
+            ("accept-encoding", "gzip, br, zstd, dcb, dcz"),
+            ("if-none-match", &tags),
+        ],
+        true,
+    );
+    let response = fixture.respond_raw(&mut ctx, http::StatusCode::NOT_MODIFIED, &[]);
+    assert_eq!(
+        header_text(&response, header::ETAG),
+        ["W/\"v1-dynamic-zstd\""]
+    );
+    assert_eq!(vary_names(&response), DICTIONARY_VARY);
+}

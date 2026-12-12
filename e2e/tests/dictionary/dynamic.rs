@@ -484,6 +484,36 @@ async fn a_proxied_no_transform_response_keeps_its_bytes() {
 }
 
 #[tokio::test]
+async fn a_delta_is_revalidated_through_the_backend() {
+    // The client revalidates with the delta's tag. The backend gets its own
+    // tag, answers 304, and the 304 carries the delta's tag again.
+    let fixture = Fixture::new("revalidate").await;
+    let identity_etag = fixture.identity_etag().await;
+    let delta_etag = Fixture::encoded_etag(
+        &identity_etag,
+        &format!("-dynamic-dcz-{}", hex(&fixture.hash)),
+    );
+    let url = format!("{}{PAGE_PATH}", fixture.base_url("https", 443).await);
+    let client = client(Version::HTTP_11);
+    let offer = [
+        fixture.page_header(),
+        fixture.offer(),
+        ("accept-encoding", "gzip, br, zstd, dcb, dcz".to_string()),
+    ];
+    let (status, _, response, _) = get(&client, url.clone(), &offer).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&response, "etag"), delta_etag);
+
+    let mut revalidate = offer.to_vec();
+    revalidate.push(("if-none-match", delta_etag.clone()));
+    let (status, _, response, body) = get(&client, url, &revalidate).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&response, "etag"), delta_etag);
+    assert_dynamic_vary(&response);
+    assert!(body.is_empty());
+}
+
+#[tokio::test]
 async fn a_path_outside_the_pattern_gets_no_dictionary_headers() {
     let fixture = Fixture::new("outside").await;
     let url = format!("{}/", fixture.base_url("https", 443).await);

@@ -16,6 +16,7 @@ use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncod
 use async_compression::zstd::CParameter;
 use async_compression::Level;
 use bytes::Bytes;
+use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
@@ -38,7 +39,9 @@ use tokio_util::io::{ReaderStream, StreamReader};
 )]
 pub(super) use self::serve::DictionaryServingStage;
 
-use self::negotiation::{find_by_url, request_path, DeltaDecision, DeltaSkip, DictionaryRequest};
+use self::negotiation::{
+    find_by_url, request_path, Delta, DeltaDecision, DeltaSkip, DictionaryRequest,
+};
 use crate::dictionary::SharedDictionaries;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
@@ -181,11 +184,11 @@ const ENCODED: [Compression; 4] = [
     Compression::Deflate,
 ];
 
-/// A tag from `If-None-Match` that Ferron gave a compressed response,
-/// mapped back to the backend tag it was made from.
+/// A tag from `If-None-Match` that Ferron gave an encoded response, split
+/// into the backend tag it was made from and the suffix Ferron added.
 struct RevalidatedTag {
     backend_opaque: Vec<u8>,
-    compression: Compression,
+    suffix: Vec<u8>,
 }
 
 /// State captured during `run()` and used in `run_inverse()`.
@@ -330,15 +333,30 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         // 304 means HTTP response is cached, and should not be compressed either
         if response.status() == http::StatusCode::NOT_MODIFIED {
             let mut response = response;
+            let negotiated_on = if state.dictionaries.is_some() {
+                NegotiatedOn::Dictionary
+            } else {
+                NegotiatedOn::AcceptEncoding
+            };
+            // The suffix a 200 would have had. A 304 without
+            // `Access-Control-Allow-Origin` fails the RFC 9842 section
+            // 9.3.3 check of a cross-origin cors request, as a 200 would.
+            let delta_suffix = state.dictionaries.and_then(|dictionaries| {
+                match dictionaries
+                    .delta(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN))
+                {
+                    DeltaDecision::Delta(delta) => Some(delta_etag_suffix(&delta)),
+                    DeltaDecision::NoOffer | DeltaDecision::Skip(_) => None,
+                }
+            });
+            let preferred = delta_suffix
+                .as_deref()
+                .or_else(|| determine_compression(state.accept_encoding.as_deref()).etag_suffix());
             restore_revalidated_tag(
                 response.headers_mut(),
                 &state.revalidated,
-                determine_compression(state.accept_encoding.as_deref()),
-                if state.dictionaries.is_some() {
-                    NegotiatedOn::Dictionary
-                } else {
-                    NegotiatedOn::AcceptEncoding
-                },
+                preferred,
+                negotiated_on,
             );
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
@@ -399,10 +417,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
                     let expected_content_len = content_length(&parts.headers)
                         .unwrap_or_else(|| delta.dictionary.dictionary().content_len());
                     let token = delta.coding.token();
-                    // Deltas against different dictionaries are different
-                    // bodies, so the hash is part of the validator.
-                    let etag_suffix =
-                        format!("-dynamic-{token}-{}", delta.dictionary.dictionary().hash());
+                    let etag_suffix = delta_etag_suffix(&delta);
                     prepare_encoded_parts(
                         &mut parts,
                         &etag_suffix,
@@ -515,29 +530,61 @@ fn map_if_none_match(headers: &mut http::HeaderMap) -> Vec<RevalidatedTag> {
     )
 }
 
-/// The backend tag and coding of `tag`, when `tag` is a weak tag Ferron
-/// made by adding a coding's suffix.
+/// The backend tag and suffix of `tag`, when `tag` is a weak tag Ferron
+/// made by adding a coding's suffix or a delta's.
 fn backend_tag(tag: &EntityTag<'_>) -> Option<RevalidatedTag> {
     if !tag.is_weak() {
         return None;
     }
-    ENCODED.into_iter().find_map(|compression| {
-        let suffix = compression.etag_suffix()?;
-        let backend_opaque = tag.opaque().strip_suffix(suffix.as_bytes())?;
-        Some(RevalidatedTag {
-            backend_opaque: backend_opaque.to_vec(),
-            compression,
-        })
+    let opaque = tag.opaque();
+    let suffix_len = ENCODED
+        .into_iter()
+        .filter_map(Compression::etag_suffix)
+        .find(|suffix| opaque.ends_with(suffix.as_bytes()))
+        .map_or_else(|| delta_suffix_len(opaque), |suffix| Some(suffix.len()))?;
+    let (backend_opaque, suffix) = opaque.split_at(opaque.len().checked_sub(suffix_len)?);
+    Some(RevalidatedTag {
+        backend_opaque: backend_opaque.to_vec(),
+        suffix: suffix.to_vec(),
     })
 }
 
-/// Gives a backend 304 for a mapped tag the compressed tag and `Vary` a
-/// 200 would have had (RFC 9110 section 15.4.5). When the client sent
-/// tags for several codings, the one Ferron would choose now wins.
+/// The length of the delta suffix [`delta_etag_suffix`] makes, when
+/// `opaque` ends with one.
+fn delta_suffix_len(opaque: &[u8]) -> Option<usize> {
+    let hex_len = HASH_LEN * 2;
+    let (head, hex) = opaque.split_at(opaque.len().checked_sub(hex_len)?);
+    if !hex
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+    {
+        return None;
+    }
+    DictionaryCoding::ALL.into_iter().find_map(|coding| {
+        let prefix = format!("-dynamic-{}-", coding.token());
+        head.ends_with(prefix.as_bytes())
+            .then(|| prefix.len() + hex_len)
+    })
+}
+
+/// The tag suffix of a delta. Deltas against different dictionaries are
+/// different bodies, so the hash is part of the validator.
+fn delta_etag_suffix(delta: &Delta) -> String {
+    format!(
+        "-dynamic-{}-{}",
+        delta.coding.token(),
+        delta.dictionary.dictionary().hash()
+    )
+}
+
+/// Gives a backend 304 for a mapped tag the encoded tag and `Vary` a 200
+/// would have had (RFC 9110 section 15.4.5). When the client sent tags for
+/// several codings or dictionaries, the one with the `preferred` suffix,
+/// the one Ferron would choose now, wins.
 fn restore_revalidated_tag(
     headers: &mut http::HeaderMap,
     revalidated: &[RevalidatedTag],
-    preferred: Compression,
+    preferred: Option<&str>,
     negotiated_on: NegotiatedOn,
 ) {
     let restored = {
@@ -555,12 +602,10 @@ fn restore_revalidated_tag(
         };
         let chosen = std::iter::once(first)
             .chain(matching)
-            .find(|tag| tag.compression == preferred)
+            .find(|tag| preferred.is_some_and(|suffix| tag.suffix == suffix.as_bytes()))
             .unwrap_or(first);
-        chosen.compression.etag_suffix().and_then(|suffix| {
-            let opaque = [current.opaque(), suffix.as_bytes()].concat();
-            http::HeaderValue::from_bytes(&[b"W/\"", opaque.as_slice(), b"\""].concat()).ok()
-        })
+        let opaque = [current.opaque(), chosen.suffix.as_slice()].concat();
+        http::HeaderValue::from_bytes(&[b"W/\"", opaque.as_slice(), b"\""].concat()).ok()
     };
     if let Some(restored) = restored {
         headers.insert(header::ETAG, restored);
