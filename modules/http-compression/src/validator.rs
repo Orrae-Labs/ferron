@@ -143,12 +143,10 @@ fn check_dictionaries_in_locations(
 /// directory part of the pattern's literal prefix must start with the
 /// location's segments.
 fn pattern_within_location(pattern: &MatchPattern, location: &str) -> bool {
-    let prefix = pattern.literal_prefix();
-    let directory = prefix
-        .rfind('/')
-        .and_then(|slash| prefix.get(..slash))
-        .unwrap_or_default();
-    let mut directory_segments = directory.split('/').filter(|segment| !segment.is_empty());
+    let mut directory_segments = pattern
+        .literal_directory()
+        .split('/')
+        .filter(|segment| !segment.is_empty());
     location
         .split('/')
         .filter(|segment| !segment.is_empty())
@@ -328,6 +326,8 @@ mod tests {
             ("/articles", "/articles/*"),
             ("/articles/", "/articles/*"),
             ("/articles", "/articles/2026/*.html"),
+            // The directory of `/articles/2026*` is `/articles/`.
+            ("/articles", "/articles/2026*"),
             ("/", "/*"),
         ];
         for (path, pattern) in inside {
@@ -339,6 +339,8 @@ mod tests {
             ("/articles", "/articles*"),
             ("/articles", "/*"),
             ("/articles", "/articles-old/*"),
+            // `/articles/2026*` also matches `/articles/2026-old/`.
+            ("/articles/2026", "/articles/2026*"),
         ];
         for (path, pattern) in outside {
             let config = block(vec![("location", vec![location(path, pattern)])]);

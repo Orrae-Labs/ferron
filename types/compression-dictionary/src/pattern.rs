@@ -148,7 +148,19 @@ impl MatchPattern {
     /// `/articles/*`. Every path the pattern matches starts with it.
     #[must_use]
     pub fn literal_prefix(&self) -> &str {
-        self.pattern.split_once('*').map_or(&self.pattern, |(prefix, _rest)| prefix)
+        self.pattern
+            .split_once('*')
+            .map_or(&self.pattern, |(prefix, _rest)| prefix)
+    }
+
+    /// The directory part of [`literal_prefix`](Self::literal_prefix):
+    /// everything up to and including its last `/`, for example
+    /// `/articles/` for `/articles/*` and `/a/` for `/a/b*`. Every pattern
+    /// starts with `/`, so this is never empty.
+    #[must_use]
+    pub fn literal_directory(&self) -> &str {
+        self.literal_prefix()
+            .trim_end_matches(|character| character != '/')
     }
 
     /// The pattern text, for example `/js/app.*.js`.
@@ -301,6 +313,29 @@ mod tests {
         assert_eq!(prefix("/a/*/b/*"), "/a/");
         assert_eq!(prefix("/*"), "/");
         assert_eq!(prefix("/page"), "/page");
+    }
+
+    #[test]
+    fn literal_directory_ends_at_the_last_slash_before_the_first_wildcard() {
+        let directory = |pattern: &str| {
+            MatchPattern::parse(pattern)
+                .expect("valid pattern")
+                .literal_directory()
+                .to_owned()
+        };
+        for (pattern, expected) in [
+            ("/articles/*", "/articles/"),
+            ("/a/b*", "/a/"),
+            ("/a/*/b/*", "/a/"),
+            ("/articles/2026/*.html", "/articles/2026/"),
+            ("/*.html", "/"),
+            ("/*", "/"),
+            ("/page", "/"),
+            ("/", "/"),
+            ("/a//b/*", "/a//b/"),
+        ] {
+            assert_eq!(directory(pattern), expected, "{pattern}");
+        }
     }
 
     #[test]

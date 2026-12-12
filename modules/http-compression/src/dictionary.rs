@@ -164,11 +164,7 @@ pub(crate) fn check_len(file: &str, len: u64) -> Result<(), LoadError> {
 /// patterns in the same directory: each URL answers with its own
 /// `Use-As-Dictionary` pattern.
 pub(crate) fn dictionary_url(pattern: &MatchPattern, hash: &DictionaryHash) -> String {
-    let prefix = pattern.literal_prefix();
-    let directory = prefix
-        .rfind('/')
-        .and_then(|slash| prefix.get(..=slash))
-        .unwrap_or("/");
+    let directory = pattern.literal_directory();
     let pattern_hash = DictionaryHash::of_content(pattern.as_str().as_bytes()).to_string();
     let pattern_id = pattern_hash.get(..16).unwrap_or(&pattern_hash);
     format!("{directory}.dictionary/{hash}-{pattern_id}")
