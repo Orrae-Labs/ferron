@@ -332,7 +332,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             (compression.etag_suffix(), parts.headers.get(header::ETAG))
         {
             match suffixed_etag(etag.as_bytes(), etag_suffix)
-                .and_then(|etag| http::HeaderValue::from_bytes(&etag).ok())
+                .and_then(|suffixed_bytes| http::HeaderValue::from_bytes(&suffixed_bytes).ok())
             {
                 Some(suffixed) => {
                     parts.headers.insert(header::ETAG, suffixed);
@@ -379,7 +379,7 @@ fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
         .strip_prefix(b"W/")
         .map_or((b"", etag), |opaque| (b"W/", opaque));
     let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-    if !tag.iter().copied().all(is_etagc) {
+    if !tag.iter().chain(suffix.as_bytes()).copied().all(is_etagc) {
         return None;
     }
     Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
