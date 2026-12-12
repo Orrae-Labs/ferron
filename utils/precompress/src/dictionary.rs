@@ -771,13 +771,15 @@ mod tests {
                     dictionary,
                 )
                 .expect("decoder");
-                // Refuse any window above the one RFC 9842 section 5 allows
-                // for this dictionary and content.
-                let dictionary_len = u64::try_from(dictionary.len()).expect("small");
-                let content_len = dictionary_len + 16;
-                decoder
-                    .window_log_max(zstd_window_log(dictionary_len, content_len))
-                    .expect("window limit");
+                // RFC 9842 section 5: below 8 MB for any dictionary up to
+                // 6.4 MB, as in every test here, and 2^22 is the largest
+                // power of two below 8,000,000. Written by hand, not taken
+                // from zstd_window_log, which these tests check.
+                assert!(
+                    dictionary.len() <= 6_400_000,
+                    "limit only for small dictionaries"
+                );
+                decoder.window_log_max(22).expect("window limit");
                 io::Read::read_to_end(&mut decoder, &mut plain).expect("valid zstd");
             }
             DictionaryCoding::Brotli => {
