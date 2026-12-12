@@ -11,6 +11,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::entity_tag::{self, EntityTag};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use ferron_http::{HttpContext, HttpResponse};
@@ -375,19 +376,12 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 /// `etag` with `suffix` added inside its quotes, or `None` when `etag` is not
 /// an entity-tag (RFC 9110 section 8.8.3).
 fn suffixed_etag(etag: &[u8], suffix: &str) -> Option<Vec<u8>> {
-    let (weak, opaque): (&[u8], &[u8]) = etag
-        .strip_prefix(b"W/")
-        .map_or((b"", etag), |opaque| (b"W/", opaque));
-    let tag = opaque.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-    if !tag.iter().chain(suffix.as_bytes()).copied().all(is_etagc) {
+    let tag = EntityTag::parse(etag)?;
+    if !suffix.bytes().all(entity_tag::is_etagc) {
         return None;
     }
-    Some([weak, b"\"", tag, suffix.as_bytes(), b"\""].concat())
-}
-
-/// RFC 9110 section 8.8.3: `etagc = %x21 / %x23-7E / obs-text`.
-const fn is_etagc(byte: u8) -> bool {
-    matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff)
+    let weak: &[u8] = if tag.is_weak() { b"W/" } else { b"" };
+    Some([weak, b"\"", tag.opaque(), suffix.as_bytes(), b"\""].concat())
 }
 
 /// Check if the client has known broken HTTP compression handling.

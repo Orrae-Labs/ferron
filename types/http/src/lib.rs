@@ -16,7 +16,10 @@
 #[cfg(feature = "abuse")]
 pub mod abuse;
 pub mod access_log;
+pub mod cache_control;
 pub mod client_ip;
+pub mod entity_tag;
+pub mod field_list;
 pub mod file_descriptor;
 #[cfg(feature = "mtls")]
 pub mod mtls;
