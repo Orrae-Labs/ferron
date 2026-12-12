@@ -515,11 +515,11 @@ enum CheckError {
 
 /// `--check`: prints what is wrong with the existing deltas of `paths`, and
 /// returns how many of the findings are problems.
-fn run_check(paths: &[(PathBuf, DictionarySources)]) -> Result<usize, CheckError> {
+fn run_check(paths: &[(PathBuf, std::sync::Arc<DictionarySources>)]) -> Result<usize, CheckError> {
     let indexes = DirectoryIndexes::of_assets(
         paths
             .iter()
-            .map(|(path, sources)| (path.as_path(), sources)),
+            .map(|(path, sources)| (path.as_path(), sources.as_ref())),
     )
     .map_err(|error| CheckError::Delta(error.into()))?;
     let mut problem_count = 0_usize;
@@ -579,15 +579,18 @@ fn main() {
 
     for assets_pathbuf in assets_pathbufs {
         let root = asset_root(&assets_pathbuf);
-        let sources = DictionarySources {
+        // One copy per argument, shared by every asset it lists.
+        let sources = std::sync::Arc::new(DictionarySources {
             previous_build: previous.clone().map(|previous_root| PreviousBuild {
                 current_root: root.clone(),
                 previous_root,
             }),
             max_dictionaries,
-        };
+        });
         paths.extend(match get_paths(&assets_pathbuf) {
-            Ok(paths) => paths.into_iter().map(|path| (path, sources.clone())),
+            Ok(paths) => paths
+                .into_iter()
+                .map(|path| (path, std::sync::Arc::clone(&sources))),
             Err(err) => {
                 eprintln!(
                     "Error obtaining paths at {}: {}",
@@ -648,7 +651,7 @@ fn main() {
     let indexes = if build_dictionaries {
         let assets = paths
             .iter()
-            .map(|(path, sources)| (path.as_path(), sources));
+            .map(|(path, sources)| (path.as_path(), sources.as_ref()));
         match DirectoryIndexes::of_assets(assets) {
             Ok(indexes) => Some(indexes),
             Err(err) => {
@@ -667,7 +670,7 @@ fn main() {
         for (path, sources) in paths {
             println!("Compressing asset at {}...", path.display());
             scope.spawn(move |_| {
-                let dictionaries = indexes.map(|indexes| (&sources, indexes));
+                let dictionaries = indexes.map(|indexes| (sources.as_ref(), indexes));
                 if let Err(err) = compress_asset(&path, dictionaries) {
                     eprintln!("Error compressing asset at {}: {}", path.display(), err);
                     std::process::exit(1);
