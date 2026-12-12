@@ -2,6 +2,10 @@
 
 mod delta;
 mod negotiation;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the crate root builds the serving stage; rustc's unreachable_pub rejects `pub` here"
+)]
 mod serve;
 
 use std::collections::BTreeSet;
@@ -28,6 +32,10 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 use tokio_util::io::{ReaderStream, StreamReader};
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "re-exported for the crate root; rustc's unreachable_pub rejects `pub` here"
+)]
 pub(super) use self::serve::DictionaryServingStage;
 
 use self::negotiation::{is_dictionary_url, request_path, DeltaSkip, DictionaryRequest};
@@ -201,7 +209,7 @@ impl typemap_rev::TypeMapKey for CapturedStateKey {
 /// This stage compresses response bodies on-the-fly based on the client's
 /// `Accept-Encoding` header. It runs after response-generating stages
 /// (static_file, reverse_proxy) and before header application stages.
-pub(super) struct DynamicCompressionStage {
+pub struct DynamicCompressionStage {
     /// Dictionaries from the current configuration (`compression_dictionary`).
     dictionaries: SharedDictionaries,
 }

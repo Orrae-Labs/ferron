@@ -9,7 +9,7 @@ use ferron_core::validate_directive;
 
 use crate::dictionary::{check_len, DictionarySource, LoadError, DIRECTIVE};
 
-pub(super) struct DynamicCompressionConfigurationValidator;
+pub struct DynamicCompressionConfigurationValidator;
 
 impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
     fn validate_block(

@@ -6,6 +6,10 @@
 //! Supported algorithms: gzip, brotli, deflate, zstd, and the RFC 9842
 //! dictionary encodings `dcz` and `dcb` against configured dictionaries.
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the stage and validator modules share these items; rustc's unreachable_pub rejects `pub` here"
+)]
 mod dictionary;
 mod stage;
 mod validator;

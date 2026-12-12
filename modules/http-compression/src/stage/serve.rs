@@ -25,7 +25,7 @@ impl DictionaryServingStage {
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for DictionaryServingStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "compression_dictionary"
     }
 
