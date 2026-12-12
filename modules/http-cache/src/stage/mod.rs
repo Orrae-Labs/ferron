@@ -240,6 +240,20 @@ impl HttpCacheStage {
                 ferron_observability::LogAttributeValue::String(label.to_string()),
             )],
         );
+        if stats.legacy > 0 {
+            self.persist.emit_log(
+                ferron_observability::LogLevel::Info,
+                format!(
+                    "cache persistence: dropped {} entries in `{label}` stored by an older cache policy",
+                    stats.legacy,
+                ),
+                "Cache entries stored under an older cache policy were dropped at startup",
+                vec![(
+                    "ferron.cache.zone",
+                    ferron_observability::LogAttributeValue::String(label.to_string()),
+                )],
+            );
+        }
         match stats.stopped {
             None => {}
             Some(RestoreStop::SnapshotIo | RestoreStop::JournalIo) => {

@@ -150,15 +150,18 @@ fn authorization_with_must_revalidate_is_cacheable() {
 }
 
 #[test]
-fn authorization_with_proxy_revalidate_is_cacheable() {
+fn authorization_with_only_proxy_revalidate_is_not_cacheable() {
+    // RFC 9111 section 3.5 lists must-revalidate, public and s-maxage.
+    // proxy-revalidate only restricts reuse of a stale response (section
+    // 5.2.2.8); it does not permit shared reuse for authorized requests.
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("proxy-revalidate, max-age=3600"),
     );
     let decision = evaluate_response_policy(StatusCode::OK, &headers, true, false, None, false);
-    assert!(decision.store);
-    assert_eq!(decision.scope, Some(CacheScope::Public));
+    assert!(!decision.store);
+    assert_eq!(decision.reason, "authorization-public");
 }
 
 #[test]
