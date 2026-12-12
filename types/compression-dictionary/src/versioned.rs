@@ -64,12 +64,24 @@ impl<'a> VersionedName<'a> {
         self.version
     }
 
-    /// True when both names differ only in their version token, so one can
-    /// serve as the dictionary for the other.
+    /// The text around the version token. Two names with the same key
+    /// differ only in their version, so one can serve as the dictionary
+    /// for the other.
     #[must_use]
-    pub fn is_same_asset_as(&self, other: &VersionedName<'_>) -> bool {
-        self.prefix == other.prefix && self.suffix == other.suffix
+    pub fn asset_key(&self) -> AssetKey {
+        AssetKey {
+            prefix: self.prefix.to_owned(),
+            suffix: self.suffix.to_owned(),
+        }
     }
+}
+
+/// Which asset a versioned name is a version of: its prefix and suffix,
+/// from [`VersionedName::asset_key`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct AssetKey {
+    prefix: String,
+    suffix: String,
 }
 
 fn is_version_token(token: &str) -> bool {
@@ -150,8 +162,8 @@ mod tests {
         let previous = VersionedName::parse("app.0c1d2e3f.js").expect("versioned");
         let other_asset = VersionedName::parse("vendor.0c1d2e3f.js").expect("versioned");
         let other_type = VersionedName::parse("app.0c1d2e3f.css").expect("versioned");
-        assert!(current.is_same_asset_as(&previous));
-        assert!(!current.is_same_asset_as(&other_asset));
-        assert!(!current.is_same_asset_as(&other_type));
+        assert_eq!(current.asset_key(), previous.asset_key());
+        assert_ne!(current.asset_key(), other_asset.asset_key());
+        assert_ne!(current.asset_key(), other_type.asset_key());
     }
 }

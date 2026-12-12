@@ -21,7 +21,7 @@ pub use offer::{
     read_offer,
 };
 pub use pattern::MatchPattern;
-pub use versioned::VersionedName;
+pub use versioned::{AssetKey, VersionedName};
 pub use window::{brotli_window_log, zstd_window_log};
 
 /// Builds the sidecar file name for a delta of `file_name` against the

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ferron_compression_dictionary::{
-    brotli_window_log, sidecar_file_name, zstd_window_log, DictionaryCoding, DictionaryHash,
-    VersionedName,
+    brotli_window_log, sidecar_file_name, zstd_window_log, AssetKey, DictionaryCoding,
+    DictionaryHash, VersionedName,
 };
 
 /// Zstandard level for deltas. Deltas are built once, so spend the time.
@@ -349,9 +349,9 @@ impl DirectoryIndexes {
 /// The versioned files and delta sidecars in one directory.
 #[derive(Debug, Default)]
 struct DirectoryIndex {
-    /// Regular files with a version in their name, keyed by the text
-    /// before and after the version ([`VersionedName::is_same_asset_as`]).
-    versions: HashMap<(String, String), Vec<VersionedFile>>,
+    /// Regular files with a version in their name, keyed by the asset they
+    /// are a version of.
+    versions: HashMap<AssetKey, Vec<VersionedFile>>,
     /// Delta sidecars, keyed by the file name of the asset they encode,
     /// sorted by path.
     deltas: HashMap<String, Vec<ExistingDelta>>,
@@ -406,7 +406,7 @@ impl DirectoryIndex {
             if let Some(versioned) = VersionedName::parse(&name).filter(|_| is_file) {
                 index
                     .versions
-                    .entry((versioned.prefix().to_owned(), versioned.suffix().to_owned()))
+                    .entry(versioned.asset_key())
                     .or_default()
                     .push(VersionedFile {
                         version: versioned.version().to_owned(),
@@ -478,7 +478,7 @@ fn find_earlier_versions(
         return Ok(Vec::new());
     };
     let asset_modified = modified(asset)?;
-    let same_asset = (current.prefix().to_owned(), current.suffix().to_owned());
+    let same_asset = current.asset_key();
     let mut candidates = Vec::new();
     for (directory, role) in version_directories(asset, sources) {
         let Some(versions) = indexes.get(&directory)?.versions.get(&same_asset) else {
