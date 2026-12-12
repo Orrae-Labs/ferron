@@ -586,6 +586,38 @@ async fn test_lscache_default_vary_cookie_no_vary() {
 }
 
 #[tokio::test]
+async fn test_lscache_no_vary_with_an_argument_keeps_the_vary_cookies() {
+    // `no-vary` takes no argument. With one, the `_lscache_vary` cookies
+    // stay in the cache key, so a different cookie gets its own variant.
+    let ctx = LSCacheTestContext::new("no-vary-argument", BASE_CONFIG_OVERRIDE_LS).await;
+
+    let resp = ctx
+        .get_with_headers(
+            "/no-vary-argument",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60,no-vary=0"),
+                ("X-Test-Body", "for-abc"),
+                ("Cookie", "_lscache_vary=abc"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "for-abc");
+
+    let resp = ctx
+        .get_with_headers(
+            "/no-vary-argument",
+            &[
+                ("X-Test-Cache-Control", "public,max-age=60,no-vary=0"),
+                ("X-Test-Body", "no-cookie"),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "no-cookie");
+}
+
+#[tokio::test]
 async fn test_lscache_tag() {
     let ctx = LSCacheTestContext::new("tag", BASE_CONFIG_OVERRIDE_LS).await;
 

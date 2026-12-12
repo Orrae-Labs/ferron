@@ -130,11 +130,13 @@ pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCac
             match argument {
                 None if is("public") => parsed.public = true,
                 None if is("shared") => parsed.shared = true,
+                // `no-vary` drops vary cookies from the cache key, which
+                // loosens it, so it counts only without an argument.
+                None if is("no-vary") => parsed.no_vary = true,
                 // Restrictive directives apply even with an argument.
                 _ if is("private") => parsed.private = true,
                 _ if is("no-cache") => parsed.no_cache = true,
                 _ if is("no-store") => parsed.no_store = true,
-                _ if is("no-vary") => parsed.no_vary = true,
                 Some(argument) if is("max-age") => {
                     if let Some(seconds) = litespeed_seconds(argument) {
                         parsed.max_age = Some(seconds);
@@ -307,6 +309,19 @@ mod tests {
         let control = ls_control(b"no-vary");
         assert!(control.no_vary && !control.decides_policy());
         assert!(ls_control(b"x-caf\xe9, max-age=60").decides_policy());
+    }
+
+    #[test]
+    fn no_vary_with_an_argument_keeps_the_vary_cookies() {
+        // `no-vary` loosens the cache key, so only the bare directive counts.
+        for line in [
+            &b"public, no-vary=0"[..],
+            b"public, no-vary=\"\"",
+            b"public, NO-VARY=on",
+        ] {
+            assert!(!ls_control(line).no_vary, "{line:?}");
+        }
+        assert!(ls_control(b"public, NO-VARY").no_vary);
     }
 
     fn ls_control(line: &[u8]) -> LiteSpeedCacheControl {
