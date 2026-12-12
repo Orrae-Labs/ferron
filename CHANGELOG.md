@@ -53,6 +53,7 @@
 - **`no-cache` naming a content field**: `no-cache="Content-Encoding"` stored the encoded body without its `Content-Encoding`, so a cache hit served compressed bytes labeled as identity. When the list names `Content-Encoding`, `Content-Type`, `Content-Range` or `Vary`, the directive now counts as plain `no-cache`, which RFC 9111 section 5.2.2.4 allows.
 - **Spec-compliant conditional requests from the cache**: `If-None-Match` split entity tags on every comma, although a tag may contain one, and read only the first line. A malformed field could still match. `If-None-Match: *` counted even when repeated or combined with tags. Now the field is parsed as RFC 9110 section 13.1.2 defines it, an invalid one never produces a `304`, and `*` counts only on its own. `If-Modified-Since` with several values is now ignored (section 13.1.3).
 - **Spec-compliant `Vary` parsing in the cache**: a `Vary` line with a non-UTF-8 byte was skipped, so the response was keyed on too few headers, and an element that is not a header name failed the request. `Vary` is now read as a token list on every line (RFC 9110 section 12.5.5), and a response whose `Vary` names something that is not a header name is not stored.
+- **`Connection` options are always stripped from stored responses**: a `Connection` line with a non-UTF-8 byte was skipped, so the hop-by-hop fields it named were stored and replayed from the cache. `Connection` is now read as a token list on every line (RFC 9110 section 7.6.1), so one bad element can't hide the others.
 
 #### HTTP server core
 
