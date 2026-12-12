@@ -324,17 +324,15 @@ mod tests {
 
     #[test]
     fn skip_reasons_have_distinct_log_values() {
-        let reasons = [
-            DeltaSkip::Offer(OfferRefusal::Insecure),
-            DeltaSkip::Offer(OfferRefusal::Malformed),
-            DeltaSkip::Offer(OfferRefusal::CrossOrigin),
-            DeltaSkip::Offer(OfferRefusal::EncodingNotAccepted),
-            DeltaSkip::UnknownDictionary,
-        ];
+        let reasons: Vec<DeltaSkip> = OfferRefusal::ALL
+            .into_iter()
+            .map(DeltaSkip::Offer)
+            .chain([DeltaSkip::UnknownDictionary])
+            .collect();
         let mut values: Vec<&str> = reasons.iter().map(|reason| reason.as_str()).collect();
         values.sort_unstable();
         values.dedup();
-        assert_eq!(values.len(), 5);
+        assert_eq!(values.len(), reasons.len(), "{values:?}");
     }
 
     #[test]
