@@ -382,21 +382,23 @@ mod tests {
     #[test]
     fn a_body_error_ends_the_stream_with_that_error() {
         let dictionary = dictionary(TEMPLATE);
-        let failing = StreamBody::new(futures_util::stream::iter([
-            Ok(http_body::Frame::data(Bytes::from_static(b"partial"))),
-            Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "backend went away",
-            )),
-        ]))
-        .boxed_unsync();
-        let error = collect(compress_with_dictionary(
-            failing,
-            dictionary,
-            DictionaryCoding::Zstandard,
-            0,
-        ))
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        for coding in DictionaryCoding::ALL {
+            let failing = StreamBody::new(futures_util::stream::iter([
+                Ok(http_body::Frame::data(Bytes::from_static(b"partial"))),
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "backend went away",
+                )),
+            ]))
+            .boxed_unsync();
+            let error = collect(compress_with_dictionary(
+                failing,
+                Arc::clone(&dictionary),
+                coding,
+                0,
+            ))
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{coding:?}");
+        }
     }
 }
