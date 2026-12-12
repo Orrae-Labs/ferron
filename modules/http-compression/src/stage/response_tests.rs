@@ -252,3 +252,96 @@ fn the_same_response_with_status_200_is_encoded() {
         content_encoding(&response)
     );
 }
+
+/// The body of `response`, decoded with its `Content-Encoding`.
+fn decoded(response: http::Response<Body>) -> Vec<u8> {
+    use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZstdDecoder};
+    use tokio_util::io::ReaderStream;
+
+    let coding = content_encoding(&response).map(<[u8]>::to_vec);
+    let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+    let reader = body.as_ref();
+    match coding.as_deref() {
+        Some(b"gzip") => read_all(ReaderStream::new(GzipDecoder::new(reader))),
+        Some(b"br") => read_all(ReaderStream::new(BrotliDecoder::new(reader))),
+        Some(b"zstd") => read_all(ReaderStream::new(ZstdDecoder::new(reader))),
+        other => panic!("no decoder for {other:?}"),
+    }
+}
+
+fn read_all(stream: impl futures_util::Stream<Item = io::Result<Bytes>>) -> Vec<u8> {
+    use futures_util::TryStreamExt as _;
+
+    block_on(
+        stream.try_fold(Vec::new(), |mut decoded, chunk| async move {
+            decoded.extend_from_slice(&chunk);
+            Ok(decoded)
+        }),
+    )
+    .unwrap()
+}
+
+/// Every coding a dictionary-aware client offers (RFC 9842 sections 4 and 5).
+const DICTIONARY_CLIENT: [(&str, &str); 1] = [("accept-encoding", "gzip, br, zstd, dcb, dcz")];
+
+#[test]
+fn a_backend_encoded_response_passes_through_unchanged() {
+    // RFC 9842 sections 4 and 5 define `dcb` and `dcz` as content codings.
+    // The stage leaves any response that already has a `Content-Encoding`
+    // alone, so a body a backend encoded reaches the client as sent.
+    for coding in ["dcz", "dcb", "gzip"] {
+        let response = respond(
+            &DICTIONARY_CLIENT,
+            StatusCode::OK,
+            &[
+                ("content-encoding", HeaderValue::from_static(coding)),
+                (
+                    "vary",
+                    HeaderValue::from_static("Accept-Encoding, Available-Dictionary"),
+                ),
+            ],
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::CONTENT_ENCODING)
+                .iter()
+                .count(),
+            1
+        );
+        assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::VARY)
+                .iter()
+                .map(HeaderValue::as_bytes)
+                .collect::<Vec<_>>(),
+            [&b"Accept-Encoding, Available-Dictionary"[..]]
+        );
+        assert_eq!(etag(&response), Some(&b"\"v1\""[..]));
+        let body = block_on(response.into_body().collect()).unwrap().to_bytes();
+        assert_eq!(body, PAGE);
+    }
+}
+
+#[test]
+fn the_same_response_without_a_content_encoding_is_encoded() {
+    // Control for the pass-through test: the same request and response
+    // without `Content-Encoding` reach the compression path. Which offered
+    // coding Ferron picks is its preference, not part of this rule.
+    let response = respond(
+        &DICTIONARY_CLIENT,
+        StatusCode::OK,
+        &[(
+            "vary",
+            HeaderValue::from_static("Accept-Encoding, Available-Dictionary"),
+        )],
+    );
+    assert!(
+        matches!(content_encoding(&response), Some(b"gzip" | b"br" | b"zstd")),
+        "{:?}",
+        content_encoding(&response)
+    );
+    assert_eq!(decoded(response), PAGE);
+}
