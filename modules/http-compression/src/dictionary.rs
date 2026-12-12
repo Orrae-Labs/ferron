@@ -419,14 +419,19 @@ pub(crate) fn open_dictionary(
 /// Reads a dictionary file, never buffering more than
 /// [`MAX_DICTIONARY_LEN`] + 1 bytes of it.
 fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
+    let opened = open_dictionary(file, open_file)?;
+    let content = read_capped(file, opened.file, capacity_hint(opened.len))?;
+    Ok(LoadedDictionary::new(Bytes::from(content)))
+}
+
+/// Reads at most [`MAX_DICTIONARY_LEN`] + 1 bytes of `reader`, the
+/// opened `file`, and checks the length of what was read: the file can
+/// grow or shrink after its length was checked.
+fn read_capped(file: &str, reader: impl io::Read, capacity: usize) -> Result<Vec<u8>, LoadError> {
     use std::io::Read as _;
 
-    let opened = open_dictionary(file, open_file)?;
-    // The file can still grow after it was opened, so the read is capped
-    // too.
-    let mut content = Vec::with_capacity(capacity_hint(opened.len));
-    opened
-        .file
+    let mut content = Vec::with_capacity(capacity);
+    reader
         .take(MAX_DICTIONARY_LEN + 1)
         .read_to_end(&mut content)
         .map_err(|source| LoadError::Read {
@@ -434,7 +439,7 @@ fn read_dictionary(file: &str) -> Result<LoadedDictionary, LoadError> {
             source,
         })?;
     check_len(file, byte_len(&content))?;
-    Ok(LoadedDictionary::new(Bytes::from(content)))
+    Ok(content)
 }
 
 #[cfg(test)]
@@ -594,6 +599,29 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn what_was_read_is_checked_again() {
+        // The file can change between the length check and the read: a
+        // reader without end stops one byte past the limit, and nothing
+        // read is as empty as an empty file.
+        assert!(matches!(
+            read_capped("dict", io::repeat(b'a'), 0),
+            Err(LoadError::TooLarge {
+                len: 16_777_201,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read_capped("dict", io::empty(), 0),
+            Err(LoadError::Empty { .. })
+        ));
+        // Control: content within the limits is returned as read.
+        assert_eq!(
+            read_capped("dict", &b"template"[..], 0).unwrap(),
+            b"template"
+        );
     }
 
     #[cfg(unix)]
