@@ -28,6 +28,21 @@ pub enum OfferRefusal {
 }
 
 impl OfferRefusal {
+    /// Every refusal, in declaration order.
+    pub const ALL: [Self; 4] = {
+        // Exhaustive on purpose: a new variant fails to compile here
+        // until it is named, next to the array it must join.
+        match Self::Insecure {
+            Self::Insecure | Self::Malformed | Self::CrossOrigin | Self::EncodingNotAccepted => {}
+        }
+        [
+            Self::Insecure,
+            Self::Malformed,
+            Self::CrossOrigin,
+            Self::EncodingNotAccepted,
+        ]
+    };
+
     /// The value written to access logs and spans.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
