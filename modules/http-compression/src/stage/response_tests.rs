@@ -20,13 +20,12 @@ const PAGE: &[u8] = b"<!doctype html><html><body><main>First article</main></bod
 
 type Body = http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>;
 
-/// Runs the stage for a request with `request_headers` around a `text/html`
-/// response with `status`, the `"v1"` entity tag and `response_headers`.
-fn respond(
+/// Runs the request half of the stage, with `dynamic_compressed` on, for a
+/// request with `request_headers`, and returns the stage and the context
+/// as the next stage sees them.
+fn request_through_stage(
     request_headers: &[(&str, &str)],
-    status: StatusCode,
-    response_headers: &[(&str, HeaderValue)],
-) -> http::Response<Body> {
+) -> (DynamicCompressionStage, HttpContext) {
     let stage = DynamicCompressionStage::new();
     let block = Arc::new(ServerConfigurationBlock {
         directives: Arc::new(
@@ -49,6 +48,30 @@ fn respond(
     configuration.add_layer(block);
     ctx.configuration = configuration;
     assert!(block_on(stage.run(&mut ctx)).unwrap());
+    (stage, ctx)
+}
+
+/// The `If-None-Match` lines the backend receives for a request with
+/// `request_headers`.
+fn forwarded_if_none_match(request_headers: &[(&str, &str)]) -> Vec<Vec<u8>> {
+    let (_stage, ctx) = request_through_stage(request_headers);
+    ctx.req
+        .unwrap()
+        .headers()
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .map(|value| value.as_bytes().to_vec())
+        .collect()
+}
+
+/// Runs the stage for a request with `request_headers` around a `text/html`
+/// response with `status`, the `"v1"` entity tag and `response_headers`.
+fn respond(
+    request_headers: &[(&str, &str)],
+    status: StatusCode,
+    response_headers: &[(&str, HeaderValue)],
+) -> http::Response<Body> {
+    let (stage, mut ctx) = request_through_stage(request_headers);
 
     let mut response = http::Response::new(
         Full::new(Bytes::from_static(PAGE))
@@ -101,11 +124,13 @@ fn content_encoding(response: &http::Response<Body>) -> Option<&[u8]> {
 #[test]
 fn the_coding_suffix_goes_inside_the_etag_quotes() {
     // RFC 9110 section 8.8.3: entity-tag = [ "W/" ] DQUOTE *etagc DQUOTE.
+    // The backend's tag is strong; the encoded one is weak (section 8.8.1:
+    // compression on the fly can't promise identical bytes).
     for (coding, expected) in [
-        ("gzip", &b"\"v1-dynamic-gzip\""[..]),
-        ("br", &b"\"v1-dynamic-br\""[..]),
-        ("zstd", &b"\"v1-dynamic-zstd\""[..]),
-        ("deflate", &b"\"v1-dynamic-deflate\""[..]),
+        ("gzip", &b"W/\"v1-dynamic-gzip\""[..]),
+        ("br", &b"W/\"v1-dynamic-br\""[..]),
+        ("zstd", &b"W/\"v1-dynamic-zstd\""[..]),
+        ("deflate", &b"W/\"v1-dynamic-deflate\""[..]),
     ] {
         let response = respond(&[("accept-encoding", coding)], StatusCode::OK, &[]);
         assert_eq!(content_encoding(&response), Some(coding.as_bytes()));
@@ -129,13 +154,14 @@ fn an_etag_with_obs_text_keeps_its_bytes() {
         StatusCode::OK,
         &[("etag", HeaderValue::from_bytes(b"\"v\xe91\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"v\xe91-dynamic-gzip\""[..]));
+    assert_eq!(etag(&response), Some(&b"W/\"v\xe91-dynamic-gzip\""[..]));
 }
 
 #[test]
 fn each_coding_gets_its_own_entity_tag() {
     // RFC 9110 section 8.8.3: each content coding is a different
-    // representation, so each needs its own entity tag, still quoted.
+    // representation, so each needs its own entity tag, still quoted, and
+    // weak (section 8.8.1) because the encoded bytes are not promised.
     let codings = ["gzip", "br", "deflate", "zstd"];
     let tags: Vec<Vec<u8>> = codings
         .iter()
@@ -150,7 +176,10 @@ fn each_coding_gets_its_own_entity_tag() {
         })
         .collect();
     for (coding, tag) in codings.iter().zip(&tags) {
-        assert!(tag.starts_with(b"\"v1") && tag.ends_with(b"\""), "{coding}");
+        assert!(
+            tag.starts_with(b"W/\"v1") && tag.ends_with(b"\""),
+            "{coding}"
+        );
         assert_ne!(tag.as_slice(), b"\"v1\"", "{coding}");
     }
     let distinct: std::collections::BTreeSet<&Vec<u8>> = tags.iter().collect();
@@ -166,7 +195,10 @@ fn an_etag_with_the_edge_etagc_bytes_is_kept() {
         StatusCode::OK,
         &[("etag", HeaderValue::from_bytes(b"\"!#~\x80\xff\"").unwrap())],
     );
-    assert_eq!(etag(&response), Some(&b"\"!#~\x80\xff-dynamic-gzip\""[..]));
+    assert_eq!(
+        etag(&response),
+        Some(&b"W/\"!#~\x80\xff-dynamic-gzip\""[..])
+    );
 }
 
 #[test]
@@ -344,4 +376,105 @@ fn the_same_response_without_a_content_encoding_is_encoded() {
         content_encoding(&response)
     );
     assert_eq!(decoded(response), PAGE);
+}
+
+#[test]
+fn a_compressed_tag_reaches_the_backend_as_the_backend_tag() {
+    // The client revalidates with the tag Ferron gave the compressed
+    // response. The backend only knows its own tag, so it can answer 304
+    // (RFC 9110 section 13.1.2) only if it gets that one, compared weakly.
+    assert_eq!(
+        forwarded_if_none_match(&[
+            ("accept-encoding", "gzip"),
+            ("if-none-match", "W/\"v1-dynamic-gzip\""),
+        ]),
+        [b"W/\"v1\"".to_vec()]
+    );
+    // Each coding's suffix, in a list with a tag Ferron did not make.
+    assert_eq!(
+        forwarded_if_none_match(&[
+            ("accept-encoding", "gzip"),
+            ("if-none-match", "W/\"a-dynamic-br\", \"b\""),
+            (
+                "if-none-match",
+                "W/\"c-dynamic-zstd\", W/\"d-dynamic-deflate\""
+            ),
+        ]),
+        [b"W/\"a\", \"b\", W/\"c\", W/\"d\"".to_vec()]
+    );
+}
+
+#[test]
+fn other_if_none_match_values_reach_the_backend_as_sent() {
+    // Controls for the mapping above: tags Ferron did not make, `*`, a
+    // strong tag that happens to end like a suffix (Ferron's are weak), and
+    // a value that is not a tag list are all left alone.
+    for value in [
+        "\"v1\"",
+        "W/\"v1\"",
+        "*",
+        "\"v1-dynamic-gzip\"",
+        "W/\"v1-dynamic-lzma\"",
+        "v1-dynamic-gzip",
+    ] {
+        assert_eq!(
+            forwarded_if_none_match(&[("accept-encoding", "gzip"), ("if-none-match", value)]),
+            [value.as_bytes().to_vec()],
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_backend_304_gets_the_compressed_tag_back() {
+    // RFC 9110 section 15.4.5: a 304 carries the ETag and Vary a 200 would
+    // have had, here the tag of the gzip representation the client holds.
+    let response = respond(
+        &[
+            ("accept-encoding", "gzip"),
+            ("if-none-match", "W/\"v1-dynamic-gzip\""),
+        ],
+        StatusCode::NOT_MODIFIED,
+        &[],
+    );
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(etag(&response), Some(&b"W/\"v1-dynamic-gzip\""[..]));
+    assert_eq!(
+        response
+            .headers()
+            .get(header::VARY)
+            .map(HeaderValue::as_bytes),
+        Some(&b"Accept-Encoding"[..])
+    );
+    assert_eq!(content_encoding(&response), None);
+}
+
+#[test]
+fn a_backend_304_for_the_backend_tag_is_passed_through() {
+    // Control: the client revalidated with the backend's own tag, so the
+    // 304 is about that representation and keeps its tag.
+    let response = respond(
+        &[("accept-encoding", "gzip"), ("if-none-match", "\"v1\"")],
+        StatusCode::NOT_MODIFIED,
+        &[],
+    );
+    assert_eq!(etag(&response), Some(&b"\"v1\""[..]));
+    assert_eq!(response.headers().get(header::VARY), None);
+}
+
+#[test]
+fn a_304_names_the_coding_the_client_would_get_now() {
+    // The client holds both a br and a gzip copy and now prefers gzip only.
+    let response = respond(
+        &[
+            ("accept-encoding", "gzip"),
+            (
+                "if-none-match",
+                "W/\"v1-dynamic-br\", W/\"v1-dynamic-gzip\"",
+            ),
+        ],
+        StatusCode::NOT_MODIFIED,
+        &[],
+    );
+    assert_eq!(etag(&response), Some(&b"W/\"v1-dynamic-gzip\""[..]));
 }
