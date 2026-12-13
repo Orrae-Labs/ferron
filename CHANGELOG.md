@@ -111,6 +111,7 @@
 
 - **On-demand certificates on ports other than 443 are ordered once**: hostnames preloaded from the on-demand cache, and eager certificates, were recorded as port 443. On another port, the first request for a preloaded hostname ordered its certificate a second time. Each certificate now records its listener's port.
 - **Challenges are removed after a failed order**: HTTP-01 tokens, TLS-ALPN-01 certificates and DNS-01 TXT records were removed only when the order succeeded. They are now removed after a failed order too.
+- **Failed DNS-01 cleanup is logged**: the DNS-01 TXT record cleanup logged "completed" even when the DNS provider failed to delete the record. A failure is now logged at WARN with the error.
 
 ## Ferron 3.0.0-rc.11
 

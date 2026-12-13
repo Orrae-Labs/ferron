@@ -123,16 +123,27 @@ pub(super) async fn cleanup_challenge_data(
             if let Some(ref dns_client) = config.dns_client {
                 for domain in dns_01_domains {
                     let challenge_domain = format!("_acme-challenge.{domain}");
-                    // Best-effort: a leftover TXT record does not affect later orders,
-                    // which delete it again before publishing their own.
-                    let _cleanup_result = dns_client
+                    // A leftover TXT record does not affect later orders, which
+                    // delete it again before publishing their own, so a failure
+                    // is only logged.
+                    let (level, message) = match dns_client
                         .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
-                        .await;
+                        .await
+                    {
+                        Ok(()) => (
+                            ferron_observability::LogLevel::Debug,
+                            format!("DNS-01 record cleanup completed for {challenge_domain}"),
+                        ),
+                        Err(error) => (
+                            ferron_observability::LogLevel::Warn,
+                            format!("DNS-01 record cleanup failed for {challenge_domain}: {error}"),
+                        ),
+                    };
                     emit_log(
                         event_sink,
-                        ferron_observability::LogLevel::Debug,
+                        level,
                         "ACME DNS-01 record cleanup",
-                        &format!("DNS-01 record cleanup completed for {challenge_domain}"),
+                        &message,
                         "ferron-tls-acme",
                         vec![(
                             "ferron.acme.dns_challenge_domain",

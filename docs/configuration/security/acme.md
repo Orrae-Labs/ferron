@@ -330,6 +330,7 @@ The ACME background task emits log events and metrics through the configured obs
 | `DEBUG` | `Couldn't resolve the authoritative nameservers for _acme-challenge.<domain>, waiting out the 60-second DNS propagation delay` | Propagation not checked, fixed wait |
 | `WARN`  | `DNS-01 record for _acme-challenge.<domain> isn't served by all authoritative nameservers after 60 seconds, requesting validation anyway` | Slow DNS propagation |
 | `DEBUG` | `DNS-01 record cleanup completed for _acme-challenge.<domain>`            | DNS record removed                      |
+| `WARN`  | `DNS-01 record cleanup failed for _acme-challenge.<domain>: <error>` | DNS record removal failed |
 | `DEBUG` | `Certificate installed for ..., chain length: N`                          | Certificate loaded into TLS config      |
 
 ### Structured logs
@@ -361,7 +362,7 @@ In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron 
 | ACME DNS-01 record propagated       | DEBUG | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
 | ACME DNS-01 propagation unchecked   | DEBUG | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
 | ACME DNS-01 record not propagated   | WARN  | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
-| ACME DNS-01 record cleanup          | DEBUG | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
+| ACME DNS-01 record cleanup          | DEBUG or WARN | `ferron.acme.dns_challenge_domain` (string)                                                                                         |
 | ACME lock stale, broken             | WARN  | `ferron.acme.domains` (string), `ferron.acme.lock_key` (string): stale lockfile cleared after heartbeat lease expiry                |
 | ACME provisioning skipped           | DEBUG | `ferron.acme.domains` (string): peer holds the provisioning lock; this cycle is skipped                                             |
 | ACME lock acquisition failed        | WARN  | `ferron.acme.domains` (string), `error.message` (string): lock I/O failed, provisioning proceeds without coordination               |
