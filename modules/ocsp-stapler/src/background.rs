@@ -59,16 +59,23 @@ pub(crate) async fn background_ocsp_task(
     // Track known cert chains
     let mut known_certs: HashMap<Vec<u8>, Vec<CertificateDer<'static>>> = HashMap::new();
 
-    let Ok(https_connector) = build_https_connector() else {
-        emit_log(
-            event_sink,
-            LogLevel::Info,
-            "OCSP HTTPS initialization failed",
-            "Failed to initialize HTTPS for OCSP background task",
-            LOG_TARGET,
-            Vec::new(),
-        );
-        return;
+    // The connector depends only on the build and the system roots, so a
+    // failure here does not go away on retry.
+    let https_connector = match build_https_connector() {
+        Ok(connector) => connector,
+        Err(error) => {
+            emit_log(
+                event_sink,
+                LogLevel::Error,
+                "OCSP HTTPS initialization failed",
+                &format!(
+                    "Failed to initialize HTTPS for OCSP fetching, so OCSP stapling is disabled: {error}"
+                ),
+                LOG_TARGET,
+                Vec::new(),
+            );
+            return;
+        }
     };
 
     let client: OcspHttpClient =

@@ -55,6 +55,7 @@ OCSP emits log events and metrics through the configured observability pipeline.
 
 | Level   | Message                                                                | When                               |
 | ------- | ---------------------------------------------------------------------- | ---------------------------------- |
+| `ERROR` | `Failed to initialize HTTPS for OCSP fetching, so OCSP stapling is disabled: <error>` | HTTPS client setup failed; no OCSP responses are fetched |
 | `INFO`  | `OCSP response cached for <ident> (<primary_san>), valid until <time>` | Successful OCSP fetch              |
 | `DEBUG` | `OCSP fetch triggered for certificate <ident>`                         | Certificate preloaded into service |
 | `DEBUG` | `OCSP stapling skipped — no OCSP URL in certificate <ident>`           | Certificate lacks OCSP URL         |
@@ -66,7 +67,7 @@ In OTLP `log_style modern`, the `summary` field is the log body. The `attributes
 
 | Summary                          | Level | Attributes                                                                                                                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| OCSP HTTPS initialization failed | INFO  | none                                                                                                                                                                                                                                       |
+| OCSP HTTPS initialization failed | ERROR | none                                                                                                                                                                                                                                       |
 | OCSP response cached             | INFO  | `ferron.ocsp.cert.subject` (string), `ferron.ocsp.next_update` (int): Unix timestamp of next update, `ferron.ocsp.cert.primary_san` (string): first SAN, `ferron.ocsp.cert.status` (`good`, `revoked`, `unknown`): certificate OCSP status |
 | OCSP fetch triggered             | DEBUG | `ferron.ocsp.cert.subject` (string): certificate subject                                                                                                                                                                                   |
 | OCSP stapling skipped            | DEBUG | `ferron.ocsp.cert.subject` (string), `ferron.ocsp.reason` (string): reason for skipping                                                                                                                                                    |
