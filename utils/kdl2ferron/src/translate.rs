@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::read_kdl::read_kdl_file;
 
@@ -179,7 +179,9 @@ struct BlockContext<'ctx> {
     snippets: &'ctx HashMap<String, kdlite::dom::Document<'static>>,
     diagnostics: &'ctx mut MigrationDiagnostics,
     statements: Vec<ferronconf::Statement>,
-    nested_directives: HashMap<String, ferronconf::Block>,
+    /// Blocks such as `basic_auth` that several directives add to. Sorted, so
+    /// the output is the same on every run.
+    nested_directives: BTreeMap<String, ferronconf::Block>,
     /// Value of `log_date_format`.
     date_format: Option<String>,
     /// Collects the `log` directives.
@@ -260,7 +262,7 @@ fn process_block(
         snippets,
         diagnostics,
         statements: Vec::new(),
-        nested_directives: HashMap::new(),
+        nested_directives: BTreeMap::new(),
         date_format: None,
         observability_log: empty_block(),
         observability_error_log: empty_block(),
@@ -1597,7 +1599,7 @@ fn translate_status(
 fn translate_basic_auth_status(
     node: &kdlite::dom::Node<'static>,
     diagnostics: &mut MigrationDiagnostics,
-    nested_directives: &mut HashMap<String, ferronconf::Block>,
+    nested_directives: &mut BTreeMap<String, ferronconf::Block>,
 ) {
     diagnostics.todo("Manual review recommended for 'status 401' (Basic Auth). Ferron 3 uses a different approach for authentication.");
     diagnostics.warn("Directive 'status 401' was detected but automatic conversion is incomplete. Manual configuration is required.");
@@ -4785,6 +4787,15 @@ mod tests {
         );
         assert_eq!(convert_log_placeholders("a {unknown} b", None), "a  b");
         assert_eq!(convert_log_placeholders("x}{path", None), "x}{path");
+    }
+
+    #[test]
+    fn nested_blocks_come_out_in_a_fixed_order() {
+        let source = "example.com {\n  user \"alice\" \"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA\"\n  proxy \"http://a:1\"\n  lb_health_check\n}\n";
+        let first = translate_source(source);
+        for _ in 0..8 {
+            assert_eq!(translate_source(source), first);
+        }
     }
 
     #[test]
