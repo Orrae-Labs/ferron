@@ -141,12 +141,11 @@ impl TicketKeyRotationConfig {
 /// - 32 bytes: HMAC-SHA256 Key
 pub const TICKET_KEY_RECORD_SIZE: usize = 80;
 
-/// Recommended maximum number of ticket keys to load.
+/// Maximum number of ticket keys to load, matching the largest accepted
+/// `max_keys` value.
 ///
-/// Keeping 2-3 keys allows for smooth rotation while preventing
-/// unbounded memory growth. Keys beyond this limit will be silently ignored
-/// with a warning logged.
-pub const MAX_TICKET_KEYS: usize = 3;
+/// Keys beyond this limit are ignored, with a warning logged.
+pub const MAX_TICKET_KEYS: usize = 5;
 
 /// A parsed ticket key record.
 pub type TicketKeyComponents = ([u8; 16], [u8; 32], [u8; 32]);
@@ -687,8 +686,8 @@ impl CustomTicketEncryptor {
 struct TicketRotatorState {
     /// Current encryptor (for issuing new tickets)
     current: CustomTicketEncryptor,
-    /// Previous encryptor (for decrypting old tickets)
-    previous: Option<CustomTicketEncryptor>,
+    /// Previous encryptors, newest first (for decrypting old tickets)
+    previous: Vec<CustomTicketEncryptor>,
     /// When to perform the next rotation
     next_switch_time: Option<u64>,
     /// Hash of session ticket keys
@@ -704,9 +703,10 @@ struct TicketRotatorState {
 /// # Rotation Behavior
 ///
 /// - Every `rotation_interval` seconds, a new key is generated
-/// - The current key becomes the previous key (still valid for decryption)
+/// - The current key becomes the newest previous key (still valid for decryption)
 /// - The new key becomes current (used for encryption)
-/// - Old tickets remain valid for 2× `rotation_interval`
+/// - Up to `max_keys - 1` previous keys are kept, so old tickets remain valid
+///   for `(max_keys - 1)` × `rotation_interval`
 pub struct TicketKeyRotator {
     /// Current state
     state: RwLock<TicketRotatorState>,
@@ -714,6 +714,8 @@ pub struct TicketKeyRotator {
     rotation_interval: Option<u32>,
     /// Path to the key file (for persistence)
     key_file: String,
+    /// Most keys kept, in memory and in the key file (current plus previous)
+    max_keys: usize,
 }
 
 impl TicketKeyRotator {
@@ -724,6 +726,7 @@ impl TicketKeyRotator {
     /// * `keys` - Initial keys to use (first key is for encryption, all for decryption)
     /// * `rotation_interval` - How often to rotate keys, set to `None` to disable rotation
     /// * `key_file` - Path to persist keys
+    /// * `max_keys` - Most keys to keep, current key included; values below 2 are raised to 2
     ///
     /// # Errors
     ///
@@ -733,7 +736,9 @@ impl TicketKeyRotator {
         keys: &[TicketKey],
         rotation_interval: Option<std::time::Duration>,
         key_file: String,
+        max_keys: usize,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let max_keys = max_keys.max(2);
         let [first_key, other_keys @ ..] = keys else {
             return Err("At least one ticket key is required".into());
         };
@@ -745,11 +750,12 @@ impl TicketKeyRotator {
 
         let current = CustomTicketEncryptor::new(first_key)?;
 
-        // If we have multiple keys, create previous encryptor
+        // The keys after the first decrypt older tickets.
         let previous = other_keys
-            .first()
+            .iter()
+            .take(max_keys.saturating_sub(1))
             .map(CustomTicketEncryptor::new)
-            .transpose()?;
+            .collect::<Result<Vec<_>, _>>()?;
 
         let state = TicketRotatorState {
             current,
@@ -763,6 +769,7 @@ impl TicketKeyRotator {
             state: RwLock::new(state),
             rotation_interval: lifetime,
             key_file,
+            max_keys,
         })
     }
 
@@ -788,11 +795,17 @@ impl TicketKeyRotator {
             let mut hasher = std::hash::DefaultHasher::default();
             existing_keys.hash(&mut hasher);
             let stek_hash = hasher.finish();
-            if let Some(first_key) = ticket_keys.first() {
+            if let [first_key, older_keys @ ..] = ticket_keys.as_slice() {
                 let state = self.state.read();
                 if state.stek_hash != stek_hash {
                     // Seems already rotated, reload it...
                     let new_encryptor = CustomTicketEncryptor::new(first_key).ok()?;
+                    let older_encryptors = older_keys
+                        .iter()
+                        .take(self.max_keys.saturating_sub(1))
+                        .map(CustomTicketEncryptor::new)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()?;
                     drop(state);
                     let mut write = self.state.write();
 
@@ -802,8 +815,9 @@ impl TicketKeyRotator {
                         return Some(self.state.read());
                     }
 
-                    // Rotate: current → previous, new → current
-                    write.previous = Some(std::mem::replace(&mut write.current, new_encryptor));
+                    // Take the keys as the other instance wrote them.
+                    write.current = new_encryptor;
+                    write.previous = older_encryptors;
                     write.next_switch_time = self
                         .rotation_interval
                         .map(|interval| now.saturating_add(u64::from(interval)));
@@ -840,10 +854,7 @@ impl TicketKeyRotator {
                     new_ticket_key.hmac_key,
                 ),
             );
-            // Keep only first 3 keys
-            if existing_keys.len() > 3 {
-                existing_keys.truncate(3);
-            }
+            existing_keys.truncate(self.max_keys);
 
             // Don't fail rotation if the file write fails; the new key still
             // serves this instance.
@@ -869,7 +880,9 @@ impl TicketKeyRotator {
         }
 
         // Rotate: current → previous, new → current
-        write.previous = Some(std::mem::replace(&mut write.current, new_encryptor));
+        let old_current = std::mem::replace(&mut write.current, new_encryptor);
+        write.previous.insert(0, old_current);
+        write.previous.truncate(self.max_keys.saturating_sub(1));
         write.next_switch_time = self
             .rotation_interval
             .map(|interval| now.saturating_add(u64::from(interval)));
@@ -892,14 +905,15 @@ impl ProducesTickets for TicketKeyRotator {
         true
     }
 
-    /// Returns the ticket lifetime in seconds (2× rotation interval).
+    /// Returns the ticket lifetime in seconds: `(max_keys - 1)` rotation intervals.
     ///
-    /// Tickets remain valid for 2 rotation intervals to allow the previous
-    /// key to still decrypt tickets issued with the old current key.
+    /// A ticket issued just before a rotation stays decryptable while its key
+    /// is one of the `max_keys - 1` previous keys.
     fn lifetime(&self) -> u32 {
+        let previous_keys = u32::try_from(self.max_keys.saturating_sub(1)).unwrap_or(u32::MAX);
         // If rotation is disabled, return a large lifetime to effectively never expire tickets
         self.rotation_interval
-            .map_or(u32::MAX, |l| l.saturating_mul(2))
+            .map_or(u32::MAX, |l| l.saturating_mul(previous_keys))
     }
 
     /// Encrypt plaintext into a ticket.
@@ -911,18 +925,16 @@ impl ProducesTickets for TicketKeyRotator {
 
     /// Decrypt a ticket back into plaintext.
     ///
-    /// Tries the current key first, then falls back to the previous key.
+    /// Tries the current key first, then the previous keys, newest first.
     /// This may trigger key rotation if the interval has elapsed.
     fn decrypt(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
         let state = self.maybe_roll(UnixTime::now())?;
 
-        // Try current key first
         state.current.decrypt(ciphertext).or_else(|| {
-            // Fall back to previous key
             state
                 .previous
-                .as_ref()
-                .and_then(|previous| previous.decrypt(ciphertext))
+                .iter()
+                .find_map(|previous| previous.decrypt(ciphertext))
         })
     }
 }

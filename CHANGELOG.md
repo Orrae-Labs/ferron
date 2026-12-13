@@ -36,6 +36,7 @@
 
 - **`DnsContext` owns its configuration block**: `ferron_dns::DnsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. DNS providers implement `Provider<DnsContext>`. This removes an unsafe `'static` cast in the ACME module.
 - **`TlsContext` owns its configuration block**: `ferron_tls::TlsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. TLS providers implement `Provider<TlsContext>`. This removes an unsafe `'static` transmute in the HTTP server module.
+- **`TicketKeyRotator::new` takes `max_keys`**: the number of keys to keep, current key included.
 
 ### Fixed
 
@@ -145,6 +146,7 @@
 #### TLS
 
 - **Session ticket key rotation stopped after the first rotation**: the server didn't record the key file it had just written, so at the next interval it took its own key for one written by another server and rotated the same key into place instead of generating a new one. Rotation now generates a new key every interval.
+- **Session ticket `max_keys` is honoured**: rotation always kept 3 keys in the file, the key file loader read at most 3, and only the current and one previous key decrypted tickets, while tickets were issued with a lifetime of 2 rotation intervals. Ferron now keeps `max_keys` keys in memory and in the file, decrypts with all of them, reads up to 5 keys, and issues tickets with a lifetime of `max_keys - 1` rotation intervals.
 
 ## Ferron 3.0.0-rc.11
 

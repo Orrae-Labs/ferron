@@ -232,7 +232,7 @@ fn test_load_multiple_valid_keys() {
 #[test]
 fn test_load_max_keys_respects_limit() {
     let mut data = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..MAX_TICKET_KEYS + 2 {
         data.extend_from_slice(&generate_valid_key_record());
     }
 
@@ -373,7 +373,7 @@ fn test_ticket_key_rotator_encrypt_decrypt() {
     )
     .expect("Failed to persist keys");
 
-    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string())
+    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string(), 3)
         .expect("Failed to create rotator");
 
     let plaintext = b"rotator test data";
@@ -399,7 +399,7 @@ fn test_ticket_key_rotator_multiple_keys() {
     persist_ticket_keys(key_file.to_str().unwrap(), &key_components)
         .expect("Failed to persist keys");
 
-    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string())
+    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string(), 3)
         .expect("Failed to create rotator");
 
     let plaintext = b"multi-key test";
@@ -427,6 +427,7 @@ fn test_ticket_key_rotator_rotates() {
         &keys,
         Some(Duration::from_secs(1)),
         key_file.to_str().unwrap().to_string(),
+        3,
     )
     .expect("Failed to create rotator");
 
@@ -460,7 +461,7 @@ fn test_ticket_key_rotator_empty_keys_fails() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let key_file = temp_dir.path().join("empty.keys");
 
-    let result = TicketKeyRotator::new(&[], None, key_file.to_str().unwrap().to_string());
+    let result = TicketKeyRotator::new(&[], None, key_file.to_str().unwrap().to_string(), 3);
 
     assert!(result.is_err());
 }
@@ -476,7 +477,7 @@ fn rotation_keeps_generating_keys_after_the_first() {
         &[(keys[0].key_name, keys[0].aes_key, keys[0].hmac_key)],
     )
     .expect("Failed to persist keys");
-    let rotator = TicketKeyRotator::new(&keys, Some(Duration::from_secs(10)), path.to_owned())
+    let rotator = TicketKeyRotator::new(&keys, Some(Duration::from_secs(10)), path.to_owned(), 3)
         .expect("Failed to create rotator");
     let start = UnixTime::now().as_secs();
     let at = |offset: u64| UnixTime::since_unix_epoch(Duration::from_secs(start + offset));
@@ -499,5 +500,74 @@ fn rotation_keeps_generating_keys_after_the_first() {
         newest.decrypt(&ticket).as_deref(),
         Some(&b"probe"[..]),
         "tickets are not issued with the newest key"
+    );
+}
+
+#[test]
+fn rotation_keeps_max_keys_in_the_file() {
+    for max_keys in [2, 5] {
+        let keys = vec![create_test_ticket_key()];
+        let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let key_file = temp_dir.path().join("max.keys");
+        let path = key_file.to_str().unwrap();
+        persist_ticket_keys(
+            path,
+            &[(keys[0].key_name, keys[0].aes_key, keys[0].hmac_key)],
+        )
+        .expect("Failed to persist keys");
+        let rotator = TicketKeyRotator::new(
+            &keys,
+            Some(Duration::from_secs(10)),
+            path.to_owned(),
+            max_keys,
+        )
+        .expect("Failed to create rotator");
+        let start = UnixTime::now().as_secs();
+        for round in 1..=6 {
+            let at = UnixTime::since_unix_epoch(Duration::from_secs(start + round * 20));
+            drop(rotator.maybe_roll(at));
+        }
+        let stored = load_ticket_keys(path).expect("Failed to load keys");
+        assert_eq!(stored.len(), max_keys, "max_keys {max_keys}");
+    }
+}
+
+#[test]
+fn tickets_stay_decryptable_for_max_keys_minus_one_rotations() {
+    let keys = vec![create_test_ticket_key()];
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let key_file = temp_dir.path().join("window.keys");
+    let path = key_file.to_str().unwrap();
+    persist_ticket_keys(
+        path,
+        &[(keys[0].key_name, keys[0].aes_key, keys[0].hmac_key)],
+    )
+    .expect("Failed to persist keys");
+    let rotator = TicketKeyRotator::new(&keys, Some(Duration::from_secs(10)), path.to_owned(), 4)
+        .expect("Failed to create rotator");
+    assert_eq!(rotator.lifetime(), 30);
+    let ticket = <TicketKeyRotator as ProducesTickets>::encrypt(&rotator, b"old")
+        .expect("Failed to encrypt");
+    let start = UnixTime::now().as_secs();
+    let decrypt_after = |round: u64| {
+        let at = UnixTime::since_unix_epoch(Duration::from_secs(start + round * 20));
+        rotator
+            .maybe_roll(at)?
+            .previous
+            .iter()
+            .find_map(|key| key.decrypt(&ticket))
+    };
+
+    for round in 1..=3 {
+        assert_eq!(
+            decrypt_after(round).as_deref(),
+            Some(&b"old"[..]),
+            "round {round}"
+        );
+    }
+    assert_eq!(
+        decrypt_after(4),
+        None,
+        "the key should be dropped after 3 rotations"
     );
 }

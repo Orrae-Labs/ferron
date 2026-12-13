@@ -213,6 +213,7 @@ pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn Produ
                     .auto_rotate
                     .then_some(rot_config.rotation_interval),
                 rot_config.file.clone(),
+                rot_config.max_keys,
             ) {
                 Ok(rotator) => {
                     if rot_config.auto_rotate {

@@ -47,7 +47,7 @@ With `auto_rotate`, Ferron does the following:
 
 - Creates the file with initial keys when the file does not exist.
 - Rotates the keys every `rotation_interval`. Each rotation adds a new key at the front of the file. If another server sharing the file has already added a newer key, Ferron uses that key instead of adding one.
-- Keeps up to `max_keys` keys, so old tickets remain readable.
+- Keeps up to `max_keys` keys, the current key included, in memory and in the file. The older keys still decrypt tickets, so a ticket stays usable for `max_keys - 1` rotation intervals. Ferron gives clients that lifetime for new tickets.
 - Writes each new key set to disk atomically.
 
 > [!tip]
@@ -64,7 +64,7 @@ With `auto_rotate`, Ferron does the following:
 
 ## Key file format
 
-The file size must be a multiple of 80 bytes. Each 80-byte record contains:
+The file size must be a multiple of 80 bytes. Ferron reads at most the first 5 keys and logs a warning when the file has more. Each 80-byte record contains:
 
 - 16 bytes: key name
 - 32 bytes: AES-256 key for encryption and decryption
