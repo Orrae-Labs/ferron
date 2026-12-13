@@ -61,6 +61,7 @@ ferron-metrics-reload = { path = "../modules/metrics-reload", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
+parking_lot = "0.12"
 mimalloc = "0.1.52"
 
 [target.'cfg(unix)'.dependencies]

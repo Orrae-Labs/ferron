@@ -1234,6 +1234,7 @@ dependencies = [
  "ferron-tls-manual",
  "mimalloc",
  "nix",
+ "parking_lot",
  "serde",
  "serde_json",
  "shadow-rs",

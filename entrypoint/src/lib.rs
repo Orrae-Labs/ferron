@@ -14,6 +14,7 @@ mod cli;
 #[cfg(unix)]
 mod daemon;
 mod panic;
+#[cfg(windows)]
 mod service;
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,38 @@ use crate::cli::WinServiceCommands;
 use crate::cli::{parse_config_params, Cli, Commands};
 use crate::panic::install_panic_hook;
 
+/// A configuration validator registered by a module loader.
+type ConfigValidator = Box<dyn ferron_core::config::validator::ConfigurationValidator>;
+
+/// Validators registered per protocol name.
+type PerProtocolValidators = HashMap<&'static str, Vec<ConfigValidator>>;
+
+/// Validators registered per scope, shared with each validator context.
+type ScopedValidators =
+    Arc<HashMap<ferron_core::config::validator::ConfigurationValidatorScopedKey, ConfigValidator>>;
+
+/// What [`load_modules_config`] produces for one configuration load.
+type LoadedConfiguration = (
+    Arc<ferron_core::config::ServerConfiguration>,
+    Box<dyn ferron_core::config::adapter::ConfigurationWatcher>,
+    Vec<Arc<dyn ferron_core::Module>>,
+    ferron_core::config::adapter::ConfigurationMetadata,
+);
+
+/// Wrap the scoped validator map in the `Arc` that validator contexts expect.
+#[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "`ConfigurationValidatorContext::scoped_validators` is an `Arc` in ferron-core; the map is only used on this thread"
+)]
+fn share_scoped_validators(
+    validators: HashMap<
+        ferron_core::config::validator::ConfigurationValidatorScopedKey,
+        ConfigValidator,
+    >,
+) -> ScopedValidators {
+    Arc::new(validators)
+}
+
 #[cfg(windows)]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -59,6 +92,7 @@ shadow_rs::shadow!(build);
 /// This includes loaders for core functionality, HTTP server features, configuration adapters,
 /// TLS, observability, and DNS.
 #[cfg(feature = "profile-default")]
+#[must_use]
 pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
     vec![
         Box::new(ferron_core::builtin::BuiltinModuleLoader),
@@ -117,19 +151,35 @@ pub fn init() {
 /// handling any errors that occur.
 pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) {
     if let Err(e) = main_inner(loaders) {
+        if e.downcast_ref::<ValidationReported>().is_some() {
+            // The JSON result on stdout already describes the failure.
+            std::process::exit(1);
+        }
         if !ferron_core::logging::is_init() {
-            let _ = ferron_core::logging::init_stdio_logger(LogLevel::Error);
+            // On failure the `eprintln!` fallback below reports the error.
+            let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Error);
         }
         if ferron_core::logging::is_init() {
             ferron_core::log_error!("{}", e);
         } else {
-            eprintln!("Error: {}", e);
+            eprintln!("Error: {e}");
         }
         std::process::exit(1);
-    } else {
-        std::process::exit(0);
+    }
+    std::process::exit(0);
+}
+
+/// A configuration validation failure already reported as JSON on stdout.
+#[derive(Debug)]
+struct ValidationReported;
+
+impl std::fmt::Display for ValidationReported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("configuration validation failed")
     }
 }
+
+impl std::error::Error for ValidationReported {}
 
 fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
@@ -167,7 +217,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
                 config_params,
                 config_adapter,
                 verbose,
-                pid_file,
+                pid_file.as_deref(),
                 loaders,
             )?;
         }
@@ -178,7 +228,8 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             json,
         } => {
             if !json && !ferron_core::logging::is_init() {
-                let _ = ferron_core::logging::init_stdio_logger(LogLevel::Info);
+                // Without a logger the validation result is still printed to stdout.
+                let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
             }
             validate(
                 config_path,
@@ -197,7 +248,8 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             json,
         } => {
             if !json && !ferron_core::logging::is_init() {
-                let _ = ferron_core::logging::init_stdio_logger(LogLevel::Info);
+                // Without a logger the validation result is still printed to stdout.
+                let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
             }
             validate(
                 config_path,
@@ -237,7 +289,7 @@ fn run_daemon(
     config_params: Option<String>,
     config_adapter: Option<String>,
     verbose: bool,
-    pid_file: Option<String>,
+    pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ferron_core::log_info;
@@ -268,31 +320,30 @@ fn run_daemon(
     log_info!("Configuration validation successful");
 
     // Check if an existing daemon is already running (if PID file is specified)
-    if let Some(ref pid_path) = pid_file {
+    if let Some(pid_path) = pid_file {
         if daemon::check_pid_file(pid_path)? {
-            return Err(
-                format!("Daemon is already running (PID file exists: {})", pid_path).into(),
-            );
+            return Err(format!("Daemon is already running (PID file exists: {pid_path})").into());
         }
     }
 
     // Daemonize the process
     log_info!("Daemonizing process...");
-    let is_daemon = daemon::daemonize()?;
-
-    if !is_daemon {
-        // This is the parent process, exit gracefully
-        log_info!("Parent process exiting, daemon started in background");
-        return Ok(());
+    match daemon::daemonize()? {
+        daemon::ForkRole::Parent => {
+            log_info!("Parent process exiting, daemon started in background");
+            return Ok(());
+        }
+        daemon::ForkRole::SessionLeader => return Ok(()),
+        daemon::ForkRole::Daemon => {}
     }
 
     // This is the daemon process
 
     // Write PID file if specified
-    if let Some(ref pid_path) = pid_file {
+    if let Some(pid_path) = pid_file {
         daemon::write_pid_file(pid_path)?;
 
-        let pid_path = pid_path.clone();
+        let pid_path = pid_path.to_owned();
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() else {
                 return;
@@ -300,7 +351,9 @@ fn run_daemon(
             rt.block_on(async {
                 let shutdown_token = SHUTDOWN_TOKEN.load();
                 shutdown_token.cancelled().await;
-                let _ = daemon::remove_pid_file(&pid_path);
+                if let Err(e) = daemon::remove_pid_file(&pid_path) {
+                    ferron_core::log_warn!("{e:#}");
+                }
             });
         });
     }
@@ -382,11 +435,9 @@ fn load_config_adapters(
     }
 
     let mut adapter_name = config_adapter_name;
-    let mut adapter_params = config_params
-        .map(|s| parse_config_params(&s))
-        .unwrap_or_default();
+    let mut adapter_params = config_params.map_or_default(|s| parse_config_params(&s));
 
-    let path = config_path.unwrap_or("./ferron.conf".to_string());
+    let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
     // Determine configuration adapter based on file extension if not specified
     if adapter_name.is_none() {
@@ -407,13 +458,15 @@ fn load_config_adapters(
         adapter_params.insert("file".to_string(), path);
     }
 
-    let adapter_name = adapter_name.ok_or(anyhow::anyhow!(
-        "Configuration adapter not specified and could not be determined from file extension"
-    ))?;
+    let adapter_name = adapter_name.ok_or_else(|| {
+        anyhow::anyhow!(
+            "Configuration adapter not specified and could not be determined from file extension"
+        )
+    })?;
 
     let config_adapter = config_registry
         .remove(adapter_name.as_str())
-        .ok_or(anyhow::anyhow!("Configuration adapter not found"))?;
+        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
 
     Ok(ConfigLoadResult {
         loaders,
@@ -428,21 +481,35 @@ pub struct ConfigurationValidationResult {
     diagnostics: Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
 }
 
+/// Add an `UnknownDirective` diagnostic for each directive in `block` that no
+/// validator marked as used.
+fn push_unused_directive_diagnostics(
+    validator_ctx: &mut ConfigurationValidatorContext,
+    block: &ferron_core::config::ServerConfigurationBlock,
+) {
+    let unused_directives: Vec<(String, Option<ServerConfigurationSpan>)> = block
+        .directives
+        .iter()
+        .filter(|d| !validator_ctx.used_directives.contains(d.0))
+        .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
+        .collect();
+    for (directive, span) in unused_directives {
+        let diagnostic = validator_ctx.create_diagnostic(
+            ConfigurationValidatorDiagnosticKind::UnknownDirective,
+            format!("`{directive}` is unused in the block"),
+            span.or_else(|| block.span.clone()),
+        );
+        validator_ctx.diagnostics.push(diagnostic);
+    }
+}
+
 /// Run global and per-protocol configuration validators
 fn run_configuration_validators(
     loaders: &mut [Box<dyn ModuleLoader>],
     config: &ferron_core::config::ServerConfiguration,
-    global_validator_registry: &[Box<dyn ferron_core::config::validator::ConfigurationValidator>],
-    per_protocol_validator_registry: &HashMap<
-        &'static str,
-        Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    >,
-    scoped_validator_registry: Arc<
-        HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
-        >,
-    >,
+    global_validator_registry: &[ConfigValidator],
+    per_protocol_validator_registry: &PerProtocolValidators,
+    scoped_validator_registry: &ScopedValidators,
 ) -> ConfigurationValidationResult {
     if config.ports.is_empty()
         && config.global_config.directives.is_empty()
@@ -479,7 +546,7 @@ fn run_configuration_validators(
             let diagnostic = validator_ctx.create_diagnostic(
                 ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                 err.to_string(),
-                err.span.or(config.global_config.span.clone()),
+                err.span.or_else(|| config.global_config.span.clone()),
             );
             all_diagnostics.extend(validator_ctx.diagnostics);
             all_diagnostics.push(diagnostic);
@@ -489,22 +556,7 @@ fn run_configuration_validators(
             };
         }
     }
-    let unused_global_directives: Vec<(String, Option<ServerConfigurationSpan>)> = config
-        .global_config
-        .directives
-        .iter()
-        .filter(|d| !validator_ctx.used_directives.contains(d.0))
-        .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
-        .collect();
-    for (directive, span) in unused_global_directives {
-        validator_ctx
-            .diagnostics
-            .push(validator_ctx.create_diagnostic(
-                ConfigurationValidatorDiagnosticKind::UnknownDirective,
-                format!("`{directive}` is unused in the block"),
-                span.or(config.global_config.span.clone()),
-            ));
-    }
+    push_unused_directive_diagnostics(&mut validator_ctx, &config.global_config);
     all_diagnostics.append(&mut validator_ctx.diagnostics);
 
     let mut config_blocks_registry = HashMap::new();
@@ -525,7 +577,7 @@ fn run_configuration_validators(
                         let diagnostic = validator_ctx.create_diagnostic(
                             ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                             err.to_string(),
-                            err.span.or(block.1.span.clone()),
+                            err.span.or_else(|| block.1.span.clone()),
                         );
                         all_diagnostics.extend(validator_ctx.diagnostics);
                         all_diagnostics.push(diagnostic);
@@ -535,22 +587,7 @@ fn run_configuration_validators(
                         };
                     }
                 }
-                let unused_directives: Vec<(String, Option<ServerConfigurationSpan>)> = block
-                    .1
-                    .directives
-                    .iter()
-                    .filter(|d| !validator_ctx.used_directives.contains(d.0))
-                    .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
-                    .collect();
-                for (directive, span) in unused_directives {
-                    validator_ctx
-                        .diagnostics
-                        .push(validator_ctx.create_diagnostic(
-                            ConfigurationValidatorDiagnosticKind::UnknownDirective,
-                            format!("`{directive}` is unused in the block"),
-                            span.or(block.1.span.clone()),
-                        ));
-                }
+                push_unused_directive_diagnostics(&mut validator_ctx, block.1);
                 all_diagnostics.append(&mut validator_ctx.diagnostics);
             }
         }
@@ -586,6 +623,13 @@ fn print_validation_result(
     Ok(())
 }
 
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::needless_pass_by_value,
+        reason = "on Windows `config_adapter` moves into `service::run_service`"
+    )
+)]
 pub(crate) fn run(
     config_path: Option<String>,
     config_params: Option<String>,
@@ -618,8 +662,7 @@ pub(crate) fn run(
                 config_adapter,
                 verbose,
                 loaders,
-            )
-            .map_err(|e| e.into());
+            );
         }
     }
     #[cfg(not(windows))]
@@ -630,7 +673,9 @@ pub(crate) fn run(
     }
 
     #[cfg(unix)]
-    let _ = daemon::setup_signal_handlers();
+    if let Err(e) = daemon::setup_signal_handlers() {
+        ferron_core::log_warn!("{e:#}");
+    }
 
     let mut config_registry = HashMap::new();
     let mut registry_builder = RegistryBuilder::new();
@@ -648,11 +693,9 @@ pub(crate) fn run(
     let registry = registry_builder.build();
 
     let mut config_adapter_name = config_adapter.as_deref();
-    let mut config_adapter_params = config_params
-        .map(|s| parse_config_params(&s))
-        .unwrap_or_default();
+    let mut config_adapter_params = config_params.map_or_default(|s| parse_config_params(&s));
 
-    let path = config_path.unwrap_or("./ferron.conf".to_string());
+    let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
     // Determine configuration adapter based on file extension if not specified
     if config_adapter_name.is_none() {
@@ -673,23 +716,24 @@ pub(crate) fn run(
         config_adapter_params.insert("file".to_string(), path);
     }
 
-    let config_adapter_name = config_adapter_name.ok_or(anyhow::anyhow!(
-        "Configuration adapter not specified and could not be determined from file extension"
-    ))?;
+    let config_adapter_name = config_adapter_name.ok_or_else(|| {
+        anyhow::anyhow!(
+            "Configuration adapter not specified and could not be determined from file extension"
+        )
+    })?;
 
     let config_adapter = config_registry
         .get(config_adapter_name)
-        .ok_or(anyhow::anyhow!("Configuration adapter not found"))?;
+        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
 
     load_modules(
         loaders,
-        registry,
+        &registry,
         config_adapter.as_ref(),
-        config_adapter_params,
-        global_validator_registry,
-        per_protocol_validator_registry,
-        #[allow(clippy::arc_with_non_send_sync)]
-        Arc::new(scoped_validator_registry),
+        &config_adapter_params,
+        &global_validator_registry,
+        &per_protocol_validator_registry,
+        &share_scoped_validators(scoped_validator_registry),
     )?;
 
     Ok(())
@@ -721,9 +765,7 @@ fn validate(
 
     let (config, _, _) = {
         let result = config_adapter.adapt(&config_adapter_params);
-        if !json {
-            result.map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?
-        } else {
+        if json {
             let resultv = match result {
                 Ok(resultv) => resultv,
                 Err(e) => {
@@ -744,10 +786,12 @@ fn validate(
                             )
                         )?
                     );
-                    std::process::exit(1);
+                    return Err(ValidationReported.into());
                 }
             };
             resultv
+        } else {
+            result.map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?
         }
     };
 
@@ -756,8 +800,7 @@ fn validate(
         &config,
         &global_validator_registry,
         &per_protocol_validator_registry,
-        #[allow(clippy::arc_with_non_send_sync)]
-        Arc::new(scoped_validator_registry),
+        &share_scoped_validators(scoped_validator_registry),
     );
 
     if !doctor {
@@ -778,7 +821,7 @@ fn validate(
             ))?
         );
         if !validation_result.valid {
-            std::process::exit(1);
+            return Err(ValidationReported.into());
         }
     } else {
         print_validation_result(validation_result, print_all_good)?;
@@ -803,27 +846,67 @@ fn adapt(
         .adapt(&config_adapter_params)
         .map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?;
     let json = serde_json::to_string_pretty(&config)?;
-    println!("{}", json);
+    println!("{json}");
 
     Ok(())
 }
 
+/// Build the runtime settings from the global `runtime` block.
+fn runtime_settings(config: &ferron_core::config::ServerConfiguration) -> RuntimeSettings {
+    let mut layered_config = LayeredConfiguration::new();
+    layered_config.add_layer(config.global_config.clone());
+    let runtime_block = layered_config
+        .get_entry("runtime", false)
+        .and_then(|d| d.children.as_ref());
+
+    let mut settings = RuntimeSettings::default();
+    settings.io_uring_enabled = runtime_block.is_some_and(|c| c.get_flag("io_uring"));
+    settings.cpu_affinity = runtime_block
+        .and_then(|c| c.directives.get("cpu_affinity"))
+        .and_then(|e| e.last())
+        .map(|e| {
+            e.args
+                .iter()
+                .filter_map(|v| v.as_number().and_then(|n| usize::try_from(n).ok()))
+                .collect::<Vec<usize>>()
+        });
+    settings
+}
+
+/// Record a successful configuration load in the admin metrics: reload
+/// counters (except on the first load) and the drift-detection metadata.
+fn record_successful_load(
+    metadata: ferron_core::config::adapter::ConfigurationMetadata,
+    first_time: bool,
+) {
+    let metrics = &ferron_core::admin::ADMIN_METRICS;
+    if !first_time {
+        let mut reload_metrics = metrics.reload_metrics.write();
+        reload_metrics.last_reload_error = None;
+        reload_metrics.active_generation = reload_metrics.active_generation.saturating_add(1);
+    }
+
+    // Store config metadata for drift detection
+    *metrics.config_hash.write() = metadata.config_hash;
+    *metrics.config_mtime.write() = metadata.config_mtime;
+    // Store drift metadata and clear drift flag after successful reload
+    *metrics.config_drift_metadata.write() = Some(ferron_core::admin::ConfigurationDriftMetadata {
+        config_files: metadata.config_files,
+        config_mtime: metadata.config_mtime,
+    });
+    metrics
+        .config_drift
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn load_modules(
     mut loaders: Vec<Box<dyn ModuleLoader>>,
-    registry: Arc<Registry>,
+    registry: &Arc<Registry>,
     config_adapter: &dyn ConfigurationAdapter,
-    config_adapter_params: HashMap<String, String>,
-    global_validator_registry: Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    per_protocol_validator_registry: HashMap<
-        &'static str,
-        Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    >,
-    scoped_validator_registry: Arc<
-        HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
-        >,
-    >,
+    config_adapter_params: &HashMap<String, String>,
+    global_validator_registry: &[ConfigValidator],
+    per_protocol_validator_registry: &PerProtocolValidators,
+    scoped_validator_registry: &ScopedValidators,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut runtime = None;
     let watcher = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -834,95 +917,38 @@ fn load_modules(
     // Read drift_hints setting from config adapter params (default: true)
     let drift_hints_enabled = config_adapter_params
         .get("drift_hints")
-        .map(|v| v != "false" && v != "0")
-        .unwrap_or(true);
+        .is_none_or(|v| v != "false" && v != "0");
     ferron_core::admin::ADMIN_METRICS
         .config_drift_hints_enabled
         .store(drift_hints_enabled, std::sync::atomic::Ordering::Relaxed);
 
     loop {
-        let reload_state: Arc<(CancellationToken, ReloadState)> = Default::default();
+        let reload_state: Arc<(CancellationToken, ReloadState)> = Arc::default();
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
         let (runtime, mut watcher_obtained) = match load_modules_config(
             config_adapter,
-            config_adapter_params.clone(),
+            config_adapter_params,
             &mut loaders,
-            &global_validator_registry,
-            &per_protocol_validator_registry,
-            scoped_validator_registry.clone(),
-            registry.clone(),
+            global_validator_registry,
+            per_protocol_validator_registry,
+            scoped_validator_registry,
+            registry,
         ) {
             Ok((config, watcher, modules, metadata)) => {
                 let first_time = runtime.is_none();
-
-                let mut layered_config = LayeredConfiguration::new();
-                layered_config.add_layer(config.global_config.clone());
-                let io_uring_enabled = layered_config
-                    .get_entry("runtime", false)
-                    .and_then(|d| d.children.as_ref().map(|c| c.get_flag("io_uring")))
-                    .unwrap_or(false);
-                let cpu_affinity = layered_config
-                    .get_entry("runtime", false)
-                    .and_then(|d| {
-                        d.children
-                            .as_ref()
-                            .and_then(|c| c.directives.get("cpu_affinity"))
-                    })
-                    .and_then(|e| e.last())
-                    .map(|e| {
-                        e.args
-                            .iter()
-                            .filter_map(|v| v.as_number().and_then(|n| usize::try_from(n).ok()))
-                            .collect::<Vec<usize>>()
-                    });
-
-                if runtime.is_none() {
-                    let mut runtime_settings = RuntimeSettings::default();
-                    runtime_settings.io_uring_enabled = io_uring_enabled;
-                    runtime_settings.cpu_affinity = cpu_affinity;
-                    runtime = Some(Runtime::new(&runtime_settings)?);
-                }
-                let runtime = runtime
-                    .as_mut()
-                    .expect("runtime should be initialized at this point");
+                let runtime = if let Some(existing) = runtime.as_mut() {
+                    existing
+                } else {
+                    runtime.insert(Runtime::new(&runtime_settings(&config))?)
+                };
 
                 for module in modules {
                     log_debug!("Starting module: {}", module.name());
                     module.start(runtime)?;
                 }
 
-                if !first_time {
-                    let mut reload_metrics =
-                        ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
-                    reload_metrics.last_reload_error = None;
-                    reload_metrics.active_generation =
-                        reload_metrics.active_generation.saturating_add(1);
-                }
-
-                // Store config metadata for drift detection
-                {
-                    let mut config_hash = ferron_core::admin::ADMIN_METRICS.config_hash.write();
-                    *config_hash = metadata.config_hash;
-                }
-                {
-                    let mut config_mtime = ferron_core::admin::ADMIN_METRICS.config_mtime.write();
-                    *config_mtime = metadata.config_mtime;
-                }
-                // Store drift metadata and clear drift flag after successful reload
-                {
-                    let mut drift_meta = ferron_core::admin::ADMIN_METRICS
-                        .config_drift_metadata
-                        .write();
-                    *drift_meta = Some(ferron_core::admin::ConfigurationDriftMetadata {
-                        config_files: metadata.config_files,
-                        config_mtime: metadata.config_mtime,
-                    });
-                }
-                ferron_core::admin::ADMIN_METRICS
-                    .config_drift
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-
+                record_successful_load(metadata, first_time);
                 reload_state.1.set_state(None);
 
                 (runtime, watcher)
@@ -952,14 +978,14 @@ fn load_modules(
             let shutdown_token = SHUTDOWN_TOKEN.load();
             let reload_token = RELOAD_TOKEN.load();
             let response = tokio::select! {
-                _ = shutdown_token.cancelled() => {
+                () = shutdown_token.cancelled() => {
                     Ok(true)
                 }
-                _ = reload_token.cancelled() => {
+                () = reload_token.cancelled() => {
                     Ok(false)
                 }
                 res = watcher_obtained.watch() => {
-                    let res = res.map(|_| false);
+                    let res = res.map(|()| false);
                     if res.as_ref().is_ok_and(|r| !r) {
                         // Notify modules the configuration is reloaded
                         RELOAD_TOKEN
@@ -976,14 +1002,13 @@ fn load_modules(
         if shutdown {
             log_info!("Shutting down the server...");
             return Ok(());
-        } else {
-            ferron_core::admin::ADMIN_METRICS
-                .reloads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            {
-                let mut reload_metrics = ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
-                reload_metrics.last_reload_time = std::time::SystemTime::now();
-            }
+        }
+        ferron_core::admin::ADMIN_METRICS
+            .reloads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut reload_metrics = ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
+            reload_metrics.last_reload_time = std::time::SystemTime::now();
         }
     }
 }
@@ -1011,38 +1036,21 @@ fn print_directives(
         loader.register_directives(&mut directive_registry);
     }
     let json = serde_json::to_string_pretty(&directive_registry)?;
-    println!("{}", json);
+    println!("{json}");
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
 fn load_modules_config(
     config_adapter: &dyn ConfigurationAdapter,
-    config_adapter_params: HashMap<String, String>,
+    config_adapter_params: &HashMap<String, String>,
     loaders: &mut [Box<dyn ModuleLoader>],
-    global_validator_registry: &[Box<dyn ferron_core::config::validator::ConfigurationValidator>],
-    per_protocol_validator_registry: &HashMap<
-        &'static str,
-        Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    >,
-    scoped_validator_registry: Arc<
-        HashMap<
-            ferron_core::config::validator::ConfigurationValidatorScopedKey,
-            Box<dyn ferron_core::config::validator::ConfigurationValidator>,
-        >,
-    >,
-    module_registry: Arc<Registry>,
-) -> Result<
-    (
-        Arc<ferron_core::config::ServerConfiguration>,
-        Box<dyn ferron_core::config::adapter::ConfigurationWatcher>,
-        Vec<Arc<dyn ferron_core::Module>>,
-        ferron_core::config::adapter::ConfigurationMetadata,
-    ),
-    Box<dyn std::error::Error>,
-> {
+    global_validator_registry: &[ConfigValidator],
+    per_protocol_validator_registry: &PerProtocolValidators,
+    scoped_validator_registry: &ScopedValidators,
+    module_registry: &Arc<Registry>,
+) -> Result<LoadedConfiguration, Box<dyn std::error::Error>> {
     let (config, watcher, metadata) = config_adapter
-        .adapt(&config_adapter_params)
+        .adapt(config_adapter_params)
         .map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?;
     let config = Arc::new(config);
 

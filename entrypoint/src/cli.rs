@@ -5,13 +5,21 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "ferron")]
 #[command(about = "A fast, modern web server built for production debugging", long_about = None)]
-pub struct Cli {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Cli {
     #[command(subcommand)]
     pub command: Commands,
 }
 
 #[derive(Subcommand)]
-pub enum Commands {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Commands {
     /// Starts the web server
     Run {
         /// Path to the configuration file
@@ -125,7 +133,11 @@ pub enum Commands {
 
 #[cfg(windows)]
 #[derive(Subcommand)]
-pub enum WinServiceCommands {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum WinServiceCommands {
     /// Install the Windows service
     Install {
         /// Path to the configuration file
@@ -149,7 +161,11 @@ pub enum WinServiceCommands {
 }
 
 #[inline]
-pub fn parse_config_params(params_str: &str) -> HashMap<String, String> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_config_params(params_str: &str) -> HashMap<String, String> {
     let mut params = HashMap::new();
     for pair in params_str.split(';') {
         if let Some((key, value)) = pair.split_once('=') {

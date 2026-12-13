@@ -3,14 +3,10 @@
 //! This module provides functionality to run the application as a Windows service,
 //! including service registration, start/stop handling, and graceful restart support.
 
-#![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_variables))]
-
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ferron_core::loader::ModuleLoader;
-#[cfg(windows)]
 use windows_service::{
     define_windows_service,
     service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStatus, ServiceType},
@@ -19,33 +15,54 @@ use windows_service::{
 };
 
 /// Service name for Windows service registration
-pub const SERVICE_NAME: &str = "Ferron";
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const SERVICE_NAME: &str = "Ferron";
 
 /// Service display name
-pub const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
+const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
 
 /// Service description
-pub const SERVICE_DESCRIPTION: &str =
+const SERVICE_DESCRIPTION: &str =
     "Ferron is a fast, modern web server built for production debugging.";
 
-#[allow(clippy::type_complexity)]
-pub static PARAMS: OnceLock<(Option<String>, Option<String>, Option<String>, bool)> =
-    OnceLock::new();
-#[allow(clippy::type_complexity)]
-pub static MODULE_LOADERS: OnceLock<std::sync::Mutex<usize>> = OnceLock::new();
+/// Command-line parameters passed from `run_service` to the service thread.
+struct ServiceParams {
+    config_path: Option<String>,
+    config_params: Option<String>,
+    config_adapter: Option<String>,
+    verbose: bool,
+}
+
+static PARAMS: OnceLock<ServiceParams> = OnceLock::new();
+
+/// Address of the boxed module loader list handed from `run_service` to the
+/// service thread, or 0 when none is waiting. Stored as an exposed address
+/// because `Box<dyn ModuleLoader>` is not `Send`.
+static MODULE_LOADERS: parking_lot::Mutex<usize> = parking_lot::Mutex::new(0);
 
 /// Entry point for the Windows service
-#[cfg(windows)]
-pub fn run_service(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn run_service(
     config_path: Option<String>,
     config_params: Option<String>,
     config_adapter: Option<String>,
     verbose: bool,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = PARAMS.set((config_path, config_params, config_adapter, verbose));
-    let loaders_ptr = Box::into_raw(Box::new(loaders));
-    let _ = MODULE_LOADERS.set(std::sync::Mutex::new(loaders_ptr as usize));
+    // The dispatcher starts the service once per process, so the cell is empty here.
+    let _params_already_set = PARAMS.set(ServiceParams {
+        config_path,
+        config_params,
+        config_adapter,
+        verbose,
+    });
+    *MODULE_LOADERS.lock() = Box::into_raw(Box::new(loaders)).expose_provenance();
 
     define_windows_service!(ffi_service_entry, service_main);
 
@@ -56,14 +73,12 @@ pub fn run_service(
 
 /// Main service function called by the service dispatcher
 /// Receives arguments from the service control manager
-#[cfg(windows)]
 fn service_main(_arguments: Vec<std::ffi::OsString>) {
     if let Err(e) = run_service_impl() {
-        eprintln!("Service failed: {}", e);
+        eprintln!("Service failed: {e}");
     }
 }
 
-#[cfg(windows)]
 fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::ServiceState;
 
@@ -86,16 +101,28 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-            _ => ServiceControlHandlerResult::NotImplemented,
+            ServiceControl::Continue
+            | ServiceControl::NetBindAdd
+            | ServiceControl::NetBindDisable
+            | ServiceControl::NetBindEnable
+            | ServiceControl::NetBindRemove
+            | ServiceControl::Pause
+            | ServiceControl::Preshutdown
+            | ServiceControl::Shutdown
+            | ServiceControl::HardwareProfileChange(_)
+            | ServiceControl::PowerEvent(_)
+            | ServiceControl::SessionChange(_)
+            | ServiceControl::TimeChange
+            | ServiceControl::TriggerEvent
+            | ServiceControl::UserEvent(_)
+            | _ => ServiceControlHandlerResult::NotImplemented,
         }
     };
 
     let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)?;
 
-    let Some((config_path, config_params, config_adapter, verbose)) = PARAMS.get().cloned() else {
-        Err(anyhow::anyhow!(
-            "Windows service command line parameters not set"
-        ))?
+    let Some(params) = PARAMS.get() else {
+        return Err(anyhow::anyhow!("Windows service command line parameters not set").into());
     };
 
     ferron_core::log_info!("{} service started", SERVICE_NAME,);
@@ -112,32 +139,41 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     };
     status_handle.set_service_status(status.clone())?;
 
-    // Safety: MODULE_LOADERS is using a Mutex, and null pointers would panic instead of UB
+    let loaders_addr = std::mem::take(&mut *MODULE_LOADERS.lock());
+    if loaders_addr == 0 {
+        return Err(anyhow::anyhow!("Windows service module loaders not set").into());
+    }
+    // SAFETY: a non-zero address comes only from `Box::into_raw` in `run_service`, with its
+    // provenance exposed there, and `take` resets the slot, so the box is rebuilt once.
+    // FIXME: the loaders are not `Send`, yet they move from the dispatcher's caller thread
+    // to this service thread; that thread is blocked in `service_dispatcher::start` and
+    // never touches them again.
+    #[expect(
+        unsafe_code,
+        reason = "`Box<dyn ModuleLoader>` is not `Send`, so the list crosses to the service thread as a raw pointer"
+    )]
     let module_loaders = unsafe {
-        let ptr_ptr = &mut *MODULE_LOADERS
-            .get()
-            .expect("MODULE_LOADERS not initialized")
-            .lock()
-            .expect("MODULE_LOADERS not initialized");
-        let ptr = *ptr_ptr;
-        *ptr_ptr = 0;
-        if ptr == 0 {
-            panic!("MODULE_LOADERS not initialized");
-        }
-        Box::from_raw(ptr as *mut Vec<Box<dyn ModuleLoader>>)
+        Box::from_raw(std::ptr::with_exposed_provenance_mut::<
+            Vec<Box<dyn ModuleLoader>>,
+        >(loaders_addr))
     };
 
     // Change the current working directory to the program path
     if let Ok(mut program_dir) = std::env::current_exe() {
         program_dir.pop();
-        let _ = std::env::set_current_dir(program_dir);
+        if let Err(e) = std::env::set_current_dir(&program_dir) {
+            ferron_core::log_warn!(
+                "Failed to change the working directory to {}: {e}",
+                program_dir.display()
+            );
+        }
     }
 
     let server_result = crate::run(
-        config_path,
-        config_params,
-        config_adapter,
-        verbose,
+        params.config_path.clone(),
+        params.config_params.clone(),
+        params.config_adapter.clone(),
+        params.verbose,
         false,
         *module_loaders,
     );
@@ -154,15 +190,12 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// STUB: Intentional platform stub. On non-Windows platforms, service support is not available.
-#[cfg(not(windows))]
-pub fn run_service() -> Result<(), Box<dyn std::error::Error>> {
-    Err("Windows services are not supported on this platform".into())
-}
-
 /// Install the service on Windows with optional command-line arguments
-#[cfg(windows)]
-pub fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::{ServiceAccess, ServiceInfo, ServiceStartType};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
@@ -174,7 +207,7 @@ pub fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     // Build launch arguments: always include --service flag plus any user-provided args,
     // to prevent infinite recursion loop.
     let mut launch_arguments: Vec<std::ffi::OsString> = vec!["run".into(), "--service".into()];
-    launch_arguments.extend(args.into_iter().map(|s| s.into()));
+    launch_arguments.extend(args.into_iter().map(std::convert::Into::into));
 
     let service_info = ServiceInfo {
         name: SERVICE_NAME.into(),
@@ -193,24 +226,24 @@ pub fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
 
     service.set_description(SERVICE_DESCRIPTION)?;
 
-    println!("Service '{}' installed successfully", SERVICE_NAME);
+    println!("Service '{SERVICE_NAME}' installed successfully");
     println!("The service will start with the configured arguments.");
     println!();
     println!("To start the service:");
-    println!("  sc start {}", SERVICE_NAME);
+    println!("  sc start {SERVICE_NAME}");
     println!();
     println!("To view service logs, open Event Viewer and navigate to:");
-    println!(
-        "  Windows Logs -> Application (look for '{}' source)",
-        SERVICE_NAME
-    );
+    println!("  Windows Logs -> Application (look for '{SERVICE_NAME}' source)");
 
     Ok(())
 }
 
 /// Uninstall the service on Windows
-#[cfg(windows)]
-pub fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::ServiceAccess;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
@@ -242,21 +275,7 @@ pub fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
 
     service.delete()?;
 
-    println!("Service '{}' uninstalled successfully", SERVICE_NAME);
+    println!("Service '{SERVICE_NAME}' uninstalled successfully");
 
     Ok(())
-}
-
-/// STUB: Intentional platform stub. Service installation is only supported on Windows;
-/// the full implementation is the `#[cfg(windows)]` variant above.
-#[cfg(not(windows))]
-pub fn install_service(_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
-    Err("Service installation is only supported on Windows".into())
-}
-
-/// STUB: Intentional platform stub. Service uninstallation is only supported on Windows;
-/// the full implementation is the `#[cfg(windows)]` variant above.
-#[cfg(not(windows))]
-pub fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
-    Err("Service uninstallation is only supported on Windows".into())
 }

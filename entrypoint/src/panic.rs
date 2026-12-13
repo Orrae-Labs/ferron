@@ -1,12 +1,9 @@
 fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     let payload_any = panic_info.payload();
-    let payload: Option<&str> = if let Some(s) = payload_any.downcast_ref::<&str>() {
-        Some(s)
-    } else if let Some(s) = payload_any.downcast_ref::<String>() {
-        Some(s)
-    } else {
-        None
-    };
+    let payload: Option<&str> = payload_any
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload_any.downcast_ref::<String>().map(String::as_str));
 
     if !ferron_core::logging::is_init()
         && ferron_core::logging::init_stdio_logger(ferron_core::logging::LogLevel::Error).is_err()
@@ -40,7 +37,11 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
 }
 
 /// Installs a panic hook
-pub fn install_panic_hook() {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn install_panic_hook() {
     if !shadow_rs::is_debug() {
         std::panic::set_hook(Box::new(panic_hook));
     }
