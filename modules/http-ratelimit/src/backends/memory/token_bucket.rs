@@ -13,7 +13,7 @@ use ferron_core::cast::u64_to_f64;
 /// Uses floating-point tokens to support fractional refill rates.
 /// Tokens are refilled lazily on each `try_consume` call.
 #[derive(Debug)]
-pub struct TokenBucket {
+struct TokenBucket {
     /// Maximum number of tokens the bucket can hold.
     capacity: u64,
     /// Current number of tokens (fractional for sub-token refill).
@@ -98,6 +98,13 @@ impl TokenBucket {
 /// Per-key rate limiting naturally shards contention across buckets,
 /// so rw-lock overhead is minimal in practice.
 #[derive(Clone)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct ConcurrentTokenBucket {
     inner: Arc<tokio::sync::RwLock<TokenBucket>>,
 }
@@ -106,7 +113,7 @@ impl ConcurrentTokenBucket {
     /// Create a new thread-safe token bucket.
     #[inline]
     #[must_use]
-    pub fn new(capacity: u64, refill_rate: f64) -> Self {
+    pub(super) fn new(capacity: u64, refill_rate: f64) -> Self {
         Self {
             inner: Arc::new(tokio::sync::RwLock::new(TokenBucket::new(
                 capacity,
@@ -117,6 +124,13 @@ impl ConcurrentTokenBucket {
 
     /// Attempt to consume `n` tokens. Returns `true` on success.
     #[inline]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub async fn try_consume(&self, n: u64) -> bool {
         self.inner.write().await.try_consume(n)
     }
@@ -127,7 +141,7 @@ impl ConcurrentTokenBucket {
         clippy::future_not_send,
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
-    pub async fn consume(&self, n: u64) -> bool {
+    pub(super) async fn consume(&self, n: u64) -> bool {
         let mut throttled = false;
         loop {
             if self.try_consume(n).await {
@@ -146,7 +160,7 @@ impl ConcurrentTokenBucket {
 
     /// Estimate seconds until `n` tokens are available.
     #[inline]
-    pub async fn time_until_available(&self, n: u64) -> f64 {
+    pub(super) async fn time_until_available(&self, n: u64) -> f64 {
         self.inner.read().await.time_until_available(n)
     }
 }

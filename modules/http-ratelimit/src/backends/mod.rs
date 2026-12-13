@@ -7,16 +7,36 @@
 //! [`RateLimitBackend`] is the unified async interface used by the pipeline
 //! stage. [`RateLimitBackendKind`] dispatches to the configured backend.
 
-pub mod memory;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod memory;
 mod redis;
-pub mod runtime;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod runtime;
 
-pub use memory::MemoryBackend;
-pub use redis::RedisBackend;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use memory::MemoryBackend;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use redis::RedisBackend;
 
 /// Outcome of a single token-bucket consume attempt.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RateLimitDecision {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RateLimitDecision {
     /// Whether the request is allowed.
     pub allowed: bool,
     /// Seconds until a token is available (meaningful when denied).
@@ -25,7 +45,11 @@ pub struct RateLimitDecision {
 
 /// Backend failure modes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum BackendError {
     /// In-memory registry at `max_buckets` capacity (backpressure).
     AtCapacity,
     /// Distributed backend unreachable/timed out.
@@ -53,7 +77,11 @@ impl std::error::Error for BackendError {}
 /// sharded per rule). `capacity`/`refill_rate`/`ttl_secs` describe the rule;
 /// memory backends may ignore per-call values (registry carries them).
 #[async_trait::async_trait(?Send)]
-pub trait RateLimitBackend: Send + Sync {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) trait RateLimitBackend: Send + Sync {
     /// Attempt to consume one token.
     async fn try_consume(
         &self,
@@ -72,7 +100,11 @@ pub trait RateLimitBackend: Send + Sync {
 
 /// Configured backend selected per request scope.
 #[derive(Clone)]
-pub enum RateLimitBackendKind {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RateLimitBackendKind {
     /// Single-node `DashMap` backend.
     Memory(MemoryBackend),
     /// Distributed Redis/Valkey backend.

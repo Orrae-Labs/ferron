@@ -53,6 +53,13 @@ fn now_secs() -> u64 {
 /// Stale buckets (not accessed within the TTL window) are evicted during
 /// periodic `evict_stale` calls.
 #[derive(Clone)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct TokenBucketRegistry {
     /// Sharded concurrent map from key -> bucket entry.
     buckets: Arc<DashMap<String, BucketEntry, FxBuildHasher>>,
@@ -69,6 +76,13 @@ pub struct TokenBucketRegistry {
 impl TokenBucketRegistry {
     /// Create a new registry with the given parameters.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
             buckets: Arc::new(DashMap::with_hasher(FxBuildHasher)),
@@ -84,6 +98,13 @@ impl TokenBucketRegistry {
     /// If the registry is full, evicts stale entries first. If still full
     /// after eviction, returns `None` (backpressure).
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn get_or_create(&self, key: &str) -> Option<ConcurrentTokenBucket> {
         // Fast path: bucket exists
         if let Some(entry) = self.buckets.get(key) {
@@ -130,15 +151,8 @@ impl TokenBucketRegistry {
     /// Get the current number of active buckets.
     #[cfg(test)]
     #[must_use]
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.buckets.len()
-    }
-
-    /// Check if the registry is empty.
-    #[cfg(test)]
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.buckets.is_empty()
     }
 }
 

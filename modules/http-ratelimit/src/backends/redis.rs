@@ -55,7 +55,11 @@ return {allowed, retry_after_ms}
 
 /// Distributed backend backed by Redis or Valkey (RESP-compatible).
 #[derive(Clone)]
-pub struct RedisBackend {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RedisBackend {
     client: redis::Client,
     key_prefix: String,
     timeout: Duration,
@@ -80,7 +84,11 @@ impl RedisBackend {
     /// # Errors
     ///
     /// Returns [`BackendError::Config`] when the URL cannot be parsed.
-    pub fn new(url: &str, key_prefix: String, timeout: Duration) -> Result<Self, BackendError> {
+    pub(crate) fn new(
+        url: &str,
+        key_prefix: String,
+        timeout: Duration,
+    ) -> Result<Self, BackendError> {
         let client = redis::Client::open(url).map_err(|e| BackendError::Config(e.to_string()))?;
         Ok(Self {
             client,

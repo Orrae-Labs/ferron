@@ -5,8 +5,12 @@
 //! backend and preserves the exact semantics used before distributed
 //! backends were introduced.
 
-pub mod registry;
-pub mod token_bucket;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod registry;
+mod token_bucket;
 
 use registry::TokenBucketRegistry;
 
@@ -17,14 +21,18 @@ use super::{BackendError, RateLimitBackend, RateLimitDecision};
 /// Each `MemoryBackend` instance owns one registry (i.e. one
 /// `(zone, rule)` shard). Cloning shares the underlying buckets.
 #[derive(Clone)]
-pub struct MemoryBackend {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct MemoryBackend {
     registry: TokenBucketRegistry,
 }
 
 impl MemoryBackend {
     /// Create a backend with the given bucket parameters.
     #[must_use]
-    pub fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
+    pub(crate) fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
             registry: TokenBucketRegistry::new(capacity, refill_rate, ttl_secs, max_buckets),
         }

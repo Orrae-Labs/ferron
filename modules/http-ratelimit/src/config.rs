@@ -12,7 +12,11 @@ use crate::key_extractor::KeyExtractor;
 /// Zones allow multiple hostnames to share the same rate limit registries,
 /// or to isolate them into separate per-host registries.
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Ord, PartialOrd)]
-pub enum RateLimitZoneId {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RateLimitZoneId {
     /// Shared global zone: all hosts without explicit zones share registries.
     Global,
     /// Named zone: hosts explicitly referencing the same name share registries.
@@ -23,7 +27,11 @@ pub enum RateLimitZoneId {
 
 /// Backend type for rate limiting state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackendType {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum BackendType {
     /// Single-node in-memory buckets (default).
     #[default]
     Memory,
@@ -34,7 +42,7 @@ pub enum BackendType {
 impl BackendType {
     /// Parse from a `type` directive value.
     #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "memory" => Some(Self::Memory),
             "redis" | "valkey" => Some(Self::Redis),
@@ -44,7 +52,7 @@ impl BackendType {
 
     /// Stable label for metrics and fingerprints.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Memory => "memory",
             Self::Redis => "redis",
@@ -58,7 +66,11 @@ impl BackendType {
 /// inherited like other directives: a host/location without its own
 /// `rate_limit_backend` block inherits the global one. Absent entirely means memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BackendConfig {
     /// Selected backend type.
     pub backend_type: BackendType,
     /// Redis/Valkey URL (`redis://`, `rediss://`, `valkey://`).
@@ -91,7 +103,7 @@ impl BackendConfig {
 
     /// Stable fingerprint for engine cache keys.
     #[must_use]
-    pub fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self) -> String {
         match self.backend_type {
             BackendType::Memory => "backend:memory".to_string(),
             BackendType::Redis => format!(
@@ -110,7 +122,11 @@ impl BackendConfig {
 /// Uses the highest-priority `rate_limit_backend` entry (host/location overrides
 /// global). Returns the default memory config when no block exists.
 #[must_use]
-pub fn parse_backend_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_backend_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> BackendConfig {
     let Some(entry) = config.get_entry("rate_limit_backend", false) else {
@@ -186,7 +202,11 @@ fn parse_timeout_value(
 
 /// A single rate limit rule parsed from configuration.
 #[derive(Debug, Clone)]
-pub struct RateLimitConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RateLimitConfig {
     /// Sustained requests per second.
     pub rate: u64,
     /// Extra tokens above `rate` (bucket capacity = `rate + burst`).
@@ -211,7 +231,7 @@ pub struct RateLimitConfig {
 impl RateLimitZoneId {
     /// Return a stable string label for use in metric attributes.
     #[must_use]
-    pub const fn label(&self) -> &str {
+    pub(crate) const fn label(&self) -> &str {
         match self {
             Self::Global => "global",
             Self::Named(name) => name.as_str(),
@@ -233,7 +253,11 @@ impl RateLimitConfig {
 /// Each `rate_limit { ... }` block becomes a `RateLimitConfig`.
 /// If no `rate_limit` blocks are present, returns an empty vec.
 #[must_use]
-pub fn parse_rate_limit_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_rate_limit_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> Vec<RateLimitConfig> {
     let mut rules = Vec::new();
@@ -378,9 +402,13 @@ fn has_own_rate_limit_block(
 /// 3. Global `rate_limit` block without zone definitions -> `Global`
 /// 4. Fallback -> `Host(hostname)`
 #[must_use]
-pub fn resolve_zone_id(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolve_zone_id(
     configuration: &ferron_core::config::layer::LayeredConfiguration,
-    hostname: &Option<String>,
+    hostname: Option<&str>,
 ) -> RateLimitZoneId {
     for entry in configuration.get_entries("rate_limit", false) {
         if let Some(children) = &entry.children {
@@ -391,12 +419,12 @@ pub fn resolve_zone_id(
     }
 
     if has_own_rate_limit_block(configuration) {
-        return RateLimitZoneId::Host(hostname.clone().unwrap_or_else(|| "_default".to_string()));
+        return RateLimitZoneId::Host(hostname.unwrap_or("_default").to_owned());
     }
 
     if has_global_zone(configuration) {
         RateLimitZoneId::Global
     } else {
-        RateLimitZoneId::Host(hostname.clone().unwrap_or_else(|| "_default".to_string()))
+        RateLimitZoneId::Host(hostname.unwrap_or("_default").to_owned())
     }
 }

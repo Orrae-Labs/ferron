@@ -50,7 +50,11 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 /// (zone, rule fingerprint, backend fingerprint) triple so that hosts in
 /// different zones get isolated state and different Redis URLs don't share
 /// clients.
-pub struct RateLimitEngine {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RateLimitEngine {
     /// Backends keyed by (`zone_id`, rule fingerprint, backend fingerprint).
     backends: Mutex<HashMap<(RateLimitZoneId, String, String), Arc<RateLimitBackendKind>>>,
     /// Last rejection-log time per (zone, rule fingerprint, lookup key).
@@ -62,7 +66,7 @@ pub struct RateLimitEngine {
 impl RateLimitEngine {
     /// Create a new empty rate limit engine.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             backends: Mutex::new(HashMap::new()),
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
@@ -208,7 +212,7 @@ impl RateLimitEngine {
         // Resolve zone and backend once per request. `rate_limit_backend` blocks are
         // inherited like other directives: host/location without its own
         // block inherits the global one; absent means in-memory.
-        let zone_id = resolve_zone_id(&ctx.configuration, &ctx.hostname);
+        let zone_id = resolve_zone_id(&ctx.configuration, ctx.hostname.as_deref());
         let backend_config = parse_backend_config(&ctx.configuration);
         let backend_label = backend_config.backend_type.label().to_string();
 
@@ -891,13 +895,17 @@ impl Default for RateLimitEngine {
 }
 
 /// Pipeline stage that enforces rate limit rules from configuration.
-pub struct RateLimitStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RateLimitStage {
     engine: Arc<RateLimitEngine>,
 }
 
 impl RateLimitStage {
     /// Create a new rate limit stage with the shared engine.
-    pub const fn new(engine: Arc<RateLimitEngine>) -> Self {
+    pub(crate) const fn new(engine: Arc<RateLimitEngine>) -> Self {
         Self { engine }
     }
 }

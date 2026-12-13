@@ -9,7 +9,11 @@ use ferron_http::HttpContext;
 
 /// Strategy for extracting a rate limit key from an HTTP request.
 #[derive(Debug, Clone)]
-pub enum KeyExtractor {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum KeyExtractor {
     /// Use the client's remote IP address as the key.
     RemoteAddress,
     /// Use the request URI path as the key.
@@ -26,7 +30,7 @@ impl KeyExtractor {
     /// - `"uri"` -> `Uri`
     /// - `"request.header.X-Api-Key"` -> `Header("X-Api-Key")`
     #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "remote_address" => Some(Self::RemoteAddress),
             "uri" => Some(Self::Uri),
@@ -43,7 +47,7 @@ impl KeyExtractor {
     /// Extract a rate limit key from the given HTTP context.
     ///
     /// Returns `None` if the key cannot be extracted (e.g., header not present).
-    pub fn extract(&self, ctx: &HttpContext) -> Option<String> {
+    pub(crate) fn extract(&self, ctx: &HttpContext) -> Option<String> {
         match self {
             Self::RemoteAddress => ctx.remote_address.map(|a| a.ip().to_string()),
             Self::Uri => ctx.routing_uri.as_ref().map_or_else(

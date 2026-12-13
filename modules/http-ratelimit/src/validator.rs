@@ -36,7 +36,11 @@ const HOST_RATE_LIMIT_DIRECTIVES: &[&str] = &[
 
 /// Validator for `rate_limit` configuration blocks.
 #[derive(Default)]
-pub struct RateLimitValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RateLimitValidator;
 
 impl ConfigurationValidator for RateLimitValidator {
     fn validate_block(
