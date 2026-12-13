@@ -83,8 +83,7 @@ impl Stage<HttpContext> for ScgiStage {
             .map_err(|e| PipelineError::custom(e.to_string()))?;
         let scheme_str = scgi_to_url.scheme_str();
 
-        // The pipeline result after a 503 differs by socket kind: TCP continues, Unix stops.
-        let (connect_result, upstream_address, continue_after_unavailable) = match scheme_str {
+        let (connect_result, upstream_address) = match scheme_str {
             Some("tcp") => {
                 let Some(host) = scgi_to_url.host() else {
                     return Err(PipelineError::custom(
@@ -99,15 +98,11 @@ impl Stage<HttpContext> for ScgiStage {
                 };
 
                 let addr = format!("{host}:{port}");
-                (ConnectedSocket::connect_tcp(&addr).await, addr, true)
+                (ConnectedSocket::connect_tcp(&addr).await, addr)
             }
             Some("unix") => {
                 let path = scgi_to_url.path();
-                (
-                    ConnectedSocket::connect_unix(path).await,
-                    path.to_string(),
-                    false,
-                )
+                (ConnectedSocket::connect_unix(path).await, path.to_string())
             }
             _ => {
                 return Err(PipelineError::custom(
@@ -119,7 +114,8 @@ impl Stage<HttpContext> for ScgiStage {
             Ok(socket) => socket,
             Err(err) if is_service_unavailable(&err) => {
                 respond_service_unavailable(ctx, &err, upstream_address, scgi_to_fixed);
-                return Ok(continue_after_unavailable);
+                // The 503 is the response; later stages must not replace it.
+                return Ok(false);
             }
             Err(err) => return Err(PipelineError::custom(err.to_string())),
         };

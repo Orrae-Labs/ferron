@@ -94,6 +94,10 @@
 
 - **FastCGI log target and URL error**: the "FastCGI service unavailable" log used the `ferron-http-scgi` target, so filters on `ferron-http-fcgi` missed it; it now uses `ferron-http-fcgi`. A TCP backend URL without a host reported that the port was missing; it now says the host is missing.
 
+#### SCGI
+
+- **Unreachable SCGI backend stops the request**: when a TCP SCGI backend could not be reached, the request continued to later stages, so a `proxy` in the same host could replace the 503 response. The request now stops with the 503, as it already did for Unix socket backends.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

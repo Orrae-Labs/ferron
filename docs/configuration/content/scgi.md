@@ -39,7 +39,7 @@ example.com {
 
 TCP URLs must include a host and a port. Unix socket paths must be absolute.
 
-When the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`.
+When the connection fails, for example with connection refused or an unreachable host, Ferron logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
 
 ### `environment`
 
