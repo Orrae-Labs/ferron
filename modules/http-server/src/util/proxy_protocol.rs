@@ -32,6 +32,16 @@ const V2_LENGTH_INDEX: usize = 14;
 const READ_BUFFER_LEN: usize = 512;
 
 /// Reads the PROXY protocol header from the given `AsyncRead`.
+///
+/// Returns the stream with the header consumed, then the client and server
+/// addresses the header carries (`None` for an `UNKNOWN`/unspecified header).
+///
+/// # Errors
+///
+/// Returns an I/O error if reading fails, and an
+/// [`std::io::ErrorKind::InvalidData`] error if no valid v1 or v2 header is
+/// present, a v2 header is longer than the read buffer, or a v2 header
+/// carries Unix socket addresses.
 pub async fn read_proxy_header<I>(
     mut stream: I,
 ) -> Result<(I, Option<SocketAddr>, Option<SocketAddr>), std::io::Error>
@@ -127,27 +137,26 @@ async fn read_v2_header<I>(
 where
     I: AsyncRead + Unpin,
 {
-    let length =
-        u16::from_be_bytes([buffer[V2_LENGTH_INDEX], buffer[V2_LENGTH_INDEX + 1]]) as usize;
+    let length = usize::from(u16::from_be_bytes([
+        buffer[V2_LENGTH_INDEX],
+        buffer[V2_LENGTH_INDEX + 1],
+    ]));
     let full_length = V2_MINIMUM_LEN + length;
 
     // Fail if header is too long; v2 has no maximum length
     // - PROXY v2 header with IPv4 would have 28 bytes
     // - PROXY v2 header with IPv6 would have 52 bytes
     // - PROXY v2 header with Unix sockets would have 232 bytes
-    if full_length > READ_BUFFER_LEN {
-        Err(std::io::Error::new(
+    let Some(remaining) = buffer.get_mut(V2_MINIMUM_LEN..full_length) else {
+        return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "PROXY protocol V2 header too long",
-        ))
-    } else {
-        // Read the remaining header length
-        stream
-            .read_exact(&mut buffer[V2_MINIMUM_LEN..full_length])
-            .await?;
+        ));
+    };
+    // Read the remaining header length
+    stream.read_exact(remaining).await?;
 
-        Ok(None)
-    }
+    Ok(None)
 }
 
 async fn read_v1_header<I>(
@@ -158,21 +167,19 @@ where
     I: AsyncRead + Unpin,
 {
     // Read one byte at a time until terminator found
-    let mut end_found = false;
-    for i in V1_PREFIX_LEN..V1_MAX_LENGTH {
-        buffer[i] = stream.read_u8().await?;
+    let mut previous = buffer[V1_PREFIX_LEN - 1];
+    for slot in buffer.iter_mut().take(V1_MAX_LENGTH).skip(V1_PREFIX_LEN) {
+        let byte = stream.read_u8().await?;
+        *slot = byte;
 
-        if [buffer[i - 1], buffer[i]] == V1_TERMINATOR {
-            end_found = true;
-            break;
+        if [previous, byte] == V1_TERMINATOR {
+            return Ok(());
         }
-    }
-    if !end_found {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "No valid Proxy Protocol header detected",
-        ));
+        previous = byte;
     }
 
-    Ok(())
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "No valid Proxy Protocol header detected",
+    ))
 }

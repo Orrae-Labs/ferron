@@ -27,7 +27,7 @@ pub(super) fn route_template(path_segments: &[String]) -> Option<String> {
 
 static SPAN_KEY_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// List of sensitive fields to redact from log output by default (lower-case).
-pub const SENSITIVE_FIELDS_REDACTED: &[&str] = &[
+const SENSITIVE_FIELDS_REDACTED: &[&str] = &[
     "password",
     "secret", // Credentials
     "cookie", // HTTP cookies
@@ -48,7 +48,7 @@ pub(super) struct PerStageSpanHooks<'a> {
 
 impl<'a> PerStageSpanHooks<'a> {
     #[inline]
-    pub fn new(
+    pub(super) fn new(
         events: &'a CompositeEventSink,
         has_traces: bool,
         parent_span_key: &'a str,
@@ -75,7 +75,7 @@ impl<'a> PerStageSpanHooks<'a> {
     }
 
     #[inline]
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         if !self.has_traces {
             return;
         }
@@ -99,7 +99,7 @@ impl<'a> PerStageSpanHooks<'a> {
     /// timeout path so timed-out spans keep the context (e.g. proxy backend
     /// selection) staged before the timeout fired instead of ending empty.
     #[inline]
-    pub fn flush_with_context<C: HttpContextSpanExt>(&mut self, ctx: &mut C) {
+    pub(super) fn flush_with_context<C: HttpContextSpanExt>(&mut self, ctx: &mut C) {
         if !self.has_traces {
             return;
         }
@@ -134,7 +134,7 @@ where
             return;
         }
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{}", stage_name);
+        let stage_name_otel = format!("ferron.stage.{stage_name}");
         let stage_key = self.stage_key(stage_name, false);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
@@ -164,14 +164,14 @@ where
             return;
         }
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{}", stage_name);
+        let stage_name_otel = format!("ferron.stage.{stage_name}");
         let stage_key = self.stage_key(stage_name, false);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(stage_key),
             name: Cow::Owned(stage_name_otel),
-            error: result.as_ref().err().map(|e| e.to_string()),
+            error: result.as_ref().err().map(std::string::ToString::to_string),
             attributes: ctx.remove_span_attributes(),
             control_plane_metadata: self.control_plane_metadata.clone(),
         }));
@@ -183,7 +183,7 @@ where
             return;
         }
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{}.inverse", stage_name);
+        let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
         let stage_key = self.stage_key(stage_name, true);
         self.keys
             .insert((stage_key.clone(), stage_name_otel.clone()));
@@ -213,14 +213,14 @@ where
             return;
         }
         let stage_name = stage.name();
-        let stage_name_otel = format!("ferron.stage.{}.inverse", stage_name);
+        let stage_name_otel = format!("ferron.stage.{stage_name}.inverse");
         let stage_key = self.stage_key(stage_name, true);
         self.keys
             .remove(&(stage_key.clone(), stage_name_otel.clone()));
         self.events.emit(Event::Trace(TraceEvent::EndSpan {
             key: Cow::Owned(stage_key),
             name: Cow::Owned(stage_name_otel),
-            error: result.as_ref().err().map(|e| e.to_string()),
+            error: result.as_ref().err().map(std::string::ToString::to_string),
             attributes: ctx.remove_span_attributes(),
             control_plane_metadata: self.control_plane_metadata.clone(),
         }));
@@ -284,7 +284,7 @@ impl AccessEvent for HttpAccessLog {
             visitor.field_string("client_ip", f);
         }
         if let Some(f) = &self.client_port {
-            visitor.field_u64("client_port", *f as u64);
+            visitor.field_u64("client_port", u64::from(*f));
         }
         if let Some(f) = &self.client_ip_canonical {
             visitor.field_string("client_ip_canonical", f);
@@ -293,7 +293,7 @@ impl AccessEvent for HttpAccessLog {
             visitor.field_string("server_ip", f);
         }
         if let Some(f) = &self.server_port {
-            visitor.field_u64("server_port", *f as u64);
+            visitor.field_u64("server_port", u64::from(*f));
         }
         if let Some(f) = &self.server_ip_canonical {
             visitor.field_string("server_ip_canonical", f);
@@ -303,7 +303,7 @@ impl AccessEvent for HttpAccessLog {
         } else {
             visitor.field_string("auth_user", "-");
         }
-        visitor.field_u64("status", self.status as u64);
+        visitor.field_u64("status", u64::from(self.status));
         if let Some(cl) = self.content_length {
             visitor.field_u64("content_length", cl);
         } else {
@@ -323,7 +323,7 @@ impl AccessEvent for HttpAccessLog {
                 continue;
             }
             visitor.field_string(
-                &format!("header_{}", name.to_ascii_lowercase().replace("-", "_")),
+                &format!("header_{}", name.to_ascii_lowercase().replace('-', "_")),
                 value,
             );
         }
@@ -336,7 +336,7 @@ impl AccessEvent for HttpAccessLog {
                 continue;
             }
             visitor.field_string(
-                &format!("res_header_{}", name.to_ascii_lowercase().replace("-", "_")),
+                &format!("res_header_{}", name.to_ascii_lowercase().replace('-', "_")),
                 value,
             );
         }
@@ -352,7 +352,7 @@ impl AccessEvent for HttpAccessLog {
         }
         // Optionally include custom access log fields
         if let Some(custom_fields) = &self.custom_fields {
-            for (name, value) in custom_fields.iter() {
+            for (name, value) in custom_fields {
                 match value {
                     CustomAccessLogField::String(s) => visitor.field_string(name.as_str(), s),
                     CustomAccessLogField::U64(u) => visitor.field_u64(name.as_str(), *u),
@@ -372,15 +372,32 @@ pub(super) fn next_span_key(prefix: &str) -> String {
     )
 }
 
+/// How a request's trace context is chosen, from the `http { trace }` and
+/// `trace_sampling` settings.
+#[derive(Debug, Clone, Copy)]
+pub struct TraceContextPolicy {
+    /// Generate a trace context for requests that arrive without one.
+    pub generate: bool,
+    /// The sampled flag of a generated trace context.
+    pub default_sampled: bool,
+    /// The sampling probability recorded in a generated `tracestate`.
+    pub sampling_probability: Option<f64>,
+    /// Use the incoming `traceparent`, `tracestate` and `baggage` headers.
+    pub trust_request: bool,
+}
+
 #[inline]
 pub fn resolve_request_trace_context(
     request: &HttpRequest,
-    generate_enabled: bool,
-    default_sampled: bool,
-    sampling_probability: Option<f64>,
-    trust_request: bool,
+    policy: TraceContextPolicy,
     has_traces: bool,
 ) -> (Option<trace_context::TraceContext>, Option<Parent>) {
+    let TraceContextPolicy {
+        generate: generate_enabled,
+        default_sampled,
+        sampling_probability,
+        trust_request,
+    } = policy;
     if trust_request {
         let incoming = request
             .headers()
@@ -448,7 +465,7 @@ pub fn resolve_request_trace_context(
 
 /// Format HTTP version as a string (e.g. `HTTP/1.1`).
 #[inline]
-pub(super) fn http_version_access_string(version: http::Version) -> &'static str {
+pub(super) const fn http_version_access_string(version: http::Version) -> &'static str {
     match version {
         http::Version::HTTP_09 => "HTTP/0.9",
         http::Version::HTTP_10 => "HTTP/1.0",
@@ -461,7 +478,7 @@ pub(super) fn http_version_access_string(version: http::Version) -> &'static str
 
 /// HTTP version string for metric attributes.
 #[inline]
-fn http_version_string(version: http::Version) -> Option<&'static str> {
+const fn http_version_string(version: http::Version) -> Option<&'static str> {
     match version {
         http::Version::HTTP_09 => Some("0.9"),
         http::Version::HTTP_10 => Some("1.0"),
@@ -476,7 +493,7 @@ fn http_version_string(version: http::Version) -> Option<&'static str> {
 ///
 /// Standard methods are kept as-is; unknown methods are collapsed into `_other`
 /// to prevent high-cardinality label explosion from custom/fuzzed HTTP methods.
-fn categorize_http_method(method: &http::Method) -> &'static str {
+const fn categorize_http_method(method: &http::Method) -> &'static str {
     match *method {
         http::Method::GET => "GET",
         http::Method::HEAD => "HEAD",
@@ -520,13 +537,14 @@ pub fn build_metric_attributes(
     if let Some(error_code) = previous_error {
         attrs.push((
             "ferron.http.request.error_status_code",
-            MetricAttributeValue::I64(error_code as i64),
+            MetricAttributeValue::I64(i64::from(error_code)),
         ));
     }
     attrs
 }
 
 #[inline]
+#[must_use]
 pub fn get_error_log_attributes(
     error_type: &'static str,
     error_message: Option<String>,
@@ -546,7 +564,7 @@ pub fn get_error_log_attributes(
         ));
         attrs.push((
             "client.port",
-            LogAttributeValue::I64(remote_address.port() as i64),
+            LogAttributeValue::I64(i64::from(remote_address.port())),
         ));
     }
     if let Some(local_address) = local_address {
@@ -556,7 +574,7 @@ pub fn get_error_log_attributes(
         ));
         attrs.push((
             "server.port",
-            LogAttributeValue::I64(local_address.port() as i64),
+            LogAttributeValue::I64(i64::from(local_address.port())),
         ));
     }
     if let Some(unix_socket_path) = unix_socket_path {
@@ -607,11 +625,7 @@ mod tests {
             builder = builder.header(*name, *value);
         }
         builder
-            .body(
-                Empty::<Bytes>::new()
-                    .map_err(|_| unreachable!())
-                    .boxed_unsync(),
-            )
+            .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
             .unwrap()
     }
 
@@ -620,8 +634,16 @@ mod tests {
         // Ferron owns the decision for a trace it starts, so it records the
         // probability for backends to extrapolate from.
         let request = trace_context_request(&[]);
-        let (context, parent) =
-            resolve_request_trace_context(&request, true, true, Some(0.1), false, true);
+        let (context, parent) = resolve_request_trace_context(
+            &request,
+            TraceContextPolicy {
+                generate: true,
+                default_sampled: true,
+                sampling_probability: Some(0.1),
+                trust_request: false,
+            },
+            true,
+        );
 
         assert!(parent.is_none(), "no external parent for a generated trace");
         assert_eq!(
@@ -633,7 +655,16 @@ mod tests {
     #[test]
     fn generated_trace_context_omits_tracestate_without_a_ratio() {
         let request = trace_context_request(&[]);
-        let (context, _) = resolve_request_trace_context(&request, true, true, None, false, true);
+        let (context, _) = resolve_request_trace_context(
+            &request,
+            TraceContextPolicy {
+                generate: true,
+                default_sampled: true,
+                sampling_probability: None,
+                trust_request: false,
+            },
+            true,
+        );
 
         assert_eq!(context.expect("trace context").tracestate, None);
     }
@@ -648,8 +679,16 @@ mod tests {
             ),
             ("tracestate", "vendor=abc"),
         ]);
-        let (context, parent) =
-            resolve_request_trace_context(&request, true, true, Some(0.1), true, true);
+        let (context, parent) = resolve_request_trace_context(
+            &request,
+            TraceContextPolicy {
+                generate: true,
+                default_sampled: true,
+                sampling_probability: Some(0.1),
+                trust_request: true,
+            },
+            true,
+        );
 
         assert!(parent.is_some(), "the incoming context becomes the parent");
         assert_eq!(
@@ -665,11 +704,7 @@ mod tests {
 
         let request = http::Request::builder()
             .method("FROBULATE")
-            .body(
-                Empty::<Bytes>::new()
-                    .map_err(|_| unreachable!())
-                    .boxed_unsync(),
-            )
+            .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
             .unwrap();
 
         let attrs = build_metric_attributes(&request, false, None);
@@ -678,27 +713,27 @@ mod tests {
             .find(|(k, _)| *k == "http.request.method")
             .expect("method attr must exist");
 
-        match &method_attr.1 {
-            MetricAttributeValue::StaticStr(val) => assert_eq!(*val, "_other"),
-            _ => panic!("method should be StaticStr after categorization"),
-        }
+        let MetricAttributeValue::StaticStr(method) = &method_attr.1 else {
+            panic!("method should be StaticStr after categorization");
+        };
+        assert_eq!(*method, "_other");
     }
 
     struct RecordingSink {
-        events: std::sync::Mutex<Vec<Event>>,
+        events: parking_lot::Mutex<Vec<Event>>,
     }
 
     impl Default for RecordingSink {
         fn default() -> Self {
             Self {
-                events: std::sync::Mutex::new(Vec::new()),
+                events: parking_lot::Mutex::new(Vec::new()),
             }
         }
     }
 
     impl ferron_observability::EventSink for RecordingSink {
         fn emit(&self, event: Event) {
-            self.events.lock().unwrap().push(event);
+            self.events.lock().push(event);
         }
 
         fn processes_traces(&self) -> bool {
@@ -710,7 +745,7 @@ mod tests {
 
     #[async_trait::async_trait(?Send)]
     impl ferron_core::pipeline::Stage<ferron_http::HttpContext> for DummyStage {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "dummy"
         }
 
@@ -743,28 +778,26 @@ mod tests {
 
         hooks.flush_with_context(&mut ctx);
 
-        let events = recorder.events.lock().unwrap();
+        let events = std::mem::take(&mut *recorder.events.lock());
         assert_eq!(events.len(), 2, "expected StartSpan followed by EndSpan");
-        match &events[1] {
-            Event::Trace(TraceEvent::EndSpan {
-                name,
-                error,
-                attributes,
-                ..
-            }) => {
-                assert_eq!(name.as_ref(), "ferron.stage.dummy");
-                assert!(error.is_some(), "timed-out span must carry an error");
-                assert!(
-                    attributes.iter().any(|(key, value)| {
-                        *key == "ferron.proxy.backend_url"
-                            && *value
-                                == TraceAttributeValue::String("http://backend:8080".to_string())
-                    }),
-                    "timed-out span must keep staged backend attributes"
-                );
-            }
-            _ => panic!("expected the second event to be the stage EndSpan"),
-        }
+        let Event::Trace(TraceEvent::EndSpan {
+            name,
+            error,
+            attributes,
+            ..
+        }) = &events[1]
+        else {
+            panic!("expected the second event to be the stage EndSpan");
+        };
+        assert_eq!(name.as_ref(), "ferron.stage.dummy");
+        assert!(error.is_some(), "timed-out span must carry an error");
+        assert!(
+            attributes.iter().any(|(key, value)| {
+                *key == "ferron.proxy.backend_url"
+                    && *value == TraceAttributeValue::String("http://backend:8080".to_string())
+            }),
+            "timed-out span must keep staged backend attributes"
+        );
         assert!(
             ctx.get_span_attributes().is_empty(),
             "staged attributes must be drained by the flush"
@@ -773,7 +806,9 @@ mod tests {
 
     #[test]
     fn route_template_joins_matched_location_segments() {
-        let segments = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        let segments = |v: &[&str]| -> Vec<String> {
+            v.iter().map(std::string::ToString::to_string).collect()
+        };
 
         assert_eq!(
             route_template(&segments(&["api"])),

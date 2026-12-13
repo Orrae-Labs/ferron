@@ -26,38 +26,33 @@ pub enum HostLookupKey {
 
 impl HostLookupKey {
     #[inline]
-    fn is_predicate(&self) -> bool {
+    const fn is_predicate(&self) -> bool {
         matches!(self, Self::HostDomainLevelWildcard | Self::Conditional(_))
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HostLookupMultiKey(Vec<HostLookupKey>);
+struct HostLookupMultiKey(Vec<HostLookupKey>);
 
-#[allow(clippy::non_canonical_partial_ord_impl)]
 impl PartialOrd for HostLookupMultiKey {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        for index in 0..self.0.len().max(other.0.len()) {
-            match (self.0.get(index), other.0.get(index)) {
-                (Some(left), Some(right)) => {
-                    let cmp = left.cmp(right);
-                    if cmp != Ordering::Equal {
-                        return Some(cmp);
-                    }
-                }
-                _ => return None,
-            }
-        }
-
-        Some(Ordering::Equal)
+        Some(self.cmp(other))
     }
 }
 
+/// Orders by the first differing key. A key sequence that is a prefix of the
+/// other compares equal, so a lookup with one key finds the edge whose key
+/// sequence starts with it.
 impl Ord for HostLookupMultiKey {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        self.partial_cmp(other).unwrap_or(Ordering::Equal)
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .map(|(left, right)| left.cmp(right))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or(Ordering::Equal)
     }
 }
 
@@ -108,7 +103,12 @@ impl PredicateMatcher {
             HostLookupKey::Conditional(conditional) => {
                 ConditionalMatcher::compile(conditional).map(Self::Conditional)
             }
-            _ => None,
+            HostLookupKey::IsLoopback
+            | HostLookupKey::IPv4Octet(_)
+            | HostLookupKey::IPv6Octet(_)
+            | HostLookupKey::HostDomainLevel(_)
+            | HostLookupKey::HostnameEnd
+            | HostLookupKey::LocationSegment(_) => None,
         }
     }
 
@@ -150,7 +150,7 @@ struct PredicateChild<T> {
 #[derive(Debug)]
 struct HostLookupNode<T> {
     value: Option<T>,
-    children_fixed: BTreeMap<HostLookupMultiKey, HostLookupNode<T>>,
+    children_fixed: BTreeMap<HostLookupMultiKey, Self>,
     children_predicate: Vec<PredicateChild<T>>,
 }
 
@@ -177,96 +177,109 @@ pub struct HostLookupMatch<'a, T> {
     pub consumed_input_len: usize,
 }
 
+impl<T> Default for HostLookupTree<T> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> HostLookupTree<T> {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             root: HostLookupNode::default(),
         }
     }
 
+    /// Returns the value slot for `key`, creating the nodes on its path.
+    /// Returns `None` if a conditional key in `key` does not compile (an
+    /// invalid regex); nodes for the keys before it may already exist then,
+    /// with empty values.
     #[inline]
-    pub fn insert_node(&mut self, key: Vec<HostLookupKey>) -> &mut Option<T> {
+    pub fn insert_node(&mut self, key: Vec<HostLookupKey>) -> Option<&mut Option<T>> {
         let mut current_node = &mut self.root;
         let mut key_iter = key.into_iter();
         let mut key_option = key_iter.next();
 
         while let Some(key) = key_option.take() {
             if key.is_predicate() {
-                let index = if let Some(index) = current_node
+                let existing = current_node
                     .children_predicate
                     .iter()
-                    .position(|child| child.key == key)
-                {
-                    index
+                    .position(|child| child.key == key);
+                let child = if let Some(index) = existing {
+                    current_node.children_predicate.get_mut(index)
                 } else {
-                    let matcher = PredicateMatcher::from_key(&key)
-                        .expect("predicate keys must be convertible into predicate matchers");
+                    let matcher = PredicateMatcher::from_key(&key)?;
                     current_node.children_predicate.push(PredicateChild {
-                        key: key.clone(),
+                        key,
                         matcher,
                         node: HostLookupNode::default(),
                     });
-                    current_node.children_predicate.len() - 1
-                };
+                    current_node.children_predicate.last_mut()
+                }?;
 
-                current_node = &mut current_node.children_predicate[index].node;
+                current_node = &mut child.node;
                 key_option = key_iter.next();
                 continue;
             }
 
-            let mut multi_key = HostLookupMultiKey(vec![key]);
-            match current_node.children_fixed.entry(multi_key) {
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    let entry_key = entry.key();
-                    for index in 1..=entry_key.0.len() {
-                        if index == entry_key.0.len() {
+            let probe = HostLookupMultiKey(vec![key]);
+            // How the keys that follow match the fixed edge that starts with
+            // `key`: `None` if no edge starts with it, `Some(None)` if they
+            // match the whole edge, `Some(Some(index))` if they diverge at
+            // `index`. The edge is only read here; the tree is changed below.
+            let edge_match =
+                current_node
+                    .children_fixed
+                    .get_key_value(&probe)
+                    .map(|(edge_key, _)| {
+                        for index in 1..edge_key.0.len() {
                             key_option = key_iter.next();
-                            current_node = unsafe {
-                                std::mem::transmute::<&mut HostLookupNode<T>, &mut HostLookupNode<T>>(
-                                    entry.get_mut(),
-                                )
-                            };
-                            break;
+                            if key_option.as_ref() != edge_key.0.get(index) {
+                                return Some(index);
+                            }
                         }
-
                         key_option = key_iter.next();
-                        let should_split = match &key_option {
-                            Some(next_key) => next_key != &entry_key.0[index],
-                            None => true,
-                        };
+                        None
+                    });
 
-                        if should_split {
-                            let (mut existing_key, existing_value) = entry.remove_entry();
-                            let existing_right =
-                                HostLookupMultiKey(existing_key.0.split_off(index));
-                            let mut children_fixed = BTreeMap::new();
-                            children_fixed.insert(existing_right, existing_value);
-
-                            current_node = current_node
-                                .children_fixed
-                                .entry(existing_key)
-                                .or_insert_with(|| HostLookupNode {
-                                    value: None,
-                                    children_fixed,
-                                    children_predicate: Vec::new(),
-                                });
-                            break;
-                        }
-                    }
+            match edge_match {
+                Some(None) => {
+                    current_node = current_node.children_fixed.entry(probe).or_default();
                 }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    multi_key = entry.into_key();
+                Some(Some(split_index)) => {
+                    let Some((mut existing_key, existing_value)) =
+                        current_node.children_fixed.remove_entry(&probe)
+                    else {
+                        // The edge was found just above, so it is present.
+                        return None;
+                    };
+                    let existing_right = HostLookupMultiKey(existing_key.0.split_off(split_index));
+                    let mut children_fixed = BTreeMap::new();
+                    children_fixed.insert(existing_right, existing_value);
 
+                    current_node = current_node
+                        .children_fixed
+                        .entry(existing_key)
+                        .or_insert_with(|| HostLookupNode {
+                            value: None,
+                            children_fixed,
+                            children_predicate: Vec::new(),
+                        });
+                }
+                None => {
+                    let mut multi_key = probe;
                     key_option = key_iter.next();
-                    while let Some(next_key) = &key_option {
+                    while let Some(next_key) = key_option.take() {
                         if next_key.is_predicate() {
+                            key_option = Some(next_key);
                             break;
                         }
 
-                        multi_key
-                            .0
-                            .push(key_option.take().expect("missing key during insertion"));
+                        multi_key.0.push(next_key);
                         key_option = key_iter.next();
                     }
 
@@ -275,7 +288,7 @@ impl<T> HostLookupTree<T> {
             }
         }
 
-        &mut current_node.value
+        Some(&mut current_node.value)
     }
 
     #[inline]

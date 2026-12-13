@@ -45,8 +45,7 @@ impl ResolvedHttpFile {
             .modified()
             .ok()
             .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         self.file_path.hash(&mut hasher);
         self.metadata.len().hash(&mut hasher);
@@ -94,6 +93,18 @@ impl std::fmt::Display for FilePipelineExecutionError {
     }
 }
 
+/// Resolves the request path against the webroot and, when a file matches,
+/// runs the file pipeline on it. A directory or index file reached without a
+/// trailing slash gets a 301 redirect instead, when that is enabled.
+///
+/// # Errors
+///
+/// Returns the resolution error (forbidden path, bad request path, I/O error)
+/// or the file pipeline's error or timeout.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 pub(super) async fn execute_http_file_pipeline(
     ctx: &mut HttpContext,
     file_pipeline: &Pipeline<HttpFileContext>,
@@ -121,31 +132,16 @@ pub(super) async fn execute_http_file_pipeline(
     let disable_symlinks = resolve_disable_symlinks(ctx)?;
 
     let has_traces = parent_span_key.is_some() && ctx.events.has_trace_sinks();
-    let file_resolve_span_key = if has_traces {
-        let key = super::observability::next_span_key("file_resolve");
-        ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
-            key: Cow::Owned(key.clone()),
-            name: Cow::Borrowed("ferron.pipeline.file_resolve"),
-            parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
-            trace_context: None,
-            builder_attributes: vec![],
-            attributes: vec![
-                (
-                    "ferron.file_resolve.request_path",
-                    TraceAttributeValue::String(request_path.clone()),
-                ),
-                (
-                    "ferron.file_resolve.root_path",
-                    TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
-                ),
-            ],
-            links: vec![],
-            control_plane_metadata: control_plane_metadata.clone(),
-        }));
-        Some(key)
-    } else {
-        None
-    };
+    let file_resolve_span = has_traces.then(|| FileResolveSpan {
+        key: start_file_resolve_span(
+            ctx,
+            parent_span_key,
+            &request_path,
+            &root_path,
+            control_plane_metadata.clone(),
+        ),
+        control_plane_metadata: control_plane_metadata.clone(),
+    });
 
     let resolution_result = resolve_http_file_target(
         &root_path,
@@ -158,12 +154,11 @@ pub(super) async fn execute_http_file_pipeline(
     match resolution_result {
         Ok(Some(resolved_file)) => {
             // End file resolution span with success attributes
-            if let Some(span_key) = file_resolve_span_key {
-                ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
-                    key: Cow::Owned(span_key),
-                    name: Cow::Borrowed("ferron.pipeline.file_resolve"),
-                    error: None,
-                    attributes: vec![
+            if let Some(span) = file_resolve_span {
+                span.end(
+                    ctx,
+                    None,
+                    vec![
                         (
                             "ferron.file_resolve.outcome",
                             TraceAttributeValue::StaticStr("resolved"),
@@ -175,77 +170,15 @@ pub(super) async fn execute_http_file_pipeline(
                             ),
                         ),
                     ],
-                    control_plane_metadata: control_plane_metadata.clone(),
-                }));
+                );
             }
 
             // Check trailing slash redirection if resolved file is a directory,
             // or if it's an index file (which would be in a directory, just not in the URL)
-            if resolved_file.metadata.is_dir() || resolved_file.is_index_file {
-                let trailing_slash_redirect_enabled = ctx
-                    .configuration
-                    .get_value("trailing_slash_redirect", false)
-                    .map(|v| v.as_boolean())
-                    .unwrap_or(Some(true))
-                    .unwrap_or(true);
-
-                if trailing_slash_redirect_enabled && !request_path.ends_with('/') {
-                    let redirect_path = format!("{request_path}/");
-                    let uri = match ctx.req.as_ref() {
-                        Some(req) => {
-                            let mut uri_parts = req.uri().clone().into_parts();
-                            if let Some(path_and_query) = &uri_parts.path_and_query {
-                                let new_path_and_query = format!(
-                                    "{redirect_path}{}",
-                                    if let Some(q) = path_and_query.query() {
-                                        format!("?{q}")
-                                    } else {
-                                        String::new()
-                                    }
-                                );
-                                uri_parts.path_and_query = new_path_and_query.try_into().ok();
-                            }
-                            if uri_parts.path_and_query.is_some() {
-                                http::Uri::from_parts(uri_parts).ok()
-                            } else {
-                                None
-                            }
-                        }
-                        None => None,
-                    };
-
-                    if let Some(redirect_uri) = uri {
-                        ctx.res = Some(HttpResponse::Custom(
-                            http::Response::builder()
-                                .status(http::StatusCode::MOVED_PERMANENTLY)
-                                .header(http::header::LOCATION, redirect_uri.to_string())
-                                .body(
-                                    http_body_util::Empty::<bytes::Bytes>::new()
-                                        .map_err(|_| unreachable!())
-                                        .boxed_unsync(),
-                                )
-                                .expect("failed to build redirect response"),
-                        ));
-                        ctx.events.emit(Event::Metric(MetricEvent {
-                            name: "ferron.http.server.redirects",
-                            attributes: vec![
-                                ("http.response.status_code", MetricAttributeValue::I64(301)),
-                                (
-                                    "ferron.http.redirect.reason",
-                                    MetricAttributeValue::StaticStr("trailing_slash"),
-                                ),
-                            ],
-                            ty: MetricType::Counter,
-                            value: MetricValue::U64(1),
-                            unit: Some("{redirect}"),
-                            description: Some("Number of HTTP redirects emitted by the server."),
-                            trace_context: ferron_http::trace_context::current_event_trace_context(
-                                ctx,
-                            ),
-                        }));
-                        return Ok(());
-                    }
-                }
+            if (resolved_file.metadata.is_dir() || resolved_file.is_index_file)
+                && redirect_to_trailing_slash(ctx, &request_path)
+            {
+                return Ok(());
             }
 
             apply_resolved_file_to_context(
@@ -261,49 +194,25 @@ pub(super) async fn execute_http_file_pipeline(
         }
         Ok(None) => {
             // File not found...
-            if let Some(span_key) = file_resolve_span_key {
-                ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
-                    key: Cow::Owned(span_key),
-                    name: Cow::Borrowed("ferron.pipeline.file_resolve"),
-                    error: None,
-                    attributes: vec![(
+            if let Some(span) = file_resolve_span {
+                span.end(
+                    ctx,
+                    None,
+                    vec![(
                         "ferron.file_resolve.outcome",
                         TraceAttributeValue::StaticStr("not_found"),
                     )],
-                    control_plane_metadata: control_plane_metadata.clone(),
-                }));
+                );
             }
             Ok(())
         }
         Err(error) => {
-            let (outcome, last_candidate) = match &error {
-                FilePipelineExecutionError::Forbidden {
-                    last_candidate_path,
-                    ..
-                } => ("forbidden", last_candidate_path.clone()),
-                FilePipelineExecutionError::BadRequest { .. } => ("bad_request", None),
-                FilePipelineExecutionError::Io(_) => ("error", None),
-                _ => ("error", None),
-            };
-
-            if let Some(span_key) = file_resolve_span_key {
-                let mut attrs = vec![(
-                    "ferron.file_resolve.outcome",
-                    TraceAttributeValue::StaticStr(outcome),
-                )];
-                if let Some(ref candidate) = last_candidate {
-                    attrs.push((
-                        "ferron.file_resolve.last_candidate_path",
-                        TraceAttributeValue::String(candidate.clone()),
-                    ));
-                }
-                ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
-                    key: Cow::Owned(span_key),
-                    name: Cow::Borrowed("ferron.pipeline.file_resolve"),
-                    error: Some(error.to_string()),
-                    attributes: attrs,
-                    control_plane_metadata: control_plane_metadata.clone(),
-                }));
+            if let Some(span) = file_resolve_span {
+                span.end(
+                    ctx,
+                    Some(error.to_string()),
+                    resolution_error_span_attributes(&error),
+                );
             }
 
             // Inject access log fields for the resolution error
@@ -312,6 +221,158 @@ pub(super) async fn execute_http_file_pipeline(
             Err(error)
         }
     }
+}
+
+/// End attributes of the `ferron.pipeline.file_resolve` span for a failed
+/// resolution.
+fn resolution_error_span_attributes(
+    error: &FilePipelineExecutionError,
+) -> Vec<(&'static str, TraceAttributeValue)> {
+    let (outcome, last_candidate) = match error {
+        FilePipelineExecutionError::Forbidden {
+            last_candidate_path,
+            ..
+        } => ("forbidden", last_candidate_path.clone()),
+        FilePipelineExecutionError::BadRequest { .. } => ("bad_request", None),
+        FilePipelineExecutionError::Io(_)
+        | FilePipelineExecutionError::Timeout
+        | FilePipelineExecutionError::Pipeline(_) => ("error", None),
+    };
+    let mut attrs = vec![(
+        "ferron.file_resolve.outcome",
+        TraceAttributeValue::StaticStr(outcome),
+    )];
+    if let Some(candidate) = last_candidate {
+        attrs.push((
+            "ferron.file_resolve.last_candidate_path",
+            TraceAttributeValue::String(candidate),
+        ));
+    }
+    attrs
+}
+
+/// An open `ferron.pipeline.file_resolve` span.
+struct FileResolveSpan {
+    key: String,
+    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+}
+
+impl FileResolveSpan {
+    fn end(
+        self,
+        ctx: &HttpContext,
+        error: Option<String>,
+        attributes: Vec<(&'static str, TraceAttributeValue)>,
+    ) {
+        ctx.events.emit(Event::Trace(TraceEvent::EndSpan {
+            key: Cow::Owned(self.key),
+            name: Cow::Borrowed("ferron.pipeline.file_resolve"),
+            error,
+            attributes,
+            control_plane_metadata: self.control_plane_metadata,
+        }));
+    }
+}
+
+/// Starts the `ferron.pipeline.file_resolve` span and returns its key.
+fn start_file_resolve_span(
+    ctx: &HttpContext,
+    parent_span_key: Option<&str>,
+    request_path: &str,
+    root_path: &Path,
+    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+) -> String {
+    let key = super::observability::next_span_key("file_resolve");
+    ctx.events.emit(Event::Trace(TraceEvent::StartSpan {
+        key: Cow::Owned(key.clone()),
+        name: Cow::Borrowed("ferron.pipeline.file_resolve"),
+        parent: parent_span_key.map(|k| Parent::ByKey(k.to_string())),
+        trace_context: None,
+        builder_attributes: vec![],
+        attributes: vec![
+            (
+                "ferron.file_resolve.request_path",
+                TraceAttributeValue::String(request_path.to_string()),
+            ),
+            (
+                "ferron.file_resolve.root_path",
+                TraceAttributeValue::String(root_path.to_string_lossy().into_owned()),
+            ),
+        ],
+        links: vec![],
+        control_plane_metadata,
+    }));
+    key
+}
+
+/// Sets a 301 redirect to `request_path` with a trailing slash, keeping the
+/// query, when `trailing_slash_redirect` is enabled (the default) and the
+/// path has no trailing slash. Returns whether the redirect was set.
+fn redirect_to_trailing_slash(ctx: &mut HttpContext, request_path: &str) -> bool {
+    let trailing_slash_redirect_enabled = ctx
+        .configuration
+        .get_value("trailing_slash_redirect", false)
+        .map_or(
+            Some(true),
+            ferron_core::config::ServerConfigurationValue::as_boolean,
+        )
+        .unwrap_or(true);
+
+    if !trailing_slash_redirect_enabled || request_path.ends_with('/') {
+        return false;
+    }
+    let redirect_path = format!("{request_path}/");
+    let uri = ctx.req.as_ref().and_then(|req| {
+        let mut uri_parts = req.uri().clone().into_parts();
+        if let Some(path_and_query) = &uri_parts.path_and_query {
+            let new_path_and_query = format!(
+                "{redirect_path}{}",
+                path_and_query
+                    .query()
+                    .map_or_else(String::new, |q| format!("?{q}"))
+            );
+            uri_parts.path_and_query = new_path_and_query.try_into().ok();
+        }
+        if uri_parts.path_and_query.is_some() {
+            http::Uri::from_parts(uri_parts).ok()
+        } else {
+            None
+        }
+    });
+
+    let Some(redirect_uri) = uri else {
+        return false;
+    };
+    let Ok(response) = http::Response::builder()
+        .status(http::StatusCode::MOVED_PERMANENTLY)
+        .header(http::header::LOCATION, redirect_uri.to_string())
+        .body(
+            http_body_util::Empty::<bytes::Bytes>::new()
+                .map_err(|e| match e {})
+                .boxed_unsync(),
+        )
+    else {
+        // The status and a `Uri` rendered as `Location` are always valid, so
+        // this is not reached; without a response the request is served as is.
+        return false;
+    };
+    ctx.res = Some(HttpResponse::Custom(response));
+    ctx.events.emit(Event::Metric(MetricEvent {
+        name: "ferron.http.server.redirects",
+        attributes: vec![
+            ("http.response.status_code", MetricAttributeValue::I64(301)),
+            (
+                "ferron.http.redirect.reason",
+                MetricAttributeValue::StaticStr("trailing_slash"),
+            ),
+        ],
+        ty: MetricType::Counter,
+        value: MetricValue::U64(1),
+        unit: Some("{redirect}"),
+        description: Some("Number of HTTP redirects emitted by the server."),
+        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+    }));
+    true
 }
 
 fn inject_resolution_error_fields(
@@ -372,10 +433,14 @@ fn inject_resolution_error_fields(
                 CustomAccessLogField::String("error".into()),
             );
         }
-        _ => {}
+        FilePipelineExecutionError::Timeout | FilePipelineExecutionError::Pipeline(_) => {}
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
 async fn apply_resolved_file_to_context(
     ctx: &mut HttpContext,
     resolved_file: ResolvedHttpFile,
@@ -393,7 +458,7 @@ async fn apply_resolved_file_to_context(
     } else {
         ctx.variables.insert(
             ferron_http::variables::var::REQUEST_PATH_INFO.into(),
-            "".into(),
+            String::new(),
         );
     }
 
@@ -501,19 +566,58 @@ fn resolve_index_files(ctx: &HttpContext) -> Vec<String> {
 fn resolve_disable_symlinks(ctx: &HttpContext) -> Result<SymlinkMode, FilePipelineExecutionError> {
     let value = ctx.configuration.get_entry("disable_symlinks", false);
 
-    if let Some(s) = value.map(|v| {
-        v.args
-            .first()
-            .unwrap_or(&ServerConfigurationValue::Boolean(true, None))
-    }) {
-        SymlinkMode::from_config_value(s).map_err(|e| {
-            FilePipelineExecutionError::Io(io::Error::new(io::ErrorKind::InvalidInput, e))
+    value
+        .map(|v| {
+            v.args
+                .first()
+                .unwrap_or(&ServerConfigurationValue::Boolean(true, None))
+        })
+        .map_or(Ok(SymlinkMode::On), |s| {
+            SymlinkMode::from_config_value(s).map_err(|e| {
+                FilePipelineExecutionError::Io(io::Error::new(io::ErrorKind::InvalidInput, e))
+            })
+        })
+}
+
+/// Maps an error from opening or inspecting `candidate_path` to the
+/// resolution result: not found is no file, permission denied is forbidden,
+/// an invalid file name is a bad request, anything else is an I/O error.
+fn candidate_error(
+    error: io::Error,
+    request_path: &str,
+    candidate_path: &Path,
+) -> Result<Option<ResolvedHttpFile>, FilePipelineExecutionError> {
+    let kind = error.kind();
+    if kind == io::ErrorKind::NotFound {
+        Ok(None)
+    } else if kind == io::ErrorKind::PermissionDenied {
+        Err(FilePipelineExecutionError::Forbidden {
+            request_path: request_path.to_string(),
+            last_candidate_path: Some(candidate_path.to_string_lossy().into_owned()),
+        })
+    } else if kind == io::ErrorKind::InvalidFilename {
+        Err(FilePipelineExecutionError::BadRequest {
+            request_path: request_path.to_string(),
         })
     } else {
-        Ok(SymlinkMode::On)
+        Err(FilePipelineExecutionError::Io(error))
     }
 }
 
+/// Resolves `request_path` under `root_path` to a file, trying shorter
+/// prefixes of the path while a component is not a directory (the rest
+/// becomes `PATH_INFO`), and the index files for a directory.
+///
+/// # Errors
+///
+/// Returns [`FilePipelineExecutionError::Forbidden`] for a path that escapes
+/// the root or is not readable, [`FilePipelineExecutionError::BadRequest`]
+/// for an invalid file name, and [`FilePipelineExecutionError::Io`] for other
+/// I/O errors.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
 async fn resolve_http_file_target(
     root_path: &Path,
     request_path: &str,
@@ -529,10 +633,17 @@ async fn resolve_http_file_target(
     let trailing_slash = request_path.ends_with('/') && request_path != "/";
 
     loop {
-        let candidate_path = build_candidate_path(root_path, &request_segments[..candidate_depth])
-            .ok_or_else(|| FilePipelineExecutionError::Forbidden {
-                request_path: request_path.to_string(),
-                last_candidate_path: None,
+        // `candidate_depth` only decreases from the segment count, so the
+        // split always succeeds.
+        let (candidate_segments, path_info_segments) = request_segments
+            .split_at_checked(candidate_depth)
+            .unwrap_or((&request_segments, &[]));
+        let candidate_path =
+            build_candidate_path(root_path, candidate_segments).ok_or_else(|| {
+                FilePipelineExecutionError::Forbidden {
+                    request_path: request_path.to_string(),
+                    last_candidate_path: None,
+                }
             })?;
 
         // Optimization inspired by NGINX (kernel caching data)
@@ -552,83 +663,54 @@ async fn resolve_http_file_target(
             }
         }
 
-        let reused_file =
-            match ReusedFile::open_with_symlink_mode(&candidate_path, root_path, disable_symlinks)
+        let opened =
+            ReusedFile::open_with_symlink_mode(&candidate_path, root_path, disable_symlinks)
                 .await
-            {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                    return Err(FilePipelineExecutionError::Forbidden {
-                        request_path: request_path.to_string(),
-                        last_candidate_path: Some(candidate_path.to_string_lossy().into_owned()),
-                    })
-                }
-                Err(error) if error.kind() == io::ErrorKind::InvalidFilename => {
-                    return Err(FilePipelineExecutionError::BadRequest {
-                        request_path: request_path.to_string(),
-                    })
-                }
-                Err(error) if is_not_directory_like(&error) && candidate_depth > 0 => {
-                    candidate_depth -= 1;
-                    continue;
-                }
-                Err(error) => return Err(FilePipelineExecutionError::Io(error)),
-            };
-        match reused_file.metadata() {
-            Ok(metadata) => {
-                if metadata.is_dir() {
-                    if let Some(index_files) = index_files {
-                        if let Some(index_file) = try_resolve_index_files(
-                            &candidate_path,
-                            &index_files[1..],
-                            root_path,
-                            disable_symlinks,
-                            request_path,
-                        )
-                        .await?
-                        {
-                            let mut resolved_file = index_file;
-                            resolved_file.etag = resolved_file.compute_etag();
-                            return Ok(Some(resolved_file));
-                        }
-                    }
-                }
-
-                let mut resolved = ResolvedHttpFile {
-                    metadata,
-                    file_path: candidate_path,
-                    path_info: build_path_info(
-                        &request_segments[candidate_depth..],
-                        trailing_slash,
-                    ),
-                    etag: String::new(),
-                    file: reused_file,
-                    is_index_file: false,
-                };
-                resolved.etag = resolved.compute_etag();
-                return Ok(Some(resolved));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                return Err(FilePipelineExecutionError::Forbidden {
-                    request_path: request_path.to_string(),
-                    last_candidate_path: Some(candidate_path.to_string_lossy().into_owned()),
-                })
-            }
-            Err(error) if error.kind() == io::ErrorKind::InvalidFilename => {
-                return Err(FilePipelineExecutionError::BadRequest {
-                    request_path: request_path.to_string(),
-                })
-            }
+                .and_then(|file| file.metadata().map(|metadata| (file, metadata)));
+        let (reused_file, metadata) = match opened {
+            Ok(opened) => opened,
             Err(error) if is_not_directory_like(&error) && candidate_depth > 0 => {
                 candidate_depth -= 1;
+                continue;
             }
-            Err(error) => return Err(FilePipelineExecutionError::Io(error)),
+            Err(error) => return candidate_error(error, request_path, &candidate_path),
+        };
+
+        if metadata.is_dir() {
+            if let Some(index_files) = index_files {
+                if let Some(index_file) = try_resolve_index_files(
+                    &candidate_path,
+                    index_files.get(1..).unwrap_or_default(),
+                    root_path,
+                    disable_symlinks,
+                    request_path,
+                )
+                .await?
+                {
+                    let mut resolved_file = index_file;
+                    resolved_file.etag = resolved_file.compute_etag();
+                    return Ok(Some(resolved_file));
+                }
+            }
         }
+
+        let mut resolved = ResolvedHttpFile {
+            metadata,
+            file_path: candidate_path,
+            path_info: build_path_info(path_info_segments, trailing_slash),
+            etag: String::new(),
+            file: reused_file,
+            is_index_file: false,
+        };
+        resolved.etag = resolved.compute_etag();
+        return Ok(Some(resolved));
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
 async fn try_resolve_index_files(
     directory: &Path,
     index_files: &[String],
@@ -659,20 +741,16 @@ async fn try_resolve_index_files(
                     return Err(FilePipelineExecutionError::Io(error));
                 }
             };
-        match reused_file.metadata() {
-            Ok(metadata) if metadata.is_file() => {
-                return Ok(Some(ResolvedHttpFile {
-                    metadata,
-                    file_path: index_path,
-                    path_info: None,
-                    etag: String::new(),
-                    file: reused_file,
-                    is_index_file: true,
-                }));
+        let metadata = match reused_file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
             }
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return Err(FilePipelineExecutionError::Forbidden {
                     request_path: request_path.to_string(),
@@ -682,6 +760,16 @@ async fn try_resolve_index_files(
             Err(error) => {
                 return Err(FilePipelineExecutionError::Io(error));
             }
+        };
+        if metadata.is_file() {
+            return Ok(Some(ResolvedHttpFile {
+                metadata,
+                file_path: index_path,
+                path_info: None,
+                etag: String::new(),
+                file: reused_file,
+                is_index_file: true,
+            }));
         }
     }
 
@@ -758,30 +846,22 @@ pub(super) fn strip_matched_path_prefix(
         return Some(path_and_query.clone());
     }
 
-    let path = path_and_query.path();
-    let path_bytes = path.as_bytes();
-    let mut offset = 0;
-
+    // `rest` is the path after the segments stripped so far; it is empty or
+    // starts with `/`.
+    let mut rest = path_and_query.path();
     for _ in 0..matched_segments {
-        if offset >= path_bytes.len() || path_bytes[offset] != b'/' {
-            return None;
-        }
-        offset += 1;
-        while offset < path_bytes.len() && path_bytes[offset] != b'/' {
-            offset += 1;
-        }
+        let after_slash = rest.strip_prefix('/')?;
+        rest = after_slash
+            .find('/')
+            .and_then(|next_slash| after_slash.get(next_slash..))
+            .unwrap_or("");
     }
 
-    let stripped_path = if offset >= path.len() {
-        "/"
-    } else {
-        &path[offset..]
-    };
-    let stripped_path_and_query = if let Some(query) = path_and_query.query() {
-        format!("{stripped_path}?{query}")
-    } else {
-        stripped_path.to_string()
-    };
+    let stripped_path = if rest.is_empty() { "/" } else { rest };
+    let stripped_path_and_query = path_and_query.query().map_or_else(
+        || stripped_path.to_string(),
+        |query| format!("{stripped_path}?{query}"),
+    );
 
     stripped_path_and_query.try_into().ok()
 }
@@ -827,7 +907,8 @@ mod tests {
 
     impl Drop for TestDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+            // Best-effort cleanup; a leftover temp directory does not fail a test.
+            let _cleanup_result = std::fs::remove_dir_all(&self.path);
         }
     }
 

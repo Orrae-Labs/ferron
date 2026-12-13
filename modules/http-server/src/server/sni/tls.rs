@@ -4,7 +4,7 @@ use rustls::sign::CertifiedKey;
 use std::sync::Arc;
 
 /// The type for the SNI resolver lock, which is a vector of tuples containing the hostname and the corresponding certificate resolver.
-pub type SniResolverLock = HostnameRadixTree<Arc<dyn ResolvesServerCert>>;
+type SniResolverLock = HostnameRadixTree<Arc<dyn ResolvesServerCert>>;
 
 /// Custom SNI resolver, consisting of multiple resolvers
 #[derive(Debug)]
@@ -13,8 +13,15 @@ pub struct CustomSniResolver {
     resolvers: SniResolverLock,
 }
 
+impl Default for CustomSniResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CustomSniResolver {
     /// Creates a custom SNI resolver
+    #[must_use]
     pub fn new() -> Self {
         Self {
             fallback_resolver: None,
@@ -29,7 +36,7 @@ impl CustomSniResolver {
 
     /// Loads a host certificate resolver for a specific host
     pub fn load_host_resolver(&mut self, host: &str, resolver: Arc<dyn ResolvesServerCert>) {
-        self.resolvers.insert(host.to_string(), resolver);
+        self.resolvers.insert(host, resolver);
     }
 }
 

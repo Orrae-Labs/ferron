@@ -2,23 +2,22 @@ use ferron_http::format_page;
 use ferron_http::util::anti_xss::anti_xss;
 
 /// Generates a default error page
+#[must_use]
 pub fn generate_default_error_page(
     status_code: http::StatusCode,
     server_administrator_email: Option<&str>,
     trace_id: Option<&str>,
 ) -> String {
-    let status_code_name = match status_code.canonical_reason() {
-        Some(reason) => format!("{} {}", status_code.as_u16(), reason),
-        None => format!("{}", status_code.as_u16()),
-    };
+    let status_code_name = status_code.canonical_reason().map_or_else(
+        || format!("{}", status_code.as_u16()),
+        |reason| format!("{} {}", status_code.as_u16(), reason),
+    );
 
     let error_500 = format!(
         "The server encountered an unexpected error. \
       You may need to contact the server administrator{} to resolve the error.",
-        match server_administrator_email {
-            Some(email_address) => format!(" at {email_address}"),
-            None => String::from(""),
-        }
+        server_administrator_email
+            .map_or_else(String::new, |email_address| format!(" at {email_address}"))
     );
     let status_code_description = match status_code.as_u16() {
     200 => "The request was successful!",
@@ -95,7 +94,7 @@ pub fn generate_default_error_page(
             status_code.as_u16(),
             status_code
                 .canonical_reason()
-                .map_or("".to_string(), |r| format!(
+                .map_or_else(String::new, |r| format!(
                     "<span class=\"error-message\">{}</span>",
                     anti_xss(r)
                 )),

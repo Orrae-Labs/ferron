@@ -7,7 +7,7 @@ use crate::server::sni::HostnameRadixTree;
 /// A simpler, hostname-centric radix tree used for TLS resolver lookups.
 ///
 /// This struct implements the public API previously provided by the compressed
-/// RadixTree but internally delegates hostname matching to
+/// `RadixTree` but internally delegates hostname matching to
 /// `HostnameRadixTree` and keeps IP-only and IP+hostname maps to ensure exact
 /// semantics: an ip+hostname entry only matches that exact hostname (or its
 /// wildcard), and will not be returned for subdomains unless a wildcard was
@@ -23,7 +23,8 @@ pub struct RadixTree<T> {
 impl<T: Clone> RadixTree<T> {
     /// Create a new empty tree
     #[inline]
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             root_data: None,
             ip_map: BTreeMap::new(),
@@ -53,17 +54,14 @@ impl<T: Clone> RadixTree<T> {
     /// Inserts data for a hostname (with optional wildcard).
     #[inline]
     pub fn insert_hostname(&mut self, hostname: &str, data: T) {
-        self.host_tree.insert(hostname.to_string(), data);
+        self.host_tree.insert(hostname, data);
     }
 
     /// Inserts data for both an IP address and hostname.
     #[inline]
     pub fn insert_ip_and_hostname(&mut self, ip: IpAddr, hostname: &str, data: T) {
-        let tree = self
-            .ip_host_trees
-            .entry(ip.to_canonical())
-            .or_insert_with(HostnameRadixTree::new);
-        tree.insert(hostname.to_string(), data);
+        let tree = self.ip_host_trees.entry(ip.to_canonical()).or_default();
+        tree.insert(hostname, data);
     }
 
     /// Looks up data by IP address.
@@ -128,12 +126,9 @@ mod tests {
     #[test]
     fn test_insert_and_lookup_ip() {
         let mut tree = RadixTree::new();
-        tree.insert_ip(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            "127-resolver".to_string(),
-        );
+        tree.insert_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), "127-resolver".to_string());
 
-        let found = tree.lookup_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+        let found = tree.lookup_ip(IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert!(found.is_some());
         assert_eq!(found.unwrap(), "127-resolver");
 
@@ -180,15 +175,10 @@ mod tests {
     fn test_mixed_ip_and_hostname() {
         let mut tree = RadixTree::new();
 
-        tree.insert_ip(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            "ip-127".to_string(),
-        );
+        tree.insert_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), "ip-127".to_string());
         tree.insert_hostname("localhost", "localhost".to_string());
 
-        assert!(tree
-            .lookup_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)))
-            .is_some());
+        assert!(tree.lookup_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)).is_some());
         assert!(tree.lookup_hostname("localhost").is_some());
     }
 
@@ -208,7 +198,7 @@ mod tests {
     #[test]
     fn test_insert_ip_and_hostname() {
         let mut tree = RadixTree::new();
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         tree.insert_ip_and_hostname(ip, "localhost", "combined".to_string());
 
         let found = tree.lookup_ip_and_hostname(ip, "localhost");
@@ -225,7 +215,7 @@ mod tests {
     #[test]
     fn test_ip_and_hostname_with_wildcard() {
         let mut tree = RadixTree::new();
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         tree.insert_ip_and_hostname(ip, "*.example.com", "wildcard".to_string());
 
         let found = tree.lookup_ip_and_hostname(ip, "sub.example.com");
@@ -236,7 +226,7 @@ mod tests {
     #[test]
     fn test_ip_and_hostname_without_wildcard() {
         let mut tree = RadixTree::new();
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         tree.insert_ip_and_hostname(ip, "example.com", "exact".to_string());
 
         let found = tree.lookup_ip_and_hostname(ip, "example.com");
@@ -310,7 +300,7 @@ mod tests {
         let mut tree = RadixTree::new();
         tree.set_root_data("root-resolver".to_string());
 
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         tree.insert_ip(ip, "specific-resolver".to_string());
 
         let found = tree.lookup_ip(ip);

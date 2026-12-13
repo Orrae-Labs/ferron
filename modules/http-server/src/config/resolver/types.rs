@@ -25,7 +25,7 @@ impl fmt::Display for ResolvedLocationPath {
         let mut parts = Vec::new();
 
         if let Some(ip) = self.ip {
-            parts.push(format!("ip={}", ip));
+            parts.push(format!("ip={ip}"));
         }
 
         if !self.hostname_segments.is_empty() {
@@ -41,7 +41,7 @@ impl fmt::Display for ResolvedLocationPath {
         }
 
         if let Some(error_key) = &self.error_key {
-            parts.push(format!("error={}", error_key));
+            parts.push(format!("error={error_key}"));
         }
 
         if parts.is_empty() {
@@ -64,7 +64,8 @@ pub struct ResolutionResult {
 
 impl ResolutionResult {
     #[inline]
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         configuration: LayeredConfiguration,
         location_path: ResolvedLocationPath,
         has_error_config: bool,

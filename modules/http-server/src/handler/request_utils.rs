@@ -121,7 +121,7 @@ pub(super) fn get_http_nested_boolean(
                 .directives
                 .get(directive)
                 .and_then(|entries| entries.first())
-                .map(|v| v.get_flag())
+                .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
         })
 }
 
@@ -137,19 +137,13 @@ pub(super) fn check_backslash_in_path(raw_path: &str, reject: bool) -> Result<()
         return Err("backslash not allowed in URL path");
     }
 
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'%' && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit()
-        {
-            let h1 = bytes[i + 1].to_ascii_lowercase();
-            let h2 = bytes[i + 2].to_ascii_lowercase();
-            if h1 == b'5' && h2 == b'c' {
-                return Err("percent-encoded backslash not allowed in URL path");
-            }
-            i += 3;
-        } else {
-            i += 1;
-        }
+    // A hex digit is never `%`, so a window that starts with `%` is never in
+    // the middle of another escape.
+    if bytes
+        .windows(3)
+        .any(|window| matches!(window, [b'%', b'5', b'c' | b'C']))
+    {
+        return Err("percent-encoded backslash not allowed in URL path");
     }
 
     Ok(())
@@ -160,7 +154,9 @@ pub(super) fn sanitize_request_url<'a>(
     request: &'a mut HttpRequest,
     decoded_path: &str,
 ) -> Result<Cow<'a, str>, Box<dyn std::error::Error>> {
-    if decoded_path != request.uri().path() {
+    if decoded_path == request.uri().path() {
+        Ok(Cow::Borrowed(request.uri().path()))
+    } else {
         let orig_uri = request.uri().clone();
         let old_path = orig_uri.path().to_owned();
         let mut uri_parts = orig_uri.into_parts();
@@ -172,15 +168,13 @@ pub(super) fn sanitize_request_url<'a>(
                 .path_and_query
                 .as_ref()
                 .and_then(|pq| pq.query())
-                .map_or("".to_string(), |q| format!("?{q}"))
+                .map_or_else(String::new, |q| format!("?{q}"))
         );
 
         uri_parts.path_and_query = Some(new_path_and_query.parse()?);
         let new_uri = http::Uri::from_parts(uri_parts)?;
         *request.uri_mut() = new_uri;
         Ok(Cow::Owned(old_path))
-    } else {
-        Ok(Cow::Borrowed(request.uri().path()))
     }
 }
 
@@ -244,18 +238,38 @@ pub(super) fn emit_error_with_trace(
     }));
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The error a request is answered with, and the state the error pipeline
+/// runs with.
+pub(super) struct ErrorPipelineInput<'a> {
+    pub(super) error_code: u16,
+    pub(super) headers: Option<HeaderMap>,
+    pub(super) configuration: LayeredConfiguration,
+    pub(super) trace_context: Option<ferron_http::trace_context::TraceContext>,
+    pub(super) parent_span_key: Option<&'a str>,
+    pub(super) control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
+    pub(super) variables: FxHashMap<String, String>,
+}
+
+/// Runs the error pipeline for `input` and returns the response it built, if
+/// any. A pipeline error is logged and yields `None`.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 pub(super) async fn execute_error_pipeline(
     error_pipeline: &Pipeline<HttpErrorContext>,
-    error_code: u16,
-    headers: Option<HeaderMap>,
-    configuration: LayeredConfiguration,
-    trace_context: Option<ferron_http::trace_context::TraceContext>,
     events: &CompositeEventSink,
-    parent_span_key: Option<&str>,
-    control_plane_metadata: Option<Arc<std::collections::BTreeMap<String, String>>>,
-    variables: FxHashMap<String, String>,
+    input: ErrorPipelineInput<'_>,
 ) -> Option<Response<ResponseBody>> {
+    let ErrorPipelineInput {
+        error_code,
+        headers,
+        configuration,
+        trace_context,
+        parent_span_key,
+        control_plane_metadata,
+        variables,
+    } = input;
     let has_traces = events.has_trace_sinks();
     let span_key = has_traces.then(|| {
         format!(
@@ -273,7 +287,7 @@ pub(super) async fn execute_error_pipeline(
             builder_attributes: vec![],
             attributes: vec![(
                 "http.response.status_code",
-                TraceAttributeValue::I64(error_code as i64),
+                TraceAttributeValue::I64(i64::from(error_code)),
             )],
             links: vec![],
             control_plane_metadata: control_plane_metadata.clone(),
@@ -314,16 +328,23 @@ pub(super) async fn execute_error_pipeline(
 #[inline]
 pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: Option<u16>) {
     if let Some(http3_alt_port) = http3_alt_port {
-        if let Ok(header_value) = match headers.get(http::header::ALT_SVC) {
-            Some(value) => {
+        if let Ok(header_value) = headers.get(http::header::ALT_SVC).map_or_else(
+            || {
+                HeaderValue::from_bytes(
+                    format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"").as_bytes(),
+                )
+            },
+            |value| {
                 let header_value_old = String::from_utf8_lossy(value.as_bytes());
                 let header_value_new =
                     format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"");
 
-                if header_value_old != header_value_new {
+                if header_value_old == header_value_new {
+                    HeaderValue::from_bytes(header_value_new.as_bytes())
+                } else {
                     let header_value_old_sanitized = header_value_old
-                        .split(",")
-                        .map(|v| v.trim())
+                        .split(',')
+                        .map(str::trim)
                         .filter(|v| !v.starts_with("h3=") && !v.starts_with("h3-29="))
                         .collect::<Vec<_>>()
                         .join(", ");
@@ -334,14 +355,9 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: 
                             format!("{header_value_old_sanitized}, {header_value_new}").as_bytes(),
                         )
                     }
-                } else {
-                    HeaderValue::from_bytes(header_value_new.as_bytes())
                 }
-            }
-            None => HeaderValue::from_bytes(
-                format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"").as_bytes(),
-            ),
-        } {
+            },
+        ) {
             headers.insert(http::header::ALT_SVC, header_value);
         }
     }
@@ -349,7 +365,7 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: 
 
 /// Convert control plane span link configs into `SpanLink` instances for trace events.
 pub(super) fn convert_control_plane_span_links(
-    span_links: &Option<Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
+    span_links: Option<&Arc<Vec<ferron_observability::control_plane::SpanLinkConfig>>>,
 ) -> Vec<SpanLink> {
     let Some(links) = span_links else {
         return Vec::new();
@@ -379,6 +395,7 @@ pub struct ActiveRequestGuard<'a> {
 
 impl<'a> ActiveRequestGuard<'a> {
     #[inline]
+    #[must_use]
     pub fn new(
         attrs: Vec<(&'static str, MetricAttributeValue)>,
         trace_ctx: Option<EventTraceContext>,
@@ -401,7 +418,7 @@ impl<'a> ActiveRequestGuard<'a> {
     }
 }
 
-impl<'a> Drop for ActiveRequestGuard<'a> {
+impl Drop for ActiveRequestGuard<'_> {
     #[inline]
     fn drop(&mut self) {
         self.events

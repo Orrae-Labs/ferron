@@ -21,7 +21,7 @@ pub struct ClientIpFromHeaderStage;
 #[async_trait(?Send)]
 impl Stage<HttpContext> for ClientIpFromHeaderStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "client_ip_from_header"
     }
 
@@ -40,9 +40,8 @@ impl Stage<HttpContext> for ClientIpFromHeaderStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let config = match ClientIpFromHeaderConfig::resolve_from_context(ctx) {
-            Some(c) => c,
-            None => return Ok(true),
+        let Some(config) = ClientIpFromHeaderConfig::resolve_from_context(ctx) else {
+            return Ok(true);
         };
 
         let Some(remote) = ctx.remote_address else {

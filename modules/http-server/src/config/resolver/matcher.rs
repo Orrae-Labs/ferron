@@ -12,7 +12,7 @@ use regex::Regex;
 ///
 /// This struct caches compiled regex patterns to avoid recompiling them on every evaluation.
 /// Regexes are compiled at configuration insertion time, not at evaluation time.
-/// Only Regex and NotRegex operations use compiled patterns; other operators work with string values.
+/// Only Regex and `NotRegex` operations use compiled patterns; other operators work with string values.
 #[derive(Debug, Clone)]
 pub struct CompiledMatcherExpr {
     /// The original matcher expression
@@ -24,7 +24,10 @@ pub struct CompiledMatcherExpr {
 impl CompiledMatcherExpr {
     /// Create a new compiled matcher expression, pre-compiling regex if needed
     ///
-    /// Returns `Err` if regex compilation fails at insertion time.
+    /// # Errors
+    ///
+    /// Returns an error naming the pattern if the expression is a
+    /// `Regex`/`NotRegex` operation with a static pattern that does not compile.
     #[inline]
     pub fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, String> {
         let compiled_regex = if matches!(
@@ -45,7 +48,7 @@ impl CompiledMatcherExpr {
             if let Some(pattern) = pattern {
                 match Regex::new(&pattern) {
                     Ok(regex) => Some(Arc::new(regex)),
-                    Err(e) => return Err(format!("Invalid regex pattern '{}': {}", pattern, e)),
+                    Err(e) => return Err(format!("Invalid regex pattern '{pattern}': {e}")),
                 }
             } else {
                 None
@@ -69,9 +72,18 @@ pub fn evaluate_matcher_conditions(exprs: &[CompiledMatcherExpr], ctx: &HttpCont
         .all(|expr| evaluate_matcher_condition(expr, ctx))
 }
 
+/// Whether `left` matches the precompiled regex, or else the right operand
+/// compiled now. `None` when there is no right operand or it does not compile.
+fn regex_matches(compiled: Option<&Regex>, left: &str, right: Option<String>) -> Option<bool> {
+    if let Some(regex) = compiled {
+        return Some(regex.is_match(left));
+    }
+    Regex::new(&right?).ok().map(|regex| regex.is_match(left))
+}
+
 /// Evaluate a single conditional matcher expression with given variables.
 #[inline]
-pub fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &HttpContext) -> bool {
+fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &HttpContext) -> bool {
     let expr = &compiled_expr.expr;
     let left_val = resolve_matcher_operand(&expr.left, ctx);
     let right_val = resolve_matcher_operand(&expr.right, ctx);
@@ -79,38 +91,14 @@ pub fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &Htt
     match &expr.op {
         ServerConfigurationMatcherOperator::Eq => left_val == right_val,
         ServerConfigurationMatcherOperator::NotEq => left_val != right_val,
-        ServerConfigurationMatcherOperator::Regex => {
-            if let Some(left) = left_val {
-                if let Some(regex) = &compiled_expr.compiled_regex {
-                    regex.is_match(&left)
-                } else if let Some(right) = right_val {
-                    match Regex::new(&right) {
-                        Ok(regex) => regex.is_match(&left),
-                        Err(_) => false,
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        ServerConfigurationMatcherOperator::NotRegex => {
-            if let Some(left) = left_val {
-                if let Some(regex) = &compiled_expr.compiled_regex {
-                    !regex.is_match(&left)
-                } else if let Some(right) = right_val {
-                    match Regex::new(&right) {
-                        Ok(regex) => !regex.is_match(&left),
-                        Err(_) => true,
-                    }
-                } else {
-                    true
-                }
-            } else {
-                true
-            }
-        }
+        ServerConfigurationMatcherOperator::Regex => left_val.is_some_and(|left| {
+            regex_matches(compiled_expr.compiled_regex.as_deref(), &left, right_val)
+                .unwrap_or(false)
+        }),
+        ServerConfigurationMatcherOperator::NotRegex => left_val.is_none_or(|left| {
+            !regex_matches(compiled_expr.compiled_regex.as_deref(), &left, right_val)
+                .unwrap_or(false)
+        }),
         ServerConfigurationMatcherOperator::In => {
             // Accept-Language header matching: check if left value is in the parsed Accept-Language header
             if let (Some(left), Some(right)) = (left_val, right_val) {
@@ -123,10 +111,9 @@ pub fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &Htt
                         ferron_http::util::parse_q_value_header::parse_q_value_header(&right);
                     accepted_languages.iter().any(|lang| {
                         lang.eq_ignore_ascii_case(&left)
-                            || lang
-                                .split_once('-')
-                                .map(|(base, _): (&str, &str)| base.eq_ignore_ascii_case(&left))
-                                .unwrap_or(false)
+                            || lang.split_once('-').is_some_and(|(base, _): (&str, &str)| {
+                                base.eq_ignore_ascii_case(&left)
+                            })
                     })
                 } else {
                     // Fallback to simple comma-separated list matching
@@ -143,7 +130,7 @@ pub fn evaluate_matcher_condition(compiled_expr: &CompiledMatcherExpr, ctx: &Htt
 
 /// Resolve the string value of a matcher operand from variables or literals.
 #[inline]
-pub fn resolve_matcher_operand(
+fn resolve_matcher_operand(
     operand: &ServerConfigurationMatcherOperand,
     ctx: &HttpContext,
 ) -> Option<String> {

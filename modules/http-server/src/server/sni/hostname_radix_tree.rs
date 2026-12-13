@@ -5,37 +5,26 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct HostnameRadixTreeMultiKey<'a>(Vec<Cow<'a, str>>);
 
-#[allow(clippy::non_canonical_partial_ord_impl)]
-impl<'a> PartialOrd for HostnameRadixTreeMultiKey<'a> {
+impl PartialOrd for HostnameRadixTreeMultiKey<'_> {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        for i in 0..self.0.len().max(other.0.len()) {
-            let self_element = self.0.get(i);
-            let other_element = other.0.get(i);
-            match (self_element, other_element) {
-                (Some(a), Some(b)) => {
-                    let cmp = a.cmp(b);
-                    if cmp != std::cmp::Ordering::Equal {
-                        return Some(cmp);
-                    }
-                }
-                _ => return None,
-            }
-        }
-        Some(std::cmp::Ordering::Equal)
+        Some(self.cmp(other))
     }
 }
 
-impl<'a> Ord for HostnameRadixTreeMultiKey<'a> {
+impl Ord for HostnameRadixTreeMultiKey<'_> {
+    /// Orders by the first differing label. Keys of different lengths that
+    /// agree on their common prefix compare equal, so a lookup with one label
+    /// finds the child edge that starts with it. This is especially important
+    /// in radix trees with `BTreeMap`s as children.
     #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // The `partial_cmp` method returns `None` if the keys are of different lengths,
-        // but for the `Ord` trait we need to define a total order.
-        // In this case, we can consider keys of different lengths as equal for ordering purposes,
-        // since they will be handled separately in the tree structure.
-        //
-        // This is especially important in radix trees with BTreeMaps as children.
-        self.partial_cmp(other).unwrap_or(std::cmp::Ordering::Equal)
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .map(|(a, b)| a.cmp(b))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
     }
 }
 
@@ -47,7 +36,18 @@ struct HostnameRadixTreeNode<T> {
     /// The wildcard configuration value associated with this node, if any
     pub wildcard_value: Option<T>,
     /// The child nodes of this node
-    pub children: BTreeMap<HostnameRadixTreeMultiKey<'static>, HostnameRadixTreeNode<T>>,
+    pub children: BTreeMap<HostnameRadixTreeMultiKey<'static>, Self>,
+}
+
+impl<T> HostnameRadixTreeNode<T> {
+    /// A node with no values and no children.
+    const fn empty() -> Self {
+        Self {
+            exact_value: None,
+            wildcard_value: None,
+            children: BTreeMap::new(),
+        }
+    }
 }
 
 /// A radix tree for hostname lookups, supporting exact matches and wildcard matches
@@ -56,10 +56,17 @@ pub struct HostnameRadixTree<T> {
     root: HostnameRadixTreeNode<T>,
 }
 
+impl<T> Default for HostnameRadixTree<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> HostnameRadixTree<T> {
     /// Creates a new empty hostname radix tree
     #[inline]
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             root: HostnameRadixTreeNode {
                 exact_value: None,
@@ -71,7 +78,7 @@ impl<T> HostnameRadixTree<T> {
 
     /// Inserts a configuration value into the tree based on the provided key
     #[inline]
-    pub fn insert(&mut self, matcher: String, value: T) {
+    pub fn insert(&mut self, matcher: &str, value: T) {
         let mut key: Vec<Cow<'static, str>> = Vec::new();
         let mut is_wildcard = false;
         for part in matcher.split('.').rev() {
@@ -93,82 +100,66 @@ impl<T> HostnameRadixTree<T> {
         let mut key_iter = key.into_iter();
         let mut key_option = key_iter.next();
         while let Some(key) = key_option.take() {
-            let mut multi_key = HostnameRadixTreeMultiKey(vec![key]);
-            match current_node.children.entry(multi_key) {
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    let entry_key = entry.key();
-                    for i in 1..=entry_key.0.len() {
-                        if i == entry_key.0.len() {
-                            // All keys match, continue with the existing multi-key
-
-                            key_option = key_iter.next();
-                            // Safety: after the current node is changed, we immediately break the inner loop and continue
-                            // the outer loop. Without "unsafe", the borrow checker would not allow us to borrow the entry
-                            // as mutable again in the next iteration of the outer loop.
-                            current_node = unsafe {
-                                std::mem::transmute::<
-                                    &mut HostnameRadixTreeNode<T>,
-                                    &mut HostnameRadixTreeNode<T>,
-                                >(entry.get_mut())
-                            };
-                            break;
-                        }
+            let probe = HostnameRadixTreeMultiKey(vec![key]);
+            // How the labels that follow match the child edge that starts with
+            // `key`: `None` if no edge starts with it, `Some(None)` if they
+            // match the whole edge, `Some(Some(index))` if they diverge (or
+            // run out) at `index`. The edge is only read here; the tree is
+            // changed below, so no borrow of the edge outlives this lookup.
+            let edge_match = current_node
+                .children
+                .get_key_value(&probe)
+                .map(|(edge_key, _)| {
+                    for index in 1..edge_key.0.len() {
                         key_option = key_iter.next();
-                        let mut break_multi_key = false;
-                        if let Some(key) = &key_option {
-                            if key != &entry_key.0[i] {
-                                // Keys differ, break the multi-key and insert a new node
-                                break_multi_key = true;
-                            }
-                        } else {
-                            // No more keys, break the multi-key
-                            break_multi_key = true;
-                        }
-                        if break_multi_key {
-                            // Break the multi-key at index i and insert a new node for the remaining keys
-                            let (mut entry_key, entry_value) = entry.remove_entry();
-                            let entry_key_right =
-                                HostnameRadixTreeMultiKey(entry_key.0.split_off(i));
-                            #[allow(clippy::mutable_key_type)]
-                            let mut new_children = BTreeMap::new();
-                            new_children.insert(entry_key_right, entry_value);
-                            match current_node.children.entry(entry_key) {
-                                std::collections::btree_map::Entry::Occupied(entry) => {
-                                    current_node = entry.into_mut();
-                                }
-                                std::collections::btree_map::Entry::Vacant(entry) => {
-                                    current_node = entry.insert(HostnameRadixTreeNode {
-                                        exact_value: None,
-                                        wildcard_value: None,
-                                        children: new_children,
-                                    });
-                                }
-                            }
-                            break;
+                        if key_option.as_ref() != edge_key.0.get(index) {
+                            return Some(index);
                         }
                     }
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    multi_key = entry.into_key();
+                    key_option = key_iter.next();
+                    None
+                });
 
+            match edge_match {
+                Some(None) => {
+                    // All keys match, continue with the existing multi-key
+                    current_node = current_node
+                        .children
+                        .entry(probe)
+                        .or_insert_with(HostnameRadixTreeNode::empty);
+                }
+                Some(Some(split_index)) => {
+                    // Break the multi-key at the index and insert a new node for the remaining keys
+                    let Some((mut entry_key, entry_value)) =
+                        current_node.children.remove_entry(&probe)
+                    else {
+                        // The edge was found just above, so it is present.
+                        break;
+                    };
+                    let entry_key_right =
+                        HostnameRadixTreeMultiKey(entry_key.0.split_off(split_index));
+                    let mut new_children = BTreeMap::new();
+                    new_children.insert(entry_key_right, entry_value);
+                    current_node = current_node.children.entry(entry_key).or_insert_with(|| {
+                        HostnameRadixTreeNode {
+                            exact_value: None,
+                            wildcard_value: None,
+                            children: new_children,
+                        }
+                    });
+                }
+                None => {
+                    let mut multi_key = probe;
                     key_option = key_iter.next();
                     while let Some(key) = key_option.take() {
                         multi_key.0.push(key);
                         key_option = key_iter.next();
                     }
 
-                    match current_node.children.entry(multi_key) {
-                        std::collections::btree_map::Entry::Occupied(entry) => {
-                            current_node = entry.into_mut();
-                        }
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            current_node = entry.insert(HostnameRadixTreeNode {
-                                exact_value: None,
-                                wildcard_value: None,
-                                children: BTreeMap::new(),
-                            });
-                        }
-                    };
+                    current_node = current_node
+                        .children
+                        .entry(multi_key)
+                        .or_insert_with(HostnameRadixTreeNode::empty);
                 }
             }
         }
@@ -249,7 +240,9 @@ mod tests {
         assert_eq!(a.partial_cmp(&b), Some(std::cmp::Ordering::Equal));
         assert_eq!(a.partial_cmp(&c), Some(std::cmp::Ordering::Less));
         assert_eq!(c.partial_cmp(&a), Some(std::cmp::Ordering::Greater));
-        assert_eq!(a.partial_cmp(&d), None);
+        // `PartialOrd` must agree with `Ord` (std's contract for the pair), so a
+        // key that is a prefix of the other compares equal here too.
+        assert_eq!(a.partial_cmp(&d), Some(std::cmp::Ordering::Equal));
     }
 
     #[test]
@@ -268,7 +261,7 @@ mod tests {
     #[test]
     fn test_hostname_radix_tree_insert_and_get_exact() {
         let mut tree = HostnameRadixTree::new();
-        tree.insert("example.com".to_string(), 42);
+        tree.insert("example.com", 42);
         assert_eq!(tree.get("example.com"), Some(&42));
         assert_eq!(tree.get("test.com"), None);
     }
@@ -276,7 +269,7 @@ mod tests {
     #[test]
     fn test_hostname_radix_tree_insert_and_get_wildcard() {
         let mut tree = HostnameRadixTree::new();
-        tree.insert("*.example.com".to_string(), 42);
+        tree.insert("*.example.com", 42);
         assert_eq!(tree.get("test.example.com"), Some(&42));
         assert_eq!(tree.get("example.com"), None);
     }
@@ -284,8 +277,8 @@ mod tests {
     #[test]
     fn test_hostname_radix_tree_insert_and_get_overlap() {
         let mut tree = HostnameRadixTree::new();
-        tree.insert("example.com".to_string(), 42);
-        tree.insert("*.example.com".to_string(), 100);
+        tree.insert("example.com", 42);
+        tree.insert("*.example.com", 100);
         assert_eq!(tree.get("example.com"), Some(&42));
         assert_eq!(tree.get("test.example.com"), Some(&100));
     }
@@ -293,14 +286,14 @@ mod tests {
     #[test]
     fn test_hostname_radix_tree_insert_and_get_non_existent() {
         let mut tree = HostnameRadixTree::new();
-        tree.insert("example.com".to_string(), 42);
+        tree.insert("example.com", 42);
         assert_eq!(tree.get("nonexistent.com"), None);
     }
 
     #[test]
     fn test_hostname_radix_tree_insert_and_get_empty_key() {
         let mut tree = HostnameRadixTree::new();
-        tree.insert("".to_string(), 42);
+        tree.insert("", 42);
         assert_eq!(tree.get(""), Some(&42));
     }
 }

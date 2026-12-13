@@ -48,6 +48,7 @@ pub fn select_auto_tls_provider(
 }
 
 /// Create a synthetic `tls` directive entry for a specific provider.
+#[must_use]
 pub fn create_synthetic_tls_directive(provider_name: &str) -> ServerConfigurationDirectiveEntry {
     let synthetic_children = ServerConfigurationBlock {
         directives: Arc::new(FxHashMap::from_iter([(
@@ -84,7 +85,7 @@ mod tests {
                 use ferron_core::providers::Provider;
                 struct MockLocalProvider;
                 impl Provider<TlsContext<'static>> for MockLocalProvider {
-                    fn name(&self) -> &str {
+                    fn name(&self) -> &'static str {
                         "local"
                     }
                     fn execute(
@@ -103,7 +104,7 @@ mod tests {
                 use ferron_core::providers::Provider;
                 struct MockAcmeProvider;
                 impl Provider<TlsContext<'static>> for MockAcmeProvider {
-                    fn name(&self) -> &str {
+                    fn name(&self) -> &'static str {
                         "acme"
                     }
                     fn execute(

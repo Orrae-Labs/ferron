@@ -15,7 +15,7 @@ use super::super::prepare::{
     PreparedConfiguration, PreparedHostConfigurationBlock, PreparedHostConfigurationErrorConfig,
     PreparedHostConfigurationMatch, PreparedHostConfigurationMatcher,
 };
-use super::resolver::*;
+use super::three_stage::*;
 use crate::config::prepare::HostConfigs;
 
 fn make_test_context(req: HttpRequest, hostname: &str) -> HttpContext {

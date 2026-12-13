@@ -38,6 +38,7 @@ impl Default for HttpTraceSettings {
 impl HttpTraceSettings {
     /// Build the sampler used by the trace sinks for this host.
     #[inline]
+    #[must_use]
     pub fn sampler(&self) -> TraceSampler {
         TraceSampler::new(&self.sampling)
     }
@@ -47,7 +48,8 @@ impl HttpTraceSettings {
     /// Used to stamp the `sampled` flag on a generated trace context so that
     /// upstream services and access logs agree with what Ferron exports.
     #[inline]
-    pub fn default_sampled(&self) -> bool {
+    #[must_use]
+    pub const fn default_sampled(&self) -> bool {
         !matches!(
             self.sampling.mode,
             ferron_observability::sampler::TraceSamplingMode::AlwaysOff
@@ -60,6 +62,7 @@ impl HttpTraceSettings {
     /// extrapolate counts from partially sampled traces. `None` when the
     /// sampler is not probabilistic or the probability carries no information.
     #[inline]
+    #[must_use]
     pub fn sampling_probability(&self) -> Option<f64> {
         self.sampling.mode.root_probability()
     }

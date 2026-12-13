@@ -8,21 +8,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferron_core::config::{ServerConfigurationInterpolatedStringPart, ServerConfigurationValue};
 use ferron_core::runtime::Runtime;
 use ferron_core::{log_error, log_info, log_warn};
 use ferron_observability::sampler::TraceSampler;
 use ferron_observability::{CompositeEventSink, LogAttributeValue};
-use ferron_tls::observability::{
-    emit_connections_active, emit_handshake_duration, emit_handshake_total,
-};
-use ferron_tls::TlsConnectionParams;
+use ferron_tls::observability::emit_connections_active;
 use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::server::tls_resolve::RadixTree;
 
-use super::common::*;
-use super::native_sockets::*;
+use super::common::{
+    emit_error, normalize_host_for_lookup, resolve_observability_sink,
+    resolve_root_observability_sink, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
+    HttpServerConfig, NoCertResolver,
+};
+use super::native_sockets::{
+    emit_connection_error_metric, handle_http1_connection, handle_http1_connection_zerocopy,
+    handle_http2_connection, record_handshake_success, report_handshake_failure, ConnectionAddr,
+    HandshakeFailure, HttpConnection, NegotiatedTls, DEFAULT_SOCKET_BACKLOG,
+};
 
 #[derive(Clone, Debug)]
 pub struct UnixListenerOptions {
@@ -39,13 +45,21 @@ pub struct UnixListenerHandle {
 }
 
 impl UnixListenerHandle {
+    /// Binds the Unix socket and starts an accept loop for it on every
+    /// primary runtime thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path exists and is not a socket, or when
+    /// creating, binding, listening on or setting the mode of the socket
+    /// fails.
     pub fn new(
-        options: UnixListenerOptions,
+        options: &UnixListenerOptions,
         http3_alt_svc: bool,
-        config: ConfigArcSwap,
+        config: &ConfigArcSwap,
         runtime: &mut Runtime,
     ) -> Result<Self, io::Error> {
-        let std_listener = build_unix_listener(&options)?;
+        let std_listener = build_unix_listener(options)?;
 
         if config.load().tls_resolver.is_some() {
             log_info!("HTTPS server listening on unix:{}", options.path.display());
@@ -54,363 +68,23 @@ impl UnixListenerHandle {
         }
 
         let cancel_token = Arc::new(CancellationToken::new());
-        let config_clone = config;
-        let cancel_token_clone = cancel_token.clone();
-        let path_clone = options.path.clone();
+        let config = config.clone();
+        let task_cancel_token = cancel_token.clone();
+        let path = options.path.clone();
 
         runtime.spawn_primary_task(move || {
-                let new_listener_result = std_listener.try_clone();
-                let cancel_token = cancel_token_clone.clone();
-                let config = config_clone.clone();
-                let unix_path = path_clone.clone();
-                Box::pin(async move {
-                    let Ok(new_listener) = new_listener_result else {
-                        log_error!("Failed to clone Unix listener");
-                        return;
-                    };
-                    let Ok(listener) = zincio::net::UnixListener::from_std(new_listener) else {
-                        log_error!("Failed to convert Unix listener to zincio");
-                        return;
-                    };
-
-                    let mut handle_exhaustion_backoff = Duration::from_millis(10);
-                    loop {
-                        let accept_result = tokio::select! {
-                            res = listener.accept() => res,
-                            _ = cancel_token.cancelled() => {
-                                let _ = std::fs::remove_file(&unix_path);
-                                return;
-                            }
-                        };
-                        let (socket, _addr) = match accept_result {
-                            Ok(v) => {
-                                handle_exhaustion_backoff = Duration::from_millis(10);
-                                v
-                            }
-                            Err(err) => {
-                                let global_observability = resolve_root_observability_sink(
-                                    &config.load().observability_resolver,
-                                    Some(&TraceSampler::new(&config.load().trace_sampling)),
-                                );
-                                emit_error(
-                                    &global_observability,
-                                    format!("Failed to accept Unix connection: {err}"),
-                                    vec![
-                                        ("error.type", LogAttributeValue::String("unix_accept_error".into())),
-                                        ("error.message", LogAttributeValue::String(err.to_string())),
-                                        ("server.address", LogAttributeValue::String(unix_path.display().to_string())),
-                                    ],
-                                );
-                                emit_connection_error_metric(&global_observability, "unix", "accept");
-                                if err.raw_os_error() == Some(24) {
-                                    zincio::time::sleep(handle_exhaustion_backoff).await;
-                                    handle_exhaustion_backoff = handle_exhaustion_backoff.saturating_mul(2);
-                                    if handle_exhaustion_backoff > Duration::from_secs(1) {
-                                        handle_exhaustion_backoff = Duration::from_secs(1);
-                                    }
-                                }
-                                continue;
-                            }
-                        };
-
-                        let Ok(socket) = socket.into_poll() else {
-                            let global_observability = resolve_root_observability_sink(
-                                &config.load().observability_resolver,
-                                Some(&TraceSampler::new(&config.load().trace_sampling)),
-                            );
-                            emit_error(
-                                &global_observability,
-                                "Failed to convert Unix socket to poll-based I/O",
-                                vec![("error.type", LogAttributeValue::String("unix_socket_setup_error".into()))],
-                            );
-                            emit_connection_error_metric(&global_observability, "unix", "socket_setup");
-                            continue;
-                        };
-
-                        let server_config = config.load_full();
-                        let connection_cancel_token = cancel_token.clone();
-                        let unix_path_clone = unix_path.clone();
-                        zincio::spawn_detached(async move {
-                            let _conn_guard = ConnectionCountGuard::new();
-
-                            let ip_observability = resolve_observability_sink(
-                                &server_config.observability_resolver,
-                                None,
-                                None,
-                                &CompositeEventSink::with_sampler(
-                                    vec![],
-                                    Some(TraceSampler::new(&server_config.trace_sampling)),
-                                ),
-                            );
-
-                            if let Some(tls_resolver) = &server_config.tls_resolver {
-                                // TLS over Unix socket
-                                let start_handshake =
-                                    match tokio_rustls::LazyConfigAcceptor::new(Acceptor::default(), socket.into()).await
-                                    {
-                                        Ok(h) => h,
-                                        Err(e) => {
-                                            emit_error(
-                                                &ip_observability,
-                                                format!("Failed to start TLS handshake on unix:{} {e}", unix_path_clone.display()),
-                                                vec![
-                                                    ("error.type", LogAttributeValue::String("unix_tls_handshake_error".into())),
-                                                    ("error.message", LogAttributeValue::String(e.to_string())),
-                                                    ("server.address", LogAttributeValue::String(unix_path_clone.display().to_string())),
-                                                ],
-                                            );
-                                            emit_connection_error_metric(&ip_observability, "unix", "tls_handshake");
-                                            return;
-                                        }
-                                    };
-                                let sni = start_handshake
-                                    .client_hello()
-                                    .server_name()
-                                    .map(ToOwned::to_owned);
-                                let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
-                                let connection_options = resolve_http_connection_options_opt(
-                                    &server_config.http_connection_options_resolver,
-                                    None,
-                                    hinted_hostname.as_deref(),
-                                );
-                                let resolver = match sni.as_deref() {
-                                    Some(sni) => tls_resolver.lookup_hostname(sni),
-                                    None => tls_resolver.root_data(),
-                                };
-                                // Also try ip+hostname variant if ip were Some: for unix ip is None, so lookup above is correct.
-                                // For host-filtered UDS, lookup_hostname is sufficient.
-
-                                if let Some(resolver) = resolver {
-                                    let handshake_start = Instant::now();
-                                    let tls_stream_option = match resolver.handshake(start_handshake).await {
-                                        Ok(s) => s,
-                                        Err(e) => {
-                                            let handshake_duration = handshake_start.elapsed();
-                                            let host = hinted_hostname.clone().unwrap_or_else(|| "_global".to_string());
-                                            let tls_observability = resolve_observability_sink(
-                                                &server_config.observability_resolver,
-                                                None,
-                                                hinted_hostname.as_deref(),
-                                                &ip_observability,
-                                            );
-                                            let mut error_message = format!("Failed to start TLS handshake: {e}");
-                                            let mut attrs = vec![
-                                                ("error.type", LogAttributeValue::String("unix_tls_handshake_error".into())),
-                                                ("error.message", LogAttributeValue::String(e.to_string())),
-                                                ("server.address", LogAttributeValue::String(unix_path_clone.display().to_string())),
-                                            ];
-                                            if e.to_string().to_lowercase().contains("resolve")
-                                                || e.to_string().to_lowercase().contains("resolution")
-                                            {
-                                                if let Some(cause) = resolver.get_tls_background_error() {
-                                                    error_message.push_str(&format!("\nPossible cause: {cause}"));
-                                                    attrs.push(("ferron.error.possible_cause", LogAttributeValue::String(cause)));
-                                                }
-                                            }
-                                            emit_error(&tls_observability, error_message, attrs);
-                                            emit_connection_error_metric(&tls_observability, "unix", "tls_handshake");
-                                            emit_handshake_duration(&tls_observability, &host, handshake_duration, "unknown", "unknown", "error");
-                                            emit_handshake_total(&tls_observability, &host, "error");
-                                            return;
-                                        }
-                                    };
-                                    let handshake_duration = handshake_start.elapsed();
-                                    let host = hinted_hostname.clone().unwrap_or_else(|| "_global".to_string());
-                                    let tls_observability = resolve_observability_sink(
-                                        &server_config.observability_resolver,
-                                        None,
-                                        hinted_hostname.as_deref(),
-                                        &ip_observability,
-                                    );
-                                    if let Some(tls_stream) = tls_stream_option {
-                                        let peer_identity = tls_stream
-                                            .get_ref()
-                                            .1
-                                            .peer_certificates()
-                                            .filter(|c| !c.is_empty())
-                                            .map(|c| c.to_vec());
-                                        let negotiated_protocol = tls_stream
-                                            .get_ref()
-                                            .1
-                                            .alpn_protocol()
-                                            .map(|p| p.to_vec());
-                                        let protocol_version_str = tls_stream
-                                            .get_ref()
-                                            .1
-                                            .protocol_version()
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("unknown")
-                                            .replace('_', ".");
-                                        let cipher_suite_str = tls_stream
-                                            .get_ref()
-                                            .1
-                                            .negotiated_cipher_suite()
-                                            .map(|cs| cs.suite())
-                                            .and_then(|cs| cs.as_str())
-                                            .unwrap_or("unknown")
-                                            .to_string();
-                                        emit_handshake_duration(
-                                            &tls_observability,
-                                            &host,
-                                            handshake_duration,
-                                            &protocol_version_str,
-                                            &cipher_suite_str,
-                                            "success",
-                                        );
-                                        emit_handshake_total(&tls_observability, &host, "success");
-                                        emit_connections_active(&tls_observability, &host, 1);
-                                        let tls_params = TlsConnectionParams {
-                                            protocol_version: protocol_version_str,
-                                            cipher_suite: cipher_suite_str,
-                                        };
-                                        if negotiated_protocol.as_deref() == Some(b"h2".as_slice()) {
-                                            handle_http2_connection(
-                                                tls_stream,
-                                                ConnectionAddr::Unix { unix_socket_path: unix_path_clone.clone() },
-                                                server_config.pipeline.clone(),
-                                                server_config.file_pipeline.clone(),
-                                                server_config.error_pipeline.clone(),
-                                                server_config.config_resolver.clone(),
-                                                hinted_hostname.clone(),
-                                                true,
-                                                server_config.https_port,
-                                                connection_options,
-                                                server_config.observability_resolver.clone(),
-                                                server_config.trace_settings_resolver.clone(),
-                                                tls_observability.clone(),
-                                                (*connection_cancel_token).clone(),
-                                                server_config.reload_token.clone(),
-                                                http3_alt_svc,
-                                                peer_identity,
-                                                Some(tls_params),
-                                            )
-                                            .await;
-                                        } else if connection_options.protocols.http1 {
-                                            handle_http1_connection(
-                                                tls_stream,
-                                                ConnectionAddr::Unix { unix_socket_path: unix_path_clone.clone() },
-                                                server_config.pipeline.clone(),
-                                                server_config.file_pipeline.clone(),
-                                                server_config.error_pipeline.clone(),
-                                                server_config.config_resolver.clone(),
-                                                hinted_hostname.clone(),
-                                                true,
-                                                server_config.https_port,
-                                                connection_options,
-                                                server_config.observability_resolver.clone(),
-                                                server_config.trace_settings_resolver.clone(),
-                                                tls_observability.clone(),
-                                                (*connection_cancel_token).clone(),
-                                                server_config.reload_token.clone(),
-                                                http3_alt_svc,
-                                                peer_identity,
-                                                Some(tls_params),
-                                            )
-                                            .await;
-                                        } else {
-                                            emit_error(
-                                                &tls_observability,
-                                                "TLS connection did not negotiate a supported HTTP protocol",
-                                                vec![("error.type", LogAttributeValue::String("unix_tls_protocol_error".into()))],
-                                            );
-                                        }
-                                        emit_connections_active(&tls_observability, &host, -1);
-                                    }
-                                } else {
-                                    // No resolver for SNI, try anonymous config
-                                    if let Ok(b) = rustls::ServerConfig::builder_with_provider(Arc::new(
-                                        rustls::crypto::aws_lc_rs::default_provider(),
-                                    ))
-                                    .with_safe_default_protocol_versions()
-                                    {
-                                        let tls_config = b.with_no_client_auth().with_cert_resolver(Arc::new(NoCertResolver));
-                                        if let Err(e) = start_handshake.into_stream(Arc::new(tls_config)).await {
-                                            let tls_observability = resolve_observability_sink(
-                                                &server_config.observability_resolver,
-                                                None,
-                                                hinted_hostname.as_deref(),
-                                                &ip_observability,
-                                            );
-                                            emit_error(
-                                                &tls_observability,
-                                                format!("Failed to start TLS handshake: {e}"),
-                                                vec![
-                                                    ("error.type", LogAttributeValue::String("unix_tls_handshake_error".into())),
-                                                    ("error.message", LogAttributeValue::String(e.to_string())),
-                                                    ("server.address", LogAttributeValue::String(unix_path_clone.display().to_string())),
-                                                ],
-                                            );
-                                        }
-                                    }
-                                }
-                            } else {
-                                let connection_options = resolve_http_connection_options_opt(
-                                    &server_config.http_connection_options_resolver,
-                                    None,
-                                    None,
-                                );
-                                if connection_options.protocols.http2_cleartext {
-                                handle_http2_connection(
-                                    socket,
-                                    ConnectionAddr::Unix { unix_socket_path: unix_path_clone.clone() },
-                                    server_config.pipeline.clone(),
-                                    server_config.file_pipeline.clone(),
-                                    server_config.error_pipeline.clone(),
-                                    server_config.config_resolver.clone(),
-                                    None,
-                                    false,
-                                    server_config.https_port,
-                                    connection_options,
-                                    server_config.observability_resolver.clone(),
-                                    server_config.trace_settings_resolver.clone(),
-                                    ip_observability,
-                                    (*connection_cancel_token).clone(),
-                                    server_config.reload_token.clone(),
-                                    http3_alt_svc,
-                                    None,
-                                    None
-                                )
-                                .await;
-                                } else if connection_options.protocols.http1 {
-                                handle_http1_connection_zerocopy(
-                                    socket,
-                                    ConnectionAddr::Unix { unix_socket_path: unix_path_clone.clone() },
-                                    server_config.pipeline.clone(),
-                                    server_config.file_pipeline.clone(),
-                                    server_config.error_pipeline.clone(),
-                                    server_config.config_resolver.clone(),
-                                    None,
-                                    false,
-                                    server_config.https_port,
-                                    connection_options,
-                                    server_config.observability_resolver.clone(),
-                                    server_config.trace_settings_resolver.clone(),
-                                    ip_observability,
-                                    (*connection_cancel_token).clone(),
-                                    server_config.reload_token.clone(),
-                                    http3_alt_svc,
-                                    None
-                                )
-                                .await;
-                                } else {
-                                    emit_error(
-                                        &ip_observability,
-                                        "Unix listener requires HTTP/1.x or h2c support",
-                                        vec![
-                                            ("error.type", LogAttributeValue::String("unix_http1_required".into())),
-                                            ("server.address", LogAttributeValue::String(unix_path_clone.display().to_string())),
-                                        ],
-                                    );
-                                }
-                            }
-                        });
-                    }
-                })
-            });
+            Box::pin(accept_loop(
+                std_listener.try_clone(),
+                task_cancel_token.clone(),
+                config.clone(),
+                path.clone(),
+                http3_alt_svc,
+            ))
+        });
 
         Ok(Self {
             cancel_token,
-            path: options.path,
+            path: options.path.clone(),
         })
     }
 
@@ -421,11 +95,416 @@ impl UnixListenerHandle {
 
 impl Drop for UnixListenerHandle {
     fn drop(&mut self) {
-        // Best-effort removal is done in the spawned task on cancel; also try here
-        let _ = std::fs::remove_file(&self.path);
+        // Best-effort removal is done in the spawned task on cancel; also try here.
+        // The file may already be gone, so a failure is expected and ignored.
+        let _removed = std::fs::remove_file(&self.path);
     }
 }
 
+/// Logs a listener-level error for `unix_path` and counts it in the
+/// connection error metric under `stage`.
+fn report_listener_error(
+    server_config: &HttpServerConfig,
+    message: String,
+    attrs: Vec<(&'static str, LogAttributeValue)>,
+    stage: &'static str,
+) {
+    let observability = resolve_root_observability_sink(
+        &server_config.observability_resolver,
+        Some(&TraceSampler::new(&server_config.trace_sampling)),
+    );
+    emit_error(&observability, message, attrs);
+    emit_connection_error_metric(&observability, "unix", stage);
+}
+
+/// Accepts connections on one primary thread until the listener is
+/// cancelled, then removes the socket file.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn accept_loop(
+    listener: io::Result<std::os::unix::net::UnixListener>,
+    cancel_token: Arc<CancellationToken>,
+    config: ConfigArcSwap,
+    unix_path: PathBuf,
+    http3_alt_svc: bool,
+) {
+    let Ok(new_listener) = listener else {
+        log_error!("Failed to clone Unix listener");
+        return;
+    };
+    let Ok(listener) = zincio::net::UnixListener::from_std(new_listener) else {
+        log_error!("Failed to convert Unix listener to zincio");
+        return;
+    };
+
+    let mut handle_exhaustion_backoff = Duration::from_millis(10);
+    loop {
+        let accept_result = tokio::select! {
+            res = listener.accept() => res,
+            () = cancel_token.cancelled() => {
+                // Another primary thread may have removed the file first.
+                let _removed = std::fs::remove_file(&unix_path);
+                return;
+            }
+        };
+        let socket = match accept_result {
+            Ok((socket, _addr)) => {
+                handle_exhaustion_backoff = Duration::from_millis(10);
+                socket
+            }
+            Err(err) => {
+                report_listener_error(
+                    &config.load(),
+                    format!("Failed to accept Unix connection: {err}"),
+                    vec![
+                        (
+                            "error.type",
+                            LogAttributeValue::String("unix_accept_error".into()),
+                        ),
+                        ("error.message", LogAttributeValue::String(err.to_string())),
+                        (
+                            "server.address",
+                            LogAttributeValue::String(unix_path.display().to_string()),
+                        ),
+                    ],
+                    "accept",
+                );
+                // EMFILE: out of file descriptors. Back off so the loop does
+                // not spin until descriptors are freed.
+                if err.raw_os_error() == Some(24) {
+                    zincio::time::sleep(handle_exhaustion_backoff).await;
+                    handle_exhaustion_backoff = handle_exhaustion_backoff
+                        .saturating_mul(2)
+                        .min(Duration::from_secs(1));
+                }
+                continue;
+            }
+        };
+
+        let Ok(socket) = socket.into_poll() else {
+            report_listener_error(
+                &config.load(),
+                "Failed to convert Unix socket to poll-based I/O".to_string(),
+                vec![(
+                    "error.type",
+                    LogAttributeValue::String("unix_socket_setup_error".into()),
+                )],
+                "socket_setup",
+            );
+            continue;
+        };
+
+        let accepted = AcceptedUnix {
+            server_config: config.load_full(),
+            unix_path: unix_path.clone(),
+            shutdown_token: (*cancel_token).clone(),
+            http3_alt_svc,
+        };
+        zincio::spawn_detached(async move {
+            let _conn_guard = ConnectionCountGuard::new();
+            serve_unix_connection(socket, accepted).await;
+        });
+    }
+}
+
+/// An accepted Unix socket connection.
+struct AcceptedUnix {
+    server_config: Arc<HttpServerConfig>,
+    unix_path: PathBuf,
+    shutdown_token: CancellationToken,
+    http3_alt_svc: bool,
+}
+
+impl AcceptedUnix {
+    fn server_address_attr(&self) -> (&'static str, LogAttributeValue) {
+        (
+            "server.address",
+            LogAttributeValue::String(self.unix_path.display().to_string()),
+        )
+    }
+
+    fn into_connection(
+        self,
+        hinted_hostname: Option<String>,
+        connection_options: HttpConnectionOptions,
+        connection_observability: CompositeEventSink,
+        tls: Option<NegotiatedTls>,
+    ) -> HttpConnection {
+        let encrypted = tls.is_some();
+        let (peer_identity, tls_params) =
+            tls.map_or((None, None), |tls| (tls.peer_identity, Some(tls.params)));
+        HttpConnection {
+            conn_addr: ConnectionAddr::Unix {
+                unix_socket_path: self.unix_path,
+            },
+            server_config: self.server_config,
+            hinted_hostname,
+            encrypted,
+            connection_options,
+            connection_observability,
+            shutdown_token: self.shutdown_token,
+            http3_alt_svc: self.http3_alt_svc,
+            peer_identity,
+            tls_params,
+        }
+    }
+}
+
+/// Serves one accepted Unix connection with TLS (when the server has a TLS
+/// resolver) or cleartext HTTP.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve_unix_connection(socket: zincio::net::PollUnixStream, accepted: AcceptedUnix) {
+    let ip_observability = resolve_observability_sink(
+        &accepted.server_config.observability_resolver,
+        None,
+        None,
+        &CompositeEventSink::with_sampler(
+            vec![],
+            Some(TraceSampler::new(&accepted.server_config.trace_sampling)),
+        ),
+    );
+    if accepted.server_config.tls_resolver.is_some() {
+        serve_tls(socket, accepted, ip_observability).await;
+    } else {
+        serve_cleartext(socket, accepted, ip_observability).await;
+    }
+}
+
+/// Serves a cleartext connection as h2c or HTTP/1.x, as the connection
+/// options allow.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve_cleartext(
+    socket: zincio::net::PollUnixStream,
+    accepted: AcceptedUnix,
+    ip_observability: CompositeEventSink,
+) {
+    let connection_options = resolve_http_connection_options_opt(
+        &accepted.server_config.http_connection_options_resolver,
+        None,
+        None,
+    );
+    let protocols = connection_options.protocols;
+    if protocols.http2_cleartext {
+        let connection = accepted.into_connection(None, connection_options, ip_observability, None);
+        Box::pin(handle_http2_connection(socket, connection)).await;
+    } else if protocols.http1 {
+        let connection = accepted.into_connection(None, connection_options, ip_observability, None);
+        Box::pin(handle_http1_connection_zerocopy(socket, connection)).await;
+    } else {
+        emit_error(
+            &ip_observability,
+            "Unix listener requires HTTP/1.x or h2c support",
+            vec![
+                (
+                    "error.type",
+                    LogAttributeValue::String("unix_http1_required".into()),
+                ),
+                accepted.server_address_attr(),
+            ],
+        );
+    }
+}
+
+/// Runs the TLS handshake with the certificate resolver chosen by SNI, then
+/// serves HTTP/2 or HTTP/1.x as ALPN negotiated. Without a resolver the
+/// handshake is completed with no certificate, so it fails.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve_tls(
+    socket: zincio::net::PollUnixStream,
+    accepted: AcceptedUnix,
+    ip_observability: CompositeEventSink,
+) {
+    let Some(tls_resolver) = accepted.server_config.tls_resolver.clone() else {
+        return;
+    };
+    let start_handshake =
+        match tokio_rustls::LazyConfigAcceptor::new(Acceptor::default(), socket.into()).await {
+            Ok(start_handshake) => start_handshake,
+            Err(e) => {
+                emit_error(
+                    &ip_observability,
+                    format!(
+                        "Failed to start TLS handshake on unix:{} {e}",
+                        accepted.unix_path.display()
+                    ),
+                    vec![
+                        (
+                            "error.type",
+                            LogAttributeValue::String("unix_tls_handshake_error".into()),
+                        ),
+                        ("error.message", LogAttributeValue::String(e.to_string())),
+                        accepted.server_address_attr(),
+                    ],
+                );
+                emit_connection_error_metric(&ip_observability, "unix", "tls_handshake");
+                return;
+            }
+        };
+    let sni = start_handshake
+        .client_hello()
+        .server_name()
+        .map(ToOwned::to_owned);
+    let hinted_hostname = sni.as_deref().and_then(normalize_host_for_lookup);
+    // A Unix socket has no local IP, so only the hostname selects the resolver.
+    let resolver = sni.as_deref().map_or_else(
+        || tls_resolver.root_data(),
+        |sni| tls_resolver.lookup_hostname(sni),
+    );
+    let tls_observability = resolve_observability_sink(
+        &accepted.server_config.observability_resolver,
+        None,
+        hinted_hostname.as_deref(),
+        &ip_observability,
+    );
+    let Some(resolver) = resolver else {
+        reject_without_certificate(start_handshake, &accepted, &tls_observability).await;
+        return;
+    };
+
+    let handshake_start = Instant::now();
+    let handshake_result = resolver.handshake(start_handshake).await;
+    let handshake_duration = handshake_start.elapsed();
+    let host = hinted_hostname
+        .clone()
+        .unwrap_or_else(|| "_global".to_string());
+    let tls_stream = match handshake_result {
+        Ok(Some(tls_stream)) => tls_stream,
+        Ok(None) => return,
+        Err(e) => {
+            let failure = HandshakeFailure {
+                observability: &tls_observability,
+                transport: "unix",
+                message: format!("Failed to start TLS handshake: {e}"),
+                attrs: vec![
+                    (
+                        "error.type",
+                        LogAttributeValue::String("unix_tls_handshake_error".into()),
+                    ),
+                    ("error.message", LogAttributeValue::String(e.to_string())),
+                    accepted.server_address_attr(),
+                ],
+                host: &host,
+                duration: handshake_duration,
+            };
+            report_handshake_failure(failure, &e, resolver.as_ref());
+            return;
+        }
+    };
+
+    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1);
+    record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
+    serve_tls_stream(
+        tls_stream,
+        accepted,
+        hinted_hostname,
+        negotiated,
+        &tls_observability,
+    )
+    .await;
+    emit_connections_active(&tls_observability, &host, -1);
+}
+
+/// Serves an established TLS connection as HTTP/2 or HTTP/1.x, as ALPN
+/// negotiated and the connection options allow.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve_tls_stream(
+    tls_stream: tokio_rustls::server::TlsStream<ferron_tls::TlsInnerSocket>,
+    accepted: AcceptedUnix,
+    hinted_hostname: Option<String>,
+    negotiated: NegotiatedTls,
+    tls_observability: &CompositeEventSink,
+) {
+    let connection_options = resolve_http_connection_options_opt(
+        &accepted.server_config.http_connection_options_resolver,
+        None,
+        hinted_hostname.as_deref(),
+    );
+    let http2 = negotiated.http2;
+    if http2 {
+        let connection = accepted.into_connection(
+            hinted_hostname,
+            connection_options,
+            tls_observability.clone(),
+            Some(negotiated),
+        );
+        Box::pin(handle_http2_connection(tls_stream, connection)).await;
+    } else if connection_options.protocols.http1 {
+        let connection = accepted.into_connection(
+            hinted_hostname,
+            connection_options,
+            tls_observability.clone(),
+            Some(negotiated),
+        );
+        Box::pin(handle_http1_connection(tls_stream, connection)).await;
+    } else {
+        emit_error(
+            tls_observability,
+            "TLS connection did not negotiate a supported HTTP protocol",
+            vec![(
+                "error.type",
+                LogAttributeValue::String("unix_tls_protocol_error".into()),
+            )],
+        );
+    }
+}
+
+/// Completes the handshake with a configuration that has no certificate, so
+/// the client gets a TLS alert, and logs the failure.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn reject_without_certificate(
+    start_handshake: tokio_rustls::StartHandshake<ferron_tls::TlsInnerSocket>,
+    accepted: &AcceptedUnix,
+    tls_observability: &CompositeEventSink,
+) {
+    let Ok(builder) = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions() else {
+        return;
+    };
+    let tls_config = builder
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(NoCertResolver));
+    if let Err(e) = start_handshake.into_stream(Arc::new(tls_config)).await {
+        emit_error(
+            tls_observability,
+            format!("Failed to start TLS handshake: {e}"),
+            vec![
+                (
+                    "error.type",
+                    LogAttributeValue::String("unix_tls_handshake_error".into()),
+                ),
+                ("error.message", LogAttributeValue::String(e.to_string())),
+                accepted.server_address_attr(),
+            ],
+        );
+    }
+}
+
+/// Reads the `unix` directives of the global configuration.
+///
+/// # Errors
+///
+/// Returns an error when a `unix` directive has no string path, an empty
+/// path, a path with a NUL byte or one of 108 bytes or more, an invalid
+/// `mode`, or a path used by another `unix` directive.
 pub fn resolve_unix_listener_options(
     global_config: &ferron_core::config::ServerConfigurationBlock,
 ) -> anyhow::Result<Vec<UnixListenerOptions>> {
@@ -463,7 +542,7 @@ pub fn resolve_unix_listener_options(
         let children = entry.children.as_ref();
         let backlog = children
             .and_then(|c| c.get_value("backlog"))
-            .and_then(|v| v.as_number())
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
             .map(|n| i32::try_from(n).unwrap_or(-1));
         let mode = children
             .and_then(|c| c.get_value("mode"))
@@ -499,27 +578,23 @@ pub fn resolve_unix_listener_options(
     Ok(out)
 }
 
-fn parse_mode_value(val: &ferron_core::config::ServerConfigurationValue) -> anyhow::Result<u32> {
-    match val {
-        ferron_core::config::ServerConfigurationValue::Number(n, _) => {
-            if *n < 0 || *n > 0o777 {
-                anyhow::bail!("mode number must be 0..0o777 (0..511), got {n}");
-            }
-            Ok(*n as u32)
-        }
-        ferron_core::config::ServerConfigurationValue::String(s, _) => parse_mode_str(s),
-        ferron_core::config::ServerConfigurationValue::InterpolatedString(parts, _) => {
+fn parse_mode_value(value: &ServerConfigurationValue) -> anyhow::Result<u32> {
+    match value {
+        ServerConfigurationValue::Number(n, _) => match u32::try_from(*n) {
+            Ok(mode) if mode <= 0o777 => Ok(mode),
+            _ => anyhow::bail!("mode number must be 0..0o777 (0..511), got {n}"),
+        },
+        ServerConfigurationValue::String(s, _) => parse_mode_str(s),
+        ServerConfigurationValue::InterpolatedString(parts, _) => {
             // For interpolated, we cannot resolve at this point without variables; treat as string and try parse its literal parts
             // Reconstruct as string of literal parts only
             let mut s = String::new();
             for p in parts {
                 match p {
-                    ferron_core::config::ServerConfigurationInterpolatedStringPart::String(lit) => {
-                        s.push_str(lit)
+                    ServerConfigurationInterpolatedStringPart::String(lit) => {
+                        s.push_str(lit);
                     }
-                    ferron_core::config::ServerConfigurationInterpolatedStringPart::Variable(
-                        _v,
-                    ) => {
+                    ServerConfigurationInterpolatedStringPart::Variable(_v) => {
                         // Cannot validate variable mode at config build time; skip check
                         return Ok(0o666);
                     }
@@ -527,7 +602,9 @@ fn parse_mode_value(val: &ferron_core::config::ServerConfigurationValue) -> anyh
             }
             parse_mode_str(&s)
         }
-        _ => anyhow::bail!("mode must be a string like \"0660\" or number"),
+        ServerConfigurationValue::Float(..) | ServerConfigurationValue::Boolean(..) => {
+            anyhow::bail!("mode must be a string like \"0660\" or number")
+        }
     }
 }
 
@@ -536,11 +613,10 @@ fn parse_mode_str(s: &str) -> anyhow::Result<u32> {
     if trimmed.is_empty() {
         anyhow::bail!("empty mode");
     }
-    let octal_str = if trimmed.starts_with("0o") || trimmed.starts_with("0O") {
-        &trimmed[2..]
-    } else {
-        trimmed
-    };
+    let octal_str = trimmed
+        .strip_prefix("0o")
+        .or_else(|| trimmed.strip_prefix("0O"))
+        .unwrap_or(trimmed);
     if octal_str.is_empty() || !octal_str.chars().all(|c| ('0'..='7').contains(&c)) {
         anyhow::bail!("mode must be octal digits (0-7), got '{s}'");
     }
@@ -562,7 +638,8 @@ fn build_unix_listener(
         {
             use std::os::unix::fs::FileTypeExt;
             if meta.file_type().is_socket() {
-                let _ = std::fs::remove_file(path);
+                // A failed removal shows up as a bind error below.
+                let _removed = std::fs::remove_file(path);
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -618,6 +695,12 @@ fn apply_ownership(path: &Path, owner: Option<&str>, group: Option<&str>) -> io:
     let gid_raw = gid.unwrap_or(u32::MAX);
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `c_path` is a valid NUL-terminated string that lives until the
+    // call returns; `chown` does not keep the pointer.
+    #[expect(
+        unsafe_code,
+        reason = "libc::chown has no safe wrapper among this crate's locked dependencies"
+    )]
     let ret = unsafe { libc::chown(c_path.as_ptr(), uid_raw, gid_raw) };
     if ret != 0 {
         return Err(io::Error::last_os_error());
@@ -631,16 +714,22 @@ fn resolve_uid(s: &str) -> io::Result<u32> {
     }
     let cname = std::ffi::CString::new(s)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "owner contains NUL"))?;
-    unsafe {
+    // SAFETY: `cname` is a valid NUL-terminated string. `getpwnam` returns
+    // null or a pointer to a static record, which is read at once, before any
+    // other call could overwrite it. Listeners are set up on one thread.
+    #[expect(
+        unsafe_code,
+        reason = "libc::getpwnam has no safe wrapper among this crate's locked dependencies"
+    )]
+    let uid = unsafe {
         let pwd = libc::getpwnam(cname.as_ptr());
         if pwd.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("user '{s}' not found"),
-            ));
+            None
+        } else {
+            Some((*pwd).pw_uid)
         }
-        Ok((*pwd).pw_uid)
-    }
+    };
+    uid.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("user '{s}' not found")))
 }
 
 fn resolve_gid(s: &str) -> io::Result<u32> {
@@ -649,20 +738,26 @@ fn resolve_gid(s: &str) -> io::Result<u32> {
     }
     let cname = std::ffi::CString::new(s)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "group contains NUL"))?;
-    unsafe {
+    // SAFETY: `cname` is a valid NUL-terminated string. `getgrnam` returns
+    // null or a pointer to a static record, which is read at once, before any
+    // other call could overwrite it. Listeners are set up on one thread.
+    #[expect(
+        unsafe_code,
+        reason = "libc::getgrnam has no safe wrapper among this crate's locked dependencies"
+    )]
+    let gid = unsafe {
         let grp = libc::getgrnam(cname.as_ptr());
         if grp.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("group '{s}' not found"),
-            ));
+            None
+        } else {
+            Some((*grp).gr_gid)
         }
-        Ok((*grp).gr_gid)
-    }
+    };
+    gid.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("group '{s}' not found")))
 }
 
 #[inline]
-pub(crate) fn resolve_http_connection_options_opt(
+fn resolve_http_connection_options_opt(
     resolver: &RadixTree<HttpConnectionOptions>,
     ip: Option<std::net::IpAddr>,
     hostname: Option<&str>,

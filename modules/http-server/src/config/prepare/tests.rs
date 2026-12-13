@@ -121,7 +121,8 @@ fn test_location_directive_multiple() {
         .iter()
         .filter_map(|m| match &m.matcher {
             PreparedHostConfigurationMatcher::Location(path) => Some(path.as_str()),
-            _ => None,
+            PreparedHostConfigurationMatcher::IfConditional(_)
+            | PreparedHostConfigurationMatcher::IfNotConditional(_) => None,
         })
         .collect();
 
@@ -206,7 +207,10 @@ fn test_location_directive_nested_locations() {
         PreparedHostConfigurationMatcher::Location(path) => {
             assert_eq!(path, "/api");
         }
-        _ => panic!("Expected Location matcher"),
+        PreparedHostConfigurationMatcher::IfConditional(_)
+        | PreparedHostConfigurationMatcher::IfNotConditional(_) => {
+            panic!("Expected Location matcher")
+        }
     }
 
     assert_eq!(outer_match.config.matches.len(), 1);
@@ -216,7 +220,10 @@ fn test_location_directive_nested_locations() {
         PreparedHostConfigurationMatcher::Location(path) => {
             assert_eq!(path, "/v1");
         }
-        _ => panic!("Expected Location matcher"),
+        PreparedHostConfigurationMatcher::IfConditional(_)
+        | PreparedHostConfigurationMatcher::IfNotConditional(_) => {
+            panic!("Expected Location matcher")
+        }
     }
 }
 
@@ -261,7 +268,10 @@ fn test_if_directive_single() {
             assert_eq!(exprs.len(), 1);
             assert_eq!(exprs[0].op, ServerConfigurationMatcherOperator::Eq);
         }
-        _ => panic!("Expected IfConditional matcher"),
+        PreparedHostConfigurationMatcher::Location(_)
+        | PreparedHostConfigurationMatcher::IfNotConditional(_) => {
+            panic!("Expected IfConditional matcher")
+        }
     }
 }
 
@@ -325,7 +335,10 @@ fn test_if_not_directive_single() {
         PreparedHostConfigurationMatcher::IfNotConditional(exprs) => {
             assert_eq!(exprs.len(), 1);
         }
-        _ => panic!("Expected IfNotConditional matcher"),
+        PreparedHostConfigurationMatcher::Location(_)
+        | PreparedHostConfigurationMatcher::IfConditional(_) => {
+            panic!("Expected IfNotConditional matcher")
+        }
     }
 }
 
@@ -652,7 +665,10 @@ fn test_prepare_host_config_complex() {
                 PreparedHostConfigurationMatcher::Location(path) => {
                     assert_eq!(path, "/api");
                 }
-                _ => panic!("Expected Location matcher"),
+                PreparedHostConfigurationMatcher::IfConditional(_)
+                | PreparedHostConfigurationMatcher::IfNotConditional(_) => {
+                    panic!("Expected Location matcher")
+                }
             }
         }
     }

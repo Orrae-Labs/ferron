@@ -22,55 +22,141 @@ const DEFAULT_HTTP_PORT: u16 = 80;
 /// Default HTTPS port when not explicitly configured.
 const DEFAULT_HTTPS_PORT: u16 = 443;
 
+/// Resolve a default port directive (`default_http_port` or
+/// `default_https_port`) from global configuration. Returns `None` if the
+/// directive is `false` or not a valid port.
+fn resolve_default_port(
+    config: &ferron_core::config::ServerConfiguration,
+    directive: &str,
+    default: u16,
+) -> Option<u16> {
+    config
+        .global_config
+        .directives
+        .get(directive)
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.args.first())
+        .map_or(Some(default), |v| {
+            // `false` means disabled, `true` would be odd but use default
+            v.as_boolean().map_or_else(
+                || v.as_number().and_then(|n| u16::try_from(n).ok()),
+                |enabled| enabled.then_some(default),
+            )
+        })
+}
+
 /// Resolve the default HTTP port from global configuration.
 /// Returns `None` if `default_http_port false` is set.
 fn resolve_default_http_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
-    match config
-        .global_config
-        .directives
-        .get("default_http_port")
-        .and_then(|entries| entries.first())
-        .and_then(|entry| entry.args.first())
-    {
-        Some(v) => {
-            if let Some(b) = v.as_boolean() {
-                // `false` means disabled, `true` would be odd but use default
-                if b {
-                    Some(DEFAULT_HTTP_PORT)
-                } else {
-                    None
-                }
-            } else {
-                v.as_number().and_then(|n| u16::try_from(n).ok())
-            }
-        }
-        None => Some(DEFAULT_HTTP_PORT),
-    }
+    resolve_default_port(config, "default_http_port", DEFAULT_HTTP_PORT)
 }
 
 /// Resolve the default HTTPS port from global configuration.
 /// Returns `None` if `default_https_port false` is set.
 fn resolve_default_https_port(config: &ferron_core::config::ServerConfiguration) -> Option<u16> {
-    match config
-        .global_config
-        .directives
-        .get("default_https_port")
-        .and_then(|entries| entries.first())
-        .and_then(|entry| entry.args.first())
-    {
-        Some(v) => {
-            if let Some(b) = v.as_boolean() {
-                if b {
-                    Some(DEFAULT_HTTPS_PORT)
-                } else {
-                    None
-                }
+    resolve_default_port(config, "default_https_port", DEFAULT_HTTPS_PORT)
+}
+
+/// Splits a port block without an explicit port into an HTTP listener with
+/// all hosts and an HTTPS listener with the hosts that get TLS (an explicit
+/// `tls` directive or an automatic provider). Localhost-like hostnames get no
+/// automatic provider, so they stay off the HTTPS listener.
+fn expand_default_ports(
+    registry: &ferron_core::registry::Registry,
+    port_config: &ServerConfigurationPort,
+    default_port: Option<u16>,
+    default_https: Option<u16>,
+    expanded: &mut Vec<ServerConfigurationPort>,
+) {
+    let mut plain_hosts = Vec::new();
+    let mut tls_hosts = Vec::new();
+
+    for (filters, block) in &port_config.hosts {
+        let hostname = filters.host.as_deref();
+        let ip = filters.ip.map(|s| s.to_string());
+        let auto_selection =
+            crate::tls_auto::select_auto_tls_provider(registry, hostname, ip.as_deref());
+
+        plain_hosts.push((filters.clone(), block.clone()));
+        if auto_selection != crate::tls_auto::TlsAutoSelection::None
+            || block.directives.contains_key("tls")
+        {
+            tls_hosts.push((filters.clone(), block.clone()));
+        }
+    }
+
+    // HTTP listener gets all hosts (including localhost), only if default HTTP port is enabled
+    if let Some(http_port) = default_port {
+        if !plain_hosts.is_empty() {
+            let mut http_config = port_config.clone();
+            http_config.port = Some(http_port);
+            http_config.hosts = plain_hosts;
+            expanded.push(http_config);
+        }
+    }
+
+    // HTTPS listener only gets non-localhost hosts, only if default HTTPS port is enabled
+    if let Some(https_port) = default_https {
+        if !tls_hosts.is_empty() {
+            let mut https_config = port_config.clone();
+            https_config.port = Some(https_port);
+            https_config.hosts = tls_hosts;
+            expanded.push(https_config);
+        }
+    }
+
+    // Warn if neither default is enabled and no explicit port was set
+    if default_port.is_none() && default_https.is_none() {
+        ferron_core::log_warn!(
+            "Host block without explicit port will be skipped because both default_http_port and default_https_port are disabled"
+        );
+    }
+}
+
+/// Merges port configurations with the same port number. Every
+/// configuration passed in has a port.
+fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfigurationPort> {
+    let mut port_configs_new: Vec<ServerConfigurationPort> = Vec::new();
+    for mut port_config in expanded {
+        // Expansion sets a port on every configuration.
+        let Some(port) = port_config.port else {
+            continue;
+        };
+        let Some(existing) = port_configs_new.iter_mut().find(|c| c.port == Some(port)) else {
+            port_configs_new.push(port_config);
+            continue;
+        };
+        // Merge hosts
+        let mut new_hosts = Vec::new();
+        for existing_host in &mut existing.hosts {
+            if let Some((_, new_block)) = port_config
+                .hosts
+                .iter_mut()
+                .find(|(filters, _)| filters == &existing_host.0)
+            {
+                // Merge the configuration blocks
+                let mut merged_block = FxHashMap::default();
+                merged_block.extend(
+                    existing_host
+                        .1
+                        .directives
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                merged_block.extend(
+                    new_block
+                        .directives
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                new_block.directives = Arc::new(merged_block);
             } else {
-                v.as_number().and_then(|n| u16::try_from(n).ok())
+                new_hosts.push(existing_host.clone());
             }
         }
-        None => Some(DEFAULT_HTTPS_PORT),
+        existing.hosts.extend(new_hosts);
     }
+    port_configs_new
 }
 
 #[derive(Default)]
@@ -104,16 +190,16 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 for (filters, host) in &port.hosts {
                     let block_name = match (&filters.host, &filters.ip) {
                         (Some(hostname), Some(ip)) => {
-                            format!("port {} host {} ip {}", effective_port, hostname, ip)
+                            format!("port {effective_port} host {hostname} ip {ip}")
                         }
                         (Some(hostname), None) => {
-                            format!("port {} host {}", effective_port, hostname)
+                            format!("port {effective_port} host {hostname}")
                         }
                         (None, Some(ip)) => {
-                            format!("port {} ip {}", effective_port, ip)
+                            format!("port {effective_port} ip {ip}")
                         }
                         (None, None) => {
-                            format!("port {}", effective_port)
+                            format!("port {effective_port}")
                         }
                     };
                     blocks.push((block_name.clone(), host));
@@ -125,7 +211,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                             for subblock in subblocks {
                                 if let Some(children) = &subblock.children {
                                     pending_blocks.push_back((
-                                        format!("{} {}", block_name, subblock_name),
+                                        format!("{block_name} {subblock_name}"),
                                         children,
                                     ));
                                 }
@@ -144,7 +230,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
                     for subblock in subblocks {
                         if let Some(children) = &subblock.children {
                             pending_blocks
-                                .push_back((format!("{} {}", block_name, subblock_name), children));
+                                .push_back((format!("{block_name} {subblock_name}"), children));
                         }
                     }
                 }
@@ -204,45 +290,22 @@ impl ModuleLoader for BasicHttpModuleLoader {
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut new_cache = HashMap::new();
-        #[cfg(unix)]
-        let has_unix = config
-            .global_config
-            .directives
-            .get("unix")
-            .is_some_and(|v| !v.is_empty());
-        if let Some(port_configs) = config.ports.get("http").cloned() {
+        if let Some(port_configs) = config.ports.get("http") {
             // Handle global Unix socket listeners (Unix only)
             #[cfg(unix)]
             {
+                let has_unix = config
+                    .global_config
+                    .directives
+                    .get("unix")
+                    .is_some_and(|v| !v.is_empty());
                 if has_unix {
-                    // Merge all hosts from all http ports for Unix resolver
-                    let mut all_hosts = Vec::new();
-                    if let Some(port_configs) = config.ports.get("http") {
-                        for pc in port_configs {
-                            all_hosts.extend(pc.hosts.clone());
-                        }
-                    }
-                    if let Some(cached) = self.unix_cache.take() {
-                        cached.reload(&registry, config.global_config.clone(), all_hosts)?;
-                        modules.push(cached.clone());
-                        self.unix_cache = Some(cached);
-                    } else {
-                        let unix_module = Arc::new(UnixHttpModule::new(
-                            &registry,
-                            config.global_config.clone(),
-                            all_hosts,
-                        )?);
-                        modules.push(unix_module.clone());
-                        self.unix_cache = Some(unix_module);
-                    }
+                    self.register_unix_module(&registry, modules, &config, port_configs)?;
                     self.cache.clear();
                     return Ok(());
-                } else {
-                    self.unix_cache = None;
                 }
+                self.unix_cache = None;
             }
-
-            let mut port_configs_new: Vec<ServerConfigurationPort> = Vec::new();
 
             let default_port = resolve_default_http_port(&config);
             let default_https = resolve_default_https_port(&config);
@@ -250,103 +313,27 @@ impl ModuleLoader for BasicHttpModuleLoader {
             // Expand port configs: when no port is specified, create both HTTP and HTTPS
             // entries. Localhost-like hostnames are excluded from the HTTPS listener.
             let mut expanded: Vec<ServerConfigurationPort> = Vec::new();
-            for port_config in &port_configs {
+            for port_config in port_configs {
                 if port_config.port.is_some() {
                     // Explicit port, use as-is (no automatic TLS expansion)
                     expanded.push(port_config.clone());
                 } else {
                     // No explicit port, expand based on default port settings
-                    let mut http_hosts = Vec::new();
-                    let mut https_hosts = Vec::new();
-
-                    for (filters, block) in &port_config.hosts {
-                        let hostname = filters.host.as_deref();
-                        let ip = filters.ip.map(|s| s.to_string());
-                        let auto_selection = crate::tls_auto::select_auto_tls_provider(
-                            &registry,
-                            hostname,
-                            ip.as_deref(),
-                        );
-
-                        http_hosts.push((filters.clone(), block.clone()));
-                        if auto_selection != crate::tls_auto::TlsAutoSelection::None
-                            || block.directives.contains_key("tls")
-                        {
-                            https_hosts.push((filters.clone(), block.clone()));
-                        }
-                    }
-
-                    // HTTP listener gets all hosts (including localhost), only if default HTTP port is enabled
-                    if let Some(http_port) = default_port {
-                        if !http_hosts.is_empty() {
-                            let mut http_config = port_config.clone();
-                            http_config.port = Some(http_port);
-                            http_config.hosts = http_hosts;
-                            expanded.push(http_config);
-                        }
-                    }
-
-                    // HTTPS listener only gets non-localhost hosts, only if default HTTPS port is enabled
-                    if let Some(https_port) = default_https {
-                        if !https_hosts.is_empty() {
-                            let mut https_config = port_config.clone();
-                            https_config.port = Some(https_port);
-                            https_config.hosts = https_hosts;
-                            expanded.push(https_config);
-                        }
-                    }
-
-                    // Warn if neither default is enabled and no explicit port was set
-                    if default_port.is_none() && default_https.is_none() {
-                        ferron_core::log_warn!(
-                            "Host block without explicit port will be skipped because both default_http_port and default_https_port are disabled"
-                        );
-                    }
+                    expand_default_ports(
+                        &registry,
+                        port_config,
+                        default_port,
+                        default_https,
+                        &mut expanded,
+                    );
                 }
             }
 
-            // Merge port configurations with the same port number.
-            for mut port_config in expanded {
-                let port = port_config
-                    .port
-                    .expect("port should be set after expansion");
-                if let Some(existing) = port_configs_new.iter_mut().find(|c| c.port == Some(port)) {
-                    // Merge hosts
-                    let mut new_hosts = Vec::new();
-                    for existing_host in existing.hosts.iter_mut() {
-                        if let Some((_, new_block)) = port_config
-                            .hosts
-                            .iter_mut()
-                            .find(|(filters, _)| filters == &existing_host.0)
-                        {
-                            // Merge the configuration blocks
-                            let mut merged_block = FxHashMap::default();
-                            merged_block.extend(
-                                existing_host
-                                    .1
-                                    .directives
-                                    .iter()
-                                    .map(|(k, v)| (k.clone(), v.clone())),
-                            );
-                            merged_block.extend(
-                                new_block
-                                    .directives
-                                    .iter()
-                                    .map(|(k, v)| (k.clone(), v.clone())),
-                            );
-                            new_block.directives = Arc::new(merged_block);
-                        } else {
-                            new_hosts.push(existing_host.clone());
-                        }
-                    }
-                    existing.hosts.extend(new_hosts);
-                } else {
-                    port_configs_new.push(port_config);
-                }
-            }
-
-            for port_config in port_configs_new {
-                let port = port_config.port.expect("invalid HTTP server module state");
+            for port_config in merge_port_configs(expanded) {
+                // Merging keeps only configurations with a port.
+                let Some(port) = port_config.port else {
+                    continue;
+                };
                 let is_explicit_port = port_configs.iter().any(|pc| pc.port == Some(port));
                 let https_port = if is_explicit_port {
                     Some(port) // Same port, redirect stage will skip
@@ -358,8 +345,8 @@ impl ModuleLoader for BasicHttpModuleLoader {
                     // Configuration reload: update the cached module with new configuration
                     cached.reload(
                         &registry,
-                        port_config,
-                        config.global_config.clone(),
+                        &port_config,
+                        &config.global_config,
                         https_port,
                         is_explicit_port,
                     )?;
@@ -367,8 +354,8 @@ impl ModuleLoader for BasicHttpModuleLoader {
                 } else {
                     let http_module = Arc::new(BasicHttpModule::new(
                         &registry,
-                        port_config,
-                        config.global_config.clone(),
+                        &port_config,
+                        &config.global_config,
                         port,
                         https_port,
                         is_explicit_port,
@@ -384,6 +371,39 @@ impl ModuleLoader for BasicHttpModuleLoader {
             self.unix_cache = None; // Handled in a separate `#[cfg(unix)]` branch
         }
 
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl BasicHttpModuleLoader {
+    /// Creates or reloads the global Unix socket module, which serves the
+    /// hosts of every `http` port.
+    fn register_unix_module(
+        &mut self,
+        registry: &ferron_core::registry::Registry,
+        modules: &mut Vec<Arc<dyn ferron_core::Module>>,
+        config: &ferron_core::config::ServerConfiguration,
+        port_configs: &[ServerConfigurationPort],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Merge all hosts from all http ports for Unix resolver
+        let all_hosts: Vec<_> = port_configs
+            .iter()
+            .flat_map(|pc| pc.hosts.iter().cloned())
+            .collect();
+        if let Some(cached) = self.unix_cache.take() {
+            cached.reload(registry, &config.global_config, all_hosts)?;
+            modules.push(cached.clone());
+            self.unix_cache = Some(cached);
+        } else {
+            let unix_module = Arc::new(UnixHttpModule::new(
+                registry,
+                &config.global_config,
+                all_hosts,
+            )?);
+            modules.push(unix_module.clone());
+            self.unix_cache = Some(unix_module);
+        }
         Ok(())
     }
 }
@@ -621,7 +641,7 @@ mod tests {
         directives: FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>,
     ) -> (ServerConfigurationHostFilters, ServerConfigurationBlock) {
         let filters = ServerConfigurationHostFilters {
-            host: hostname.map(|s| s.to_string()),
+            host: hostname.map(std::string::ToString::to_string),
             ip: None,
         };
         let block = ServerConfigurationBlock {
@@ -751,7 +771,7 @@ mod tests {
         loader.register_per_protocol_configuration_blocks(&config, &mut registry);
 
         // Should be empty because both defaults are disabled and no explicit port
-        assert!(registry.is_empty() || registry.get("http").is_none_or(|v| v.is_empty()));
+        assert!(registry.is_empty() || registry.get("http").is_none_or(std::vec::Vec::is_empty));
     }
 
     #[test]

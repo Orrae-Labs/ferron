@@ -21,15 +21,15 @@ pub struct HostConfigs {
 }
 
 impl HostConfigs {
-    #[cfg(any(test, feature = "fuzz"))]
+    #[cfg(test)]
     #[inline]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
     /// Insert a host configuration (None hostname = default)
     #[inline]
-    pub fn insert(
+    pub(super) fn insert(
         &mut self,
         hostname: Option<String>,
         config: Arc<PreparedHostConfigurationBlock>,
@@ -42,23 +42,6 @@ impl HostConfigs {
                 self.default_host = Some(config);
             }
         }
-    }
-
-    /// Look up a host configuration by hostname.
-    /// Falls back to the default host if no named match is found.
-    #[allow(dead_code)]
-    #[inline]
-    pub fn get(&self, hostname: &str) -> Option<&Arc<PreparedHostConfigurationBlock>> {
-        self.named_hosts
-            .get(hostname)
-            .or(self.default_host.as_ref())
-    }
-
-    /// Get the default host configuration, if any
-    #[allow(dead_code)]
-    #[inline]
-    pub fn get_default(&self) -> Option<&Arc<PreparedHostConfigurationBlock>> {
-        self.default_host.as_ref()
     }
 }
 
@@ -93,12 +76,23 @@ pub enum PreparedHostConfigurationMatcher {
     IfNotConditional(Vec<ServerConfigurationMatcherExpr>),
 }
 
+/// Builds a conditional matcher from the expressions of a named matcher.
+type MakeConditionalMatcher =
+    fn(Vec<ServerConfigurationMatcherExpr>) -> PreparedHostConfigurationMatcher;
+
 #[derive(Debug, Clone)]
 pub struct PreparedHostConfigurationErrorConfig {
     pub error_code: Option<u16>,
     pub config: PreparedHostConfigurationBlock,
 }
 
+/// Prepares every host block of a port, grouped by IP scope and hostname.
+///
+/// # Errors
+///
+/// Returns an error if a `location`, `if`, `if_not` or `handle_error`
+/// directive has no block, an `if`/`if_not` names an undefined matcher, or a
+/// `handle_error` code is outside `0..=65535`.
 #[inline]
 pub fn prepare_host_config(
     port: ferron_core::config::ServerConfigurationPort,
@@ -119,8 +113,78 @@ pub fn prepare_host_config(
     Ok(result)
 }
 
+/// Merges `other` into `target`: directive entries are appended per name,
+/// nested matches and error configurations are appended.
+fn merge_block_into(
+    target: &mut PreparedHostConfigurationBlock,
+    other: &PreparedHostConfigurationBlock,
+) {
+    let mut new_directives = (*target.directives).clone();
+    for (k, v) in other.directives.iter() {
+        new_directives
+            .entry(k.clone())
+            .or_default()
+            .extend(v.iter().cloned());
+    }
+    target.matches.extend(other.matches.iter().cloned());
+    target
+        .error_config
+        .extend(other.error_config.iter().cloned());
+    target.directives = Arc::new(new_directives);
+}
+
+/// Adds a match block, merging it into an earlier block with the same
+/// matcher (duplicate `location`, `if` or `if_not` blocks).
+fn push_or_merge_match(
+    matches: &mut Vec<PreparedHostConfigurationMatch>,
+    new_match: PreparedHostConfigurationMatch,
+) {
+    if let Some(existing) = matches.iter_mut().find(|m| m.matcher == new_match.matcher) {
+        let mut merged = (*existing.config).clone();
+        merge_block_into(&mut merged, &new_match.config);
+        existing.config = Arc::new(merged);
+    } else {
+        matches.push(new_match);
+    }
+}
+
+/// Prepares the child block of a `location`, `if`, `if_not` or
+/// `handle_error` directive.
+///
+/// # Errors
+///
+/// Returns an error naming `directive` if the entry has no block, or the
+/// error of preparing the block.
+fn prepare_child_block(
+    entry: ServerConfigurationDirectiveEntry,
+    directive: &str,
+) -> Result<PreparedHostConfigurationBlock, Box<dyn std::error::Error>> {
+    prepare_host_block(
+        entry
+            .children
+            .ok_or_else(|| anyhow::anyhow!("{directive} directive must have a block"))?,
+    )
+}
+
+/// The error code a `handle_error` entry applies to, or `None` for all codes.
+///
+/// # Errors
+///
+/// Returns an error if the code is outside `0..=65535`.
+fn handle_error_code(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<Option<u16>, Box<dyn std::error::Error>> {
+    let Some(ferron_core::config::ServerConfigurationValue::Number(code, _)) = entry.args.first()
+    else {
+        return Ok(None);
+    };
+    let code = u16::try_from(*code)
+        .map_err(|_| anyhow::anyhow!("Invalid error code {code} in `handle_error` directive"))?;
+    Ok(Some(code))
+}
+
 #[inline]
-pub fn prepare_host_block(
+fn prepare_host_block(
     config: ferron_core::config::ServerConfigurationBlock,
 ) -> Result<PreparedHostConfigurationBlock, Box<dyn std::error::Error>> {
     // Unwrap the Arc or clone if shared
@@ -133,192 +197,61 @@ pub fn prepare_host_block(
     };
 
     // Matches (locations)
-    if let Some(entries) = directives.remove("location") {
-        for entry in entries {
-            if let Some(ferron_core::config::ServerConfigurationValue::String(location, _)) =
-                entry.args.first()
-            {
-                let matches_one = PreparedHostConfigurationMatch {
-                    matcher: PreparedHostConfigurationMatcher::Location(location.clone()),
-                    config: Arc::new(prepare_host_block(
-                        entry
-                            .children
-                            .ok_or(anyhow::anyhow!("Location directive must have a block"))?,
-                    )?),
-                };
-
-                if let Some(matches) = block.matches.iter_mut().find(|m| {
-                    matches!(
-                        m.matcher,
-                        PreparedHostConfigurationMatcher::Location(ref loc) if loc == location
-                    )
-                }) {
-                    // Merge duplicate location blocks
-                    let mut new_directives = (*matches.config.directives).clone();
-                    for (k, v) in matches_one.config.directives.iter() {
-                        new_directives
-                            .entry(k.clone())
-                            .or_insert_with(Vec::new)
-                            .extend(v.iter().cloned());
-                    }
-                    let mut matches_config = (*matches.config).clone();
-                    matches_config
-                        .matches
-                        .extend(matches_one.config.matches.clone());
-                    matches_config
-                        .error_config
-                        .extend(matches_one.config.error_config.clone());
-                    matches_config.directives = Arc::new(new_directives);
-                    matches.config = Arc::new(matches_config);
-                } else {
-                    block.matches.push(matches_one);
-                }
-            }
+    for entry in directives.remove("location").unwrap_or_default() {
+        if let Some(ferron_core::config::ServerConfigurationValue::String(location, _)) =
+            entry.args.first()
+        {
+            let matcher = PreparedHostConfigurationMatcher::Location(location.clone());
+            let config = Arc::new(prepare_child_block(entry, "Location")?);
+            push_or_merge_match(
+                &mut block.matches,
+                PreparedHostConfigurationMatch { matcher, config },
+            );
         }
     }
 
-    // Matches (if conditional)
-    if let Some(entries) = directives.remove("if") {
-        for entry in entries {
-            if let Some(ferron_core::config::ServerConfigurationValue::String(matcher, _)) =
+    // Matches (if and if_not conditionals)
+    let conditionals: [(&str, MakeConditionalMatcher); 2] = [
+        ("if", PreparedHostConfigurationMatcher::IfConditional),
+        ("if_not", PreparedHostConfigurationMatcher::IfNotConditional),
+    ];
+    for (directive, make_matcher) in conditionals {
+        for entry in directives.remove(directive).unwrap_or_default() {
+            if let Some(ferron_core::config::ServerConfigurationValue::String(matcher_name, _)) =
                 entry.args.first()
             {
-                let matches_one = PreparedHostConfigurationMatch {
-                    matcher: PreparedHostConfigurationMatcher::IfConditional(
-                        config
-                            .matchers
-                            .get(matcher)
-                            .cloned()
-                            .ok_or(anyhow::anyhow!("Undefined matcher '{}'", matcher))?
-                            .exprs,
-                    ),
-                    config: Arc::new(prepare_host_block(
-                        entry
-                            .children
-                            .ok_or(anyhow::anyhow!("`if` directive must have a block"))?,
-                    )?),
-                };
-
-                if let Some(matches) = block
-                    .matches
-                    .iter_mut()
-                    .find(|m| matches!(m.matcher, ref cond if cond == &matches_one.matcher))
-                {
-                    // Merge duplicate blocks
-                    let mut new_directives = (*matches.config.directives).clone();
-                    for (k, v) in matches_one.config.directives.iter() {
-                        new_directives
-                            .entry(k.clone())
-                            .or_insert_with(Vec::new)
-                            .extend(v.iter().cloned());
-                    }
-                    let mut matches_config = (*matches.config).clone();
-                    matches_config
-                        .matches
-                        .extend(matches_one.config.matches.clone());
-                    matches_config
-                        .error_config
-                        .extend(matches_one.config.error_config.clone());
-                    matches_config.directives = Arc::new(new_directives);
-                    matches.config = Arc::new(matches_config);
-                } else {
-                    block.matches.push(matches_one);
-                }
-            }
-        }
-    }
-
-    // Matches (if_not conditional)
-    if let Some(entries) = directives.remove("if_not") {
-        for entry in entries {
-            if let Some(ferron_core::config::ServerConfigurationValue::String(matcher, _)) =
-                entry.args.first()
-            {
-                let matches_one = PreparedHostConfigurationMatch {
-                    matcher: PreparedHostConfigurationMatcher::IfNotConditional(
-                        config
-                            .matchers
-                            .get(matcher)
-                            .cloned()
-                            .ok_or(anyhow::anyhow!("Undefined matcher '{}'", matcher))?
-                            .exprs,
-                    ),
-                    config: Arc::new(prepare_host_block(
-                        entry
-                            .children
-                            .ok_or(anyhow::anyhow!("`if_not` directive must have a block"))?,
-                    )?),
-                };
-
-                if let Some(matches) = block
-                    .matches
-                    .iter_mut()
-                    .find(|m| matches!(m.matcher, ref cond if cond == &matches_one.matcher))
-                {
-                    // Merge duplicate blocks
-                    let mut new_directives = (*matches.config.directives).clone();
-                    for (k, v) in matches_one.config.directives.iter() {
-                        new_directives
-                            .entry(k.clone())
-                            .or_insert_with(Vec::new)
-                            .extend(v.iter().cloned());
-                    }
-                    let mut matches_config = (*matches.config).clone();
-                    matches_config
-                        .matches
-                        .extend(matches_one.config.matches.clone());
-                    matches_config
-                        .error_config
-                        .extend(matches_one.config.error_config.clone());
-                    matches_config.directives = Arc::new(new_directives);
-                    matches.config = Arc::new(matches_config);
-                } else {
-                    block.matches.push(matches_one);
-                }
+                let exprs = config
+                    .matchers
+                    .get(matcher_name)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Undefined matcher '{matcher_name}'"))?
+                    .exprs;
+                let matcher = make_matcher(exprs);
+                let config = Arc::new(prepare_child_block(entry, &format!("`{directive}`"))?);
+                push_or_merge_match(
+                    &mut block.matches,
+                    PreparedHostConfigurationMatch { matcher, config },
+                );
             }
         }
     }
 
     // Error configs
-    if let Some(entries) = directives.remove("handle_error") {
-        for entry in entries {
-            let error_code = entry.args.first().and_then(|arg| {
-                if let ferron_core::config::ServerConfigurationValue::Number(code, _) = arg {
-                    Some(*code as u16)
-                } else {
-                    None
-                }
-            });
-            let error_config = PreparedHostConfigurationErrorConfig {
-                error_code,
-                config: prepare_host_block(
-                    entry
-                        .children
-                        .ok_or(anyhow::anyhow!("Error directive must have a block"))?,
-                )?,
-            };
-            if let Some(existing) = block
-                .error_config
-                .iter_mut()
-                .find(|e| e.error_code == error_code)
-            {
-                // Merge duplicate error configs
-                let mut new_directives = (*existing.config.directives).clone();
-                for (k, v) in error_config.config.directives.iter() {
-                    new_directives
-                        .entry(k.clone())
-                        .or_insert_with(Vec::new)
-                        .extend(v.iter().cloned());
-                }
-                existing.config.matches.extend(error_config.config.matches);
-                existing
-                    .config
-                    .error_config
-                    .extend(error_config.config.error_config);
-                existing.config.directives = Arc::new(new_directives);
-            } else {
-                block.error_config.push(error_config);
-            }
+    for entry in directives.remove("handle_error").unwrap_or_default() {
+        let error_code = handle_error_code(&entry)?;
+        let error_config = PreparedHostConfigurationErrorConfig {
+            error_code,
+            config: prepare_child_block(entry, "Error")?,
+        };
+        if let Some(existing) = block
+            .error_config
+            .iter_mut()
+            .find(|e| e.error_code == error_code)
+        {
+            // Merge duplicate error configs
+            merge_block_into(&mut existing.config, &error_config.config);
+        } else {
+            block.error_config.push(error_config);
         }
     }
 

@@ -46,17 +46,16 @@ use crate::config::{
     prepare_host_config, resolve_trace_settings, HttpTraceSettings, ThreeStageResolver,
 };
 use crate::server::quic::{QuicTlsResolver, QuicTlsSniResolvers};
-use crate::server::sni::CustomSniResolver;
 use crate::server::tls_resolve::{RadixTree, TlsResolverRadixTree};
 
-mod common;
-mod native_sockets;
-mod quic;
-mod sni;
-mod tcp;
-mod tls_resolve;
+pub mod common;
+pub mod native_sockets;
+pub mod quic;
+pub mod sni;
+pub mod tcp;
+pub mod tls_resolve;
 #[cfg(unix)]
-mod unix;
+pub mod unix;
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,
@@ -108,9 +107,9 @@ pub struct HttpServerConfig {
 type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
 #[inline]
-fn get_host_config_iter<'a>(
-    port_config: &'a ferron_core::config::ServerConfigurationPort,
-) -> impl Iterator<Item = &'a ferron_core::config::ServerConfigurationBlock> + 'a {
+fn get_host_config_iter(
+    port_config: &ferron_core::config::ServerConfigurationPort,
+) -> impl Iterator<Item = &ferron_core::config::ServerConfigurationBlock> + '_ {
     port_config
         .hosts
         .iter()
@@ -127,7 +126,7 @@ fn get_blocks_config_iter<'a>(
                 block
                     .directives
                     .get("if")
-                    .map_or(([]).iter(), |entries| entries.iter())
+                    .map_or_else(|| ([]).iter(), |entries| entries.iter())
                     .filter_map(|entry| entry.children.as_ref())
                     .flat_map(get_blocks_config_iter),
             )
@@ -135,7 +134,7 @@ fn get_blocks_config_iter<'a>(
                 block
                     .directives
                     .get("if_not")
-                    .map_or(([]).iter(), |entries| entries.iter())
+                    .map_or_else(|| ([]).iter(), |entries| entries.iter())
                     .filter_map(|entry| entry.children.as_ref())
                     .flat_map(get_blocks_config_iter),
             )
@@ -143,7 +142,7 @@ fn get_blocks_config_iter<'a>(
                 block
                     .directives
                     .get("handle_error")
-                    .map_or(([]).iter(), |entries| entries.iter())
+                    .map_or_else(|| ([]).iter(), |entries| entries.iter())
                     .filter_map(|entry| entry.children.as_ref())
                     .flat_map(get_blocks_config_iter),
             )
@@ -151,7 +150,7 @@ fn get_blocks_config_iter<'a>(
                 block
                     .directives
                     .get("location")
-                    .map_or(([]).iter(), |entries| entries.iter())
+                    .map_or_else(|| ([]).iter(), |entries| entries.iter())
                     .filter_map(|entry| entry.children.as_ref())
                     .flat_map(get_blocks_config_iter),
             ),
@@ -163,16 +162,18 @@ fn format_location(
     block_name: Option<&str>,
     span: Option<&ferron_core::config::ServerConfigurationSpan>,
 ) -> String {
+    use std::fmt::Write as _;
+
+    // Writing to a `String` cannot fail, so the `fmt::Result`s are ignored.
     let mut location = String::new();
     if let Some(name) = block_name {
-        location.push_str(&format!("block '{}'", name));
+        let _written = write!(location, "block '{name}'");
     }
     if let Some(span) = span {
         if let Some(file) = &span.file {
-            location.push_str(&format!("in file '{}' ", file));
+            let _written = write!(location, "in file '{file}' ");
         }
-        location.push_str(&format!("at line {}", span.line));
-        location.push_str(&format!(", column {}", span.column));
+        let _written = write!(location, "at line {}, column {}", span.line, span.column);
     }
     location
 }
@@ -245,9 +246,7 @@ fn resolve_tcp_listener_options(
         None => vec![SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)],
     };
 
-    let multipath = tcp_config
-        .map(|config| config.get_flag("multipath"))
-        .unwrap_or(false);
+    let multipath = tcp_config.is_some_and(|config| config.get_flag("multipath"));
 
     let backlog = match tcp_config.and_then(|config| config.get_value("backlog")) {
         Some(value) => {
@@ -344,7 +343,12 @@ fn resolve_http_u64(
 ///
 /// Called from the configuration validator so that `ferron validate` reports
 /// out-of-range values instead of leaving them to fail at server start.
-pub(crate) fn validate_http_settings(
+///
+/// # Errors
+///
+/// Returns an error when `h2_initial_window_size` or `h2_max_frame_size` is
+/// not an integer in its protocol range.
+pub fn validate_http_settings(
     http_config: Option<&ServerConfigurationBlock>,
 ) -> anyhow::Result<()> {
     resolve_http_u32_in_range(
@@ -393,7 +397,14 @@ fn effective_http_config(
     })
 }
 
-pub(crate) fn resolve_http_protocols(
+/// Reads the `protocols` directive of an `http` block. Without the
+/// directive, the default protocols are enabled.
+///
+/// # Errors
+///
+/// Returns an error when a value is not a string or not a supported
+/// protocol, when no protocol is enabled, or when both `h1` and `h2c` are.
+pub fn resolve_http_protocols(
     http_config: Option<&ServerConfigurationBlock>,
 ) -> anyhow::Result<common::HttpProtocols> {
     let Some(protocols_entry) = http_config
@@ -436,14 +447,14 @@ fn resolve_http_connection_options(
         timeout: http_config
             .and_then(|config| config.get_value("timeout"))
             .map_or(Some(std::time::Duration::from_secs(300)), |value| {
-                if !value.as_boolean().unwrap_or(true) {
-                    None
-                } else {
+                if value.as_boolean().unwrap_or(true) {
                     Some(
                         value
                             .as_duration()
                             .unwrap_or(std::time::Duration::from_secs(300)),
                     )
+                } else {
+                    None
                 }
             }),
         protocols: resolve_http_protocols(http_config)?,
@@ -531,6 +542,290 @@ fn implicit_tls_applicable(
     arc.is_some()
 }
 
+/// TLS resolvers collected from the `tls` directives of a port's hosts.
+struct TlsResolvers {
+    tcp: TlsResolverRadixTree,
+    quic: Option<QuicTlsSniResolvers>,
+    /// Whether any `tls` directive applied, so the listener serves TLS.
+    enabled: bool,
+}
+
+impl TlsResolvers {
+    fn new() -> Self {
+        Self {
+            tcp: TlsResolverRadixTree::new(),
+            quic: None,
+            enabled: false,
+        }
+    }
+}
+
+/// A host's values that a `tls` directive needs.
+struct HostTls<'a> {
+    filters: &'a ServerConfigurationHostFilters,
+    http_connection_options: &'a common::HttpConnectionOptions,
+    port_config: &'a ferron_core::config::ServerConfigurationPort,
+}
+
+/// Whether a `tls` directive turns TLS off (`tls false`).
+fn is_tls_disabled(entry: &ServerConfigurationDirectiveEntry) -> bool {
+    entry
+        .args
+        .first()
+        .and_then(ServerConfigurationValue::as_boolean)
+        .is_some_and(|v| !v)
+}
+
+/// Inserts `value` for the host filters: by IP and hostname, hostname, IP,
+/// or as the root value when the host block has neither.
+fn insert_by_host<T: Clone>(
+    tree: &mut RadixTree<T>,
+    filters: &ServerConfigurationHostFilters,
+    value: T,
+) {
+    match (&filters.host, filters.ip) {
+        (Some(host), Some(ip)) => tree.insert_ip_and_hostname(ip, host, value),
+        (Some(host), None) => tree.insert_hostname(host, value),
+        (None, Some(ip)) => tree.insert_ip(ip, value),
+        (None, None) => tree.set_root_data(value),
+    }
+}
+
+/// The connection options of a host block layered over the global block.
+fn host_connection_options(
+    global_config: &ServerConfigurationBlock,
+    host_block: &ServerConfigurationBlock,
+) -> anyhow::Result<common::HttpConnectionOptions> {
+    resolve_http_connection_options(global_config, host_block).map_err(|e| {
+        anyhow::anyhow!(
+            "Can't determine HTTP connection options ({}): {e}",
+            format_location(None, host_block.span.as_ref())
+        )
+    })
+}
+
+/// The children of a `tls` directive. The shorthand form
+/// `tls /path/cert.pem /path/key.pem` becomes the `manual` provider with
+/// `cert` and `key`.
+fn tls_children_with_shorthand(
+    tls1: &ServerConfigurationDirectiveEntry,
+) -> ServerConfigurationBlock {
+    let mut children = tls1.children.clone().unwrap_or_default();
+    let (Some(cert), Some(key)) = (
+        tls1.args
+            .first()
+            .and_then(|v| v.as_string_with_interpolations(&HashMap::new())),
+        tls1.args
+            .get(1)
+            .and_then(|v| v.as_string_with_interpolations(&HashMap::new())),
+    ) else {
+        return children;
+    };
+    let mut directives = (*children.directives).clone();
+    for (name, value) in [
+        ("provider", "manual".to_string()),
+        ("cert", cert),
+        ("key", key),
+    ] {
+        directives.insert(
+            name.to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(value, None)],
+                ..Default::default()
+            }],
+        );
+    }
+    children.directives = Arc::new(directives);
+    children
+}
+
+/// Registers a host's certificate resolver for HTTP/3: by local IP and SNI
+/// hostname, with the resolver of a host block without a hostname as the
+/// fallback.
+fn register_quic_resolver(
+    quic_tls_resolver: &mut QuicTlsSniResolvers,
+    filters: &ServerConfigurationHostFilters,
+    cert_resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+) {
+    let sni_resolver = match filters.ip {
+        Some(ip) => quic_tls_resolver.host.entry(ip).or_default(),
+        None => quic_tls_resolver.fallback.get_or_insert_default(),
+    };
+    match &filters.host {
+        Some(host) => sni_resolver.load_host_resolver(host, cert_resolver),
+        None => sni_resolver.load_fallback_resolver(cert_resolver),
+    }
+}
+
+/// Builds the provider entry of an observability block, or `None` when the
+/// block names no provider or the provider is not registered.
+fn global_observability_entry(
+    registry: &ferron_core::registry::Registry,
+    global_config: &ServerConfigurationBlock,
+    observability_block: ServerConfigurationBlock,
+) -> Option<ObservabilityProviderEntry> {
+    // Error will be handled by host-level extraction if provider is missing there
+    let observability_provider_name = observability_block
+        .get_value("provider")
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let provider = registry
+        .get_provider_registry::<ObservabilityContext>()?
+        .get(&observability_provider_name)?;
+    let cp_config =
+        ferron_observability::control_plane::ControlPlaneConfig::from_block(global_config);
+    let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
+    let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
+    Some((
+        provider,
+        Arc::new(observability_block),
+        cp_metadata,
+        cp_span_links,
+    ))
+}
+
+/// The observability providers of the global configuration.
+fn global_observability_entries(
+    registry: &ferron_core::registry::Registry,
+    global_config: &ServerConfigurationBlock,
+) -> Result<Vec<ObservabilityProviderEntry>, Box<dyn std::error::Error>> {
+    Ok(ObservabilityConfigExtractor::new(global_config)
+        .extract_observability_blocks()?
+        .into_iter()
+        .filter_map(|observability_block| {
+            global_observability_entry(registry, global_config, observability_block)
+        })
+        .collect())
+}
+
+/// Registers the observability providers of a host block (explicit blocks
+/// and aliases) for its host filters.
+fn register_host_observability(
+    registry: &ferron_core::registry::Registry,
+    (filters, host_block): (&ServerConfigurationHostFilters, &ServerConfigurationBlock),
+    global_config: &ServerConfigurationBlock,
+    observability_resolver: &mut RadixTree<Vec<ObservabilityProviderEntry>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let observability_extractor = ObservabilityConfigExtractor::new(host_block);
+    let mut entries: Vec<ObservabilityProviderEntry> = Vec::new();
+    for observability_block in observability_extractor.extract_observability_blocks()? {
+        let observability_provider_name = observability_block
+            .get_value("provider")
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Observability provider not specified ({})",
+                    format_location(None, observability_block.span.as_ref())
+                )
+            })?
+            .as_str()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Observability provider must be a string ({})",
+                    format_location(None, observability_block.span.as_ref())
+                )
+            })?;
+
+        let Some(observability_registry) = registry.get_provider_registry::<ObservabilityContext>()
+        else {
+            continue;
+        };
+        let observability_provider = observability_registry
+            .get(observability_provider_name)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Observability provider '{observability_provider_name}' not found ({})",
+                    format_location(None, observability_block.span.as_ref())
+                )
+            })?;
+
+        let observability_block_arc = Arc::new(observability_block);
+
+        // Extract control_plane metadata and span links from the host block,
+        // falling back to the global block when the host defines none.
+        // This mirrors `ControlPlaneConfig::from_layered` whole-block
+        // precedence used for post-resolution events.
+        let cp_config =
+            ferron_observability::control_plane::ControlPlaneConfig::from_block(host_block)
+                .or_else(|| {
+                    ferron_observability::control_plane::ControlPlaneConfig::from_block(
+                        global_config,
+                    )
+                });
+        let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
+        let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
+
+        let entry: ObservabilityProviderEntry = (
+            observability_provider,
+            observability_block_arc.clone(),
+            cp_metadata,
+            cp_span_links,
+        );
+        let mut context = ObservabilityContext {
+            sink: None,
+            control_plane_metadata: entry.2.clone(),
+            log_config: observability_block_arc,
+        };
+        // Runs the provider once at load time so it starts its shared event
+        // channel; the sink it builds here is not used. An error is ignored
+        // here as before: connections build their own sinks from the entry.
+        let _warm_up_result = entry.0.execute(&mut context);
+        entries.push(entry);
+    }
+    if !entries.is_empty() {
+        insert_by_host(observability_resolver, filters, entries);
+    }
+    Ok(())
+}
+
+/// Builds the request, file and error pipelines from the stages that any of
+/// the port's blocks uses.
+///
+/// # Errors
+///
+/// Returns an error when no HTTP stage registry is registered.
+fn build_pipelines(
+    registry: &ferron_core::registry::Registry,
+    global_config: &ServerConfigurationBlock,
+    port_config: &ferron_core::config::ServerConfigurationPort,
+) -> anyhow::Result<(
+    ferron_core::pipeline::Pipeline<HttpContext>,
+    ferron_core::pipeline::Pipeline<HttpFileContext>,
+    ferron_core::pipeline::Pipeline<HttpErrorContext>,
+)> {
+    // Build a merged config from global + all host blocks so that
+    // `is_applicable` includes a stage if any host uses its directive.
+    let port_config_merged = ServerConfigurationBlock::merge_from(
+        std::iter::once(global_config).chain(get_host_config_iter(port_config)),
+    );
+    let merged_config = Some(&port_config_merged);
+    let pipeline = registry
+        .get_stage_registry::<HttpContext>()
+        .ok_or_else(|| anyhow::anyhow!("HTTP stage registry not found"))?
+        .build_with_config(merged_config);
+    let file_pipeline = registry
+        .get_stage_registry::<HttpFileContext>()
+        .map_or_default(|registry| registry.build_with_config(merged_config));
+    let error_pipeline = registry
+        .get_stage_registry::<HttpErrorContext>()
+        .map_or_default(|registry| registry.build_with_config(merged_config));
+    Ok((pipeline, file_pipeline, error_pipeline))
+}
+
+/// The `trace_sampling` setting of the global `http` block.
+fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSamplingConfig {
+    global_config
+        .directives
+        .get("http")
+        .and_then(|entries| entries.first())
+        .and_then(|e| e.children.as_ref())
+        .and_then(|c| c.directives.get("trace_sampling"))
+        .and_then(|entries| entries.first())
+        .map_or_else(
+            TraceSamplingConfig::default,
+            ferron_observability::sampler::parse_trace_sampling_config,
+        )
+}
+
 /// TCP/QUIC HTTP listener — one instance per TCP port.
 /// See module-level docs for why this is separate from `UnixHttpModule`.
 pub struct BasicHttpModule {
@@ -546,7 +841,7 @@ impl BasicHttpModule {
     fn build_config(
         registry: &ferron_core::registry::Registry,
         port_config: &ferron_core::config::ServerConfigurationPort,
-        global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
         explicit_port: bool,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
@@ -563,16 +858,15 @@ impl BasicHttpModule {
     pub(crate) fn build_config_inner(
         registry: &ferron_core::registry::Registry,
         port_config: &ferron_core::config::ServerConfigurationPort,
-        global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
         explicit_port: bool,
         is_unix: bool,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
-        let mut enable_tls = false;
         let mut http_connection_options_resolver = RadixTree::new();
         let mut observability_resolver = RadixTree::new();
         let mut trace_settings_resolver: RadixTree<Arc<HttpTraceSettings>> = RadixTree::new();
-        let mut tls_resolver = TlsResolverRadixTree::new();
+        let mut tls_resolvers = TlsResolvers::new();
 
         // Global trace settings act as the fallback for every host. Each host
         // below re-resolves the settings with its own block layered on top, so
@@ -586,535 +880,243 @@ impl BasicHttpModule {
         // enabled per named host. Read it from the global `http` block and let
         // the host block without a hostname override it below.
         let mut proxy_protocol_enabled =
-            http_config(&global_config).is_some_and(|config| config.get_flag("protocol_proxy"));
+            http_config(global_config).is_some_and(|config| config.get_flag("protocol_proxy"));
 
-        // Process global observability configuration (applies to all hosts)
-        let global_observability_extractor = ObservabilityConfigExtractor::new(&global_config);
-        let global_observability_entries: Vec<ObservabilityProviderEntry> =
-            global_observability_extractor
-                .extract_observability_blocks()?
-                .into_iter()
-                .filter_map(|observability_block| {
-                    let observability_provider_name = match observability_block
-                        .get_value("provider")
-                        .and_then(|v| v.as_str())
-                    {
-                        Some(name) => name.to_string(),
-                        None => {
-                            // Error will be handled by host-level extraction if provider is missing there
-                            return None;
-                        }
-                    };
-
-                    registry
-                        .get_provider_registry::<ObservabilityContext>()
-                        .and_then(|observability_registry| {
-                            observability_registry
-                                .get(&observability_provider_name)
-                                .map(|provider| {
-                                    let observability_block_arc = Arc::new(observability_block);
-                                    let cp_config =
-                                        ferron_observability::control_plane::ControlPlaneConfig::from_block(
-                                            &global_config,
-                                        );
-                                    let cp_metadata =
-                                        cp_config.as_ref().map(|c| c.metadata.clone());
-                                    let cp_span_links =
-                                        cp_config.as_ref().map(|c| c.span_links.clone());
-                                    (
-                                        provider,
-                                        observability_block_arc,
-                                        cp_metadata,
-                                        cp_span_links,
-                                    )
-                                })
-                        })
-                })
-                .collect();
-
-        // If global observability entries exist, set them as root data (fallback for all hosts)
+        // Process global observability configuration (applies to all hosts).
+        // If global observability entries exist, set them as root data
+        // (fallback for all hosts).
+        let global_observability_entries = global_observability_entries(registry, global_config)?;
         if !global_observability_entries.is_empty() {
             observability_resolver.set_root_data(global_observability_entries);
         }
 
-        let mut quic_tls_resolver = None;
-        for host_config in &port_config.hosts {
-            let http_connection_options =
-                resolve_http_connection_options(&global_config, &host_config.1).map_err(|e| {
-                    anyhow::anyhow!(
-                        "Can't determine HTTP connection options ({}): {e}",
-                        format_location(None, host_config.1.span.as_ref())
-                    )
-                })?;
-            match (&host_config.0.host, host_config.0.ip) {
-                (Some(host), Some(ip)) => {
-                    http_connection_options_resolver.insert_ip_and_hostname(
-                        ip,
-                        host,
-                        http_connection_options.clone(),
-                    );
-                }
-                (Some(host), None) => {
-                    http_connection_options_resolver
-                        .insert_hostname(host, http_connection_options.clone());
-                }
-                (None, Some(ip)) => {
-                    http_connection_options_resolver.insert_ip(ip, http_connection_options.clone());
-                }
-                (None, None) => {
-                    http_connection_options_resolver.set_root_data(http_connection_options.clone());
-                    proxy_protocol_enabled = http_connection_options.proxy_protocol_enabled;
-                }
+        for (filters, host_block) in &port_config.hosts {
+            let http_connection_options = host_connection_options(global_config, host_block)?;
+            if filters.host.is_none() && filters.ip.is_none() {
+                proxy_protocol_enabled = http_connection_options.proxy_protocol_enabled;
             }
+            insert_by_host(
+                &mut http_connection_options_resolver,
+                filters,
+                http_connection_options.clone(),
+            );
 
             // Trace settings are resolved per host because the request span is
             // created before location resolution. Layer the host block over the
             // global block exactly like `resolve_http_connection_options` does.
             let trace_settings = Arc::new(resolve_trace_settings(
                 Some(global_config.as_ref()),
-                Some(&host_config.1),
+                Some(host_block),
             ));
-            match (&host_config.0.host, host_config.0.ip) {
-                (Some(host), Some(ip)) => {
-                    trace_settings_resolver.insert_ip_and_hostname(
-                        ip,
-                        host,
-                        Arc::clone(&trace_settings),
-                    );
-                }
-                (Some(host), None) => {
-                    trace_settings_resolver.insert_hostname(host, trace_settings);
-                }
-                (None, Some(ip)) => {
-                    trace_settings_resolver.insert_ip(ip, trace_settings);
-                }
-                (None, None) => {
-                    trace_settings_resolver.set_root_data(trace_settings);
-                }
-            }
+            insert_by_host(&mut trace_settings_resolver, filters, trace_settings);
 
             // Only process TLS directives on the HTTPS listener.
             // The plaintext HTTP listener (port != https_port) ignores all `tls` directives,
             // including explicit configurations and automatic ACME.
             // Unix listeners (is_unix) always process TLS if present.
             if is_unix || (https_port.is_some() && port_config.port == https_port) {
-                if let Some(tls) = host_config.1.directives.get("tls") {
-                    for tls1 in tls {
-                        if tls1
-                            .args
-                            .first()
-                            .and_then(|a| a.as_boolean())
-                            .is_some_and(|v| !v)
-                        {
-                            continue;
-                        }
-                        let host_config_with_arc =
-                            (host_config.0.clone(), Arc::new(host_config.1.clone()));
-                        Self::process_tls_directive(
-                            registry,
-                            tls1,
-                            &host_config_with_arc,
-                            &http_connection_options,
-                            port_config,
-                            &mut tls_resolver,
-                            &mut quic_tls_resolver,
-                            &mut enable_tls,
-                        )?;
+                for tls_entry in host_block.directives.get("tls").into_iter().flatten() {
+                    if is_tls_disabled(tls_entry) {
+                        continue;
                     }
+                    let host_tls = HostTls {
+                        filters,
+                        http_connection_options: &http_connection_options,
+                        port_config,
+                    };
+                    Self::process_tls_directive(
+                        registry,
+                        tls_entry,
+                        &host_tls,
+                        &mut tls_resolvers,
+                    )?;
                 }
             }
 
-            // Process observability using the config extractor (handles both explicit blocks and aliases)
-            let observability_extractor = ObservabilityConfigExtractor::new(&host_config.1);
-            let mut observability_entries_map: rustc_hash::FxHashMap<
-                (Option<String>, Option<IpAddr>),
-                Vec<ObservabilityProviderEntry>,
-            > = Default::default();
-            for observability_block in observability_extractor.extract_observability_blocks()? {
-                let observability_provider_name = observability_block
-                    .get_value("provider")
-                    .ok_or(anyhow::anyhow!(
-                        "Observability provider not specified ({})",
-                        format_location(None, observability_block.span.as_ref())
-                    ))?
-                    .as_str()
-                    .ok_or(anyhow::anyhow!(
-                        "Observability provider must be a string ({})",
-                        format_location(None, observability_block.span.as_ref())
-                    ))?;
-
-                if let Some(observability_registry) =
-                    registry.get_provider_registry::<ObservabilityContext>()
-                {
-                    let observability_provider = observability_registry
-                        .get(observability_provider_name)
-                        .ok_or(anyhow::anyhow!(
-                            "Observability provider '{observability_provider_name}' not found ({})",
-                            format_location(None, observability_block.span.as_ref())
-                        ))?;
-
-                    let observability_block_arc = Arc::new(observability_block);
-
-                    // Extract control_plane metadata and span links from the host block,
-                    // falling back to the global block when the host defines none.
-                    // This mirrors `ControlPlaneConfig::from_layered` whole-block
-                    // precedence used for post-resolution events.
-                    let cp_config =
-                        ferron_observability::control_plane::ControlPlaneConfig::from_block(
-                            &host_config.1,
-                        )
-                        .or_else(|| {
-                            ferron_observability::control_plane::ControlPlaneConfig::from_block(
-                                &global_config,
-                            )
-                        });
-                    let cp_metadata = cp_config.as_ref().map(|c| c.metadata.clone());
-                    let cp_span_links = cp_config.as_ref().map(|c| c.span_links.clone());
-
-                    let entry: ObservabilityProviderEntry = (
-                        observability_provider,
-                        observability_block_arc.clone(),
-                        cp_metadata,
-                        cp_span_links,
-                    );
-                    {
-                        let mut context = ObservabilityContext {
-                            sink: None,
-                            control_plane_metadata: entry.2.clone(),
-                            log_config: observability_block_arc,
-                        };
-                        let _ = entry.0.execute(&mut context);
-                    }
-                    observability_entries_map
-                        .entry((host_config.0.host.clone(), host_config.0.ip))
-                        .or_default()
-                        .push(entry);
-                }
-            }
-            for (key, entry) in observability_entries_map {
-                match key {
-                    (Some(host), Some(ip)) => {
-                        observability_resolver.insert_ip_and_hostname(ip, &host, entry);
-                    }
-                    (Some(host), None) => {
-                        observability_resolver.insert_hostname(&host, entry);
-                    }
-                    (None, Some(ip)) => {
-                        observability_resolver.insert_ip(ip, entry);
-                    }
-                    (None, None) => {
-                        observability_resolver.set_root_data(entry);
-                    }
-                }
-            }
+            register_host_observability(
+                registry,
+                (filters, host_block),
+                global_config,
+                &mut observability_resolver,
+            )?;
         }
 
         // Another loop pass, for implicit TLS
-        for host_config in &port_config.hosts {
+        for (filters, host_block) in &port_config.hosts {
             if https_port.is_some()
                 && (is_unix || (port_config.port == https_port && !explicit_port))
-                && host_config.1.directives.get("tls").is_none()
-                && implicit_tls_applicable(&tls_resolver, &host_config.0)
+                && host_block.directives.get("tls").is_none()
+                && implicit_tls_applicable(&tls_resolvers.tcp, filters)
             {
-                let http_connection_options =
-                    resolve_http_connection_options(&global_config, &host_config.1).map_err(
-                        |e| {
-                            anyhow::anyhow!(
-                                "Can't determine HTTP connection options ({}): {e}",
-                                format_location(None, host_config.1.span.as_ref())
-                            )
-                        },
-                    )?;
-                if let Some(tls) = global_config.directives.get("tls") {
-                    for tls1 in tls {
-                        // Global `tls` directive present
-                        // Handle explicit `tls false`, skip TLS entirely
-                        if tls1
-                            .args
-                            .first()
-                            .and_then(|a| a.as_boolean())
-                            .is_some_and(|v| !v)
-                        {
-                            continue;
-                        }
-                        let host_config_with_arc =
-                            (host_config.0.clone(), Arc::new(host_config.1.clone()));
-                        Self::process_tls_directive(
-                            registry,
-                            tls1,
-                            &host_config_with_arc,
-                            &http_connection_options,
-                            port_config,
-                            &mut tls_resolver,
-                            &mut quic_tls_resolver,
-                            &mut enable_tls,
-                        )?;
-                    }
-                } else {
-                    // No `tls` directive present, automatically select provider (ACME or Local)
-
-                    let hostname = host_config.0.host.as_deref();
-                    let ip = host_config.0.ip.map(|ip| ip.to_string());
-                    let auto_selection = crate::tls_auto::select_auto_tls_provider(
-                        registry,
-                        hostname,
-                        ip.as_deref(),
-                    );
-
-                    match auto_selection {
-                        crate::tls_auto::TlsAutoSelection::Local => {
-                            let synthetic_tls_entry =
-                                crate::tls_auto::create_synthetic_tls_directive("local");
-                            let host_config_with_arc =
-                                (host_config.0.clone(), Arc::new(host_config.1.clone()));
-                            Self::process_tls_directive(
-                                registry,
-                                &synthetic_tls_entry,
-                                &host_config_with_arc,
-                                &http_connection_options,
-                                port_config,
-                                &mut tls_resolver,
-                                &mut quic_tls_resolver,
-                                &mut enable_tls,
-                            )?;
-                        }
-                        crate::tls_auto::TlsAutoSelection::Acme => {
-                            let synthetic_tls_entry =
-                                crate::tls_auto::create_synthetic_tls_directive("acme");
-                            let host_config_with_arc =
-                                (host_config.0.clone(), Arc::new(host_config.1.clone()));
-                            Self::process_tls_directive(
-                                registry,
-                                &synthetic_tls_entry,
-                                &host_config_with_arc,
-                                &http_connection_options,
-                                port_config,
-                                &mut tls_resolver,
-                                &mut quic_tls_resolver,
-                                &mut enable_tls,
-                            )?;
-                        }
-                        crate::tls_auto::TlsAutoSelection::None => {}
-                    }
-                }
+                let http_connection_options = host_connection_options(global_config, host_block)?;
+                let host_tls = HostTls {
+                    filters,
+                    http_connection_options: &http_connection_options,
+                    port_config,
+                };
+                Self::apply_implicit_tls(registry, global_config, &host_tls, &mut tls_resolvers)?;
             }
         }
 
-        // Build a merged config from global + all host blocks so that
-        // `is_applicable` includes a stage if any host uses its directive.
-        let port_config_merged = ferron_core::config::ServerConfigurationBlock::merge_from(
-            std::iter::once(global_config.as_ref()).chain(get_host_config_iter(port_config)),
-        );
-        let merged_config = Some(&port_config_merged);
-        let pipeline = registry
-            .get_stage_registry::<HttpContext>()
-            .expect("HTTP stage registry not found")
-            .build_with_config(merged_config);
-        let file_pipeline = registry
-            .get_stage_registry::<HttpFileContext>()
-            .map(|registry| registry.build_with_config(merged_config))
-            .unwrap_or_default();
-        let error_pipeline = registry
-            .get_stage_registry::<HttpErrorContext>()
-            .map(|registry| registry.build_with_config(merged_config))
-            .unwrap_or_default();
+        let (pipeline, file_pipeline, error_pipeline) =
+            build_pipelines(registry, global_config, port_config)?;
 
         Ok(HttpServerConfig {
             pipeline: Arc::new(pipeline),
             file_pipeline: Arc::new(file_pipeline),
             error_pipeline: Arc::new(error_pipeline),
-            global_config: global_config.clone(),
+            global_config: Arc::clone(global_config),
             config_resolver: Arc::new(ThreeStageResolver::from_prepared_with_global(
                 prepare_host_config(port_config.clone())?,
-                global_config.clone(),
+                Arc::clone(global_config),
             )),
-            tls_resolver: if enable_tls {
-                Some(Arc::new(tls_resolver))
-            } else {
-                None
-            },
-            quic_tls_resolver: if let Some(quic_resolver) = quic_tls_resolver {
-                Some(Arc::new(quic_resolver.try_into()?))
-            } else {
-                None
+            tls_resolver: tls_resolvers.enabled.then(|| Arc::new(tls_resolvers.tcp)),
+            quic_tls_resolver: match tls_resolvers.quic {
+                Some(quic_resolver) => Some(Arc::new(quic_resolver.try_into()?)),
+                None => None,
             },
             http_connection_options_resolver: Arc::new(http_connection_options_resolver),
             observability_resolver: Arc::new(observability_resolver),
             trace_settings_resolver: Arc::new(trace_settings_resolver),
-            trace_sampling: global_config
-                .directives
-                .get("http")
-                .and_then(|entries| entries.first())
-                .and_then(|e| e.children.as_ref())
-                .and_then(|c| c.directives.get("trace_sampling"))
-                .and_then(|entries| entries.first())
-                .map_or(
-                    TraceSamplingConfig::default(),
-                    ferron_observability::sampler::parse_trace_sampling_config,
-                ),
+            trace_sampling: trace_sampling_config(global_config),
             proxy_protocol_enabled,
             reload_token: CancellationToken::new(),
             https_port,
         })
     }
 
+    /// Applies TLS to a host that has no `tls` directive of its own: the
+    /// global `tls` directives when there are any, else the automatically
+    /// selected provider (ACME or local), if one applies.
+    fn apply_implicit_tls(
+        registry: &ferron_core::registry::Registry,
+        global_config: &ServerConfigurationBlock,
+        host_tls: &HostTls<'_>,
+        tls_resolvers: &mut TlsResolvers,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(tls) = global_config.directives.get("tls") {
+            for tls_entry in tls {
+                // Global `tls` directive present
+                // Handle explicit `tls false`, skip TLS entirely
+                if is_tls_disabled(tls_entry) {
+                    continue;
+                }
+                Self::process_tls_directive(registry, tls_entry, host_tls, tls_resolvers)?;
+            }
+            return Ok(());
+        }
+
+        // No `tls` directive present, automatically select provider (ACME or Local)
+        let hostname = host_tls.filters.host.as_deref();
+        let ip = host_tls.filters.ip.map(|ip| ip.to_string());
+        let provider =
+            match crate::tls_auto::select_auto_tls_provider(registry, hostname, ip.as_deref()) {
+                crate::tls_auto::TlsAutoSelection::Local => "local",
+                crate::tls_auto::TlsAutoSelection::Acme => "acme",
+                crate::tls_auto::TlsAutoSelection::None => return Ok(()),
+            };
+        let synthetic_tls_entry = crate::tls_auto::create_synthetic_tls_directive(provider);
+        Self::process_tls_directive(registry, &synthetic_tls_entry, host_tls, tls_resolvers)
+    }
+
     /// Process a single TLS directive entry (from either explicit config or synthetic ACME).
-    #[allow(clippy::too_many_arguments)]
     fn process_tls_directive(
         registry: &ferron_core::registry::Registry,
         tls1: &ServerConfigurationDirectiveEntry,
-        host_config: &(
-            ferron_core::config::ServerConfigurationHostFilters,
-            Arc<ferron_core::config::ServerConfigurationBlock>,
-        ),
-        http_connection_options: &common::HttpConnectionOptions,
-        port_config: &ferron_core::config::ServerConfigurationPort,
-        tls_resolver: &mut TlsResolverRadixTree,
-        quic_tls_resolver: &mut Option<QuicTlsSniResolvers>,
-        enable_tls: &mut bool,
+        host_tls: &HostTls<'_>,
+        tls_resolvers: &mut TlsResolvers,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        *enable_tls = true;
-        let mut children = tls1.children.clone().unwrap_or_default();
-
-        // Handle the shorthand form: `tls /path/cert.pem /path/key.pem`
-        if let (Some(cert), Some(key)) = (
-            tls1.args
-                .first()
-                .and_then(|v| v.as_string_with_interpolations(&HashMap::new())),
-            tls1.args
-                .get(1)
-                .and_then(|v| v.as_string_with_interpolations(&HashMap::new())),
-        ) {
-            let mut directives = (*children.directives).clone();
-            directives.insert(
-                "provider".to_string(),
-                vec![ServerConfigurationDirectiveEntry {
-                    args: vec![ServerConfigurationValue::String("manual".to_string(), None)],
-                    ..Default::default()
-                }],
-            );
-            directives.insert(
-                "cert".to_string(),
-                vec![ServerConfigurationDirectiveEntry {
-                    args: vec![ServerConfigurationValue::String(cert, None)],
-                    ..Default::default()
-                }],
-            );
-            directives.insert(
-                "key".to_string(),
-                vec![ServerConfigurationDirectiveEntry {
-                    args: vec![ServerConfigurationValue::String(key, None)],
-                    ..Default::default()
-                }],
-            );
-            children.directives = Arc::new(directives);
-        }
+        tls_resolvers.enabled = true;
+        let children = tls_children_with_shorthand(tls1);
 
         let tls_provider_name = children
             .get_value("provider")
-            .ok_or(anyhow::anyhow!(
-                "TLS provider not specified ({})",
-                format_location(None, tls1.span.as_ref())
-            ))?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "TLS provider not specified ({})",
+                    format_location(None, tls1.span.as_ref())
+                )
+            })?
             .as_str()
-            .ok_or(anyhow::anyhow!(
-                "TLS provider must be a string ({})",
-                format_location(None, tls1.span.as_ref())
-            ))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "TLS provider must be a string ({})",
+                    format_location(None, tls1.span.as_ref())
+                )
+            })?;
 
-        if let Some(tls_registry) = registry.get_provider_registry::<TlsContext>() {
-            let tls_provider = tls_registry.get(tls_provider_name).ok_or(anyhow::anyhow!(
+        let Some(tls_registry) = registry.get_provider_registry::<TlsContext>() else {
+            return Ok(());
+        };
+        let tls_provider = tls_registry.get(tls_provider_name).ok_or_else(|| {
+            anyhow::anyhow!(
                 "TLS provider '{tls_provider_name}' not found ({})",
                 format_location(None, tls1.span.as_ref())
-            ))?;
+            )
+        })?;
 
-            let mut tls_resolver_ctx = TlsContext {
-                // SAFETY: We know that the lifetime of the config is longer
-                //         than the lifetime of the resolver. but "'static"
-                //         is the only lifetime we can use here. This
-                //         constraint is enforced by the provider registry.
-                config: unsafe {
-                    std::mem::transmute::<
-                        &ServerConfigurationBlock,
-                        &'static ServerConfigurationBlock,
-                    >(&children)
-                },
-                alpn: {
-                    let alpn_protocols = http_connection_options.alpn_protocols();
-                    (!alpn_protocols.is_empty()).then_some(alpn_protocols)
-                },
-                domain: host_config.0.clone(),
-                port: port_config.port.unwrap_or(443),
-                resolver: None,
-            };
-            tls_provider.execute(&mut tls_resolver_ctx)?;
-            let tls_resolver_sub = tls_resolver_ctx.resolver.ok_or(anyhow::anyhow!(
+        // SAFETY: `TlsContext` must be `'static` for the provider registry, but
+        // `children` lives until the end of this function, after the provider
+        // has run and `tls_resolver_ctx` is gone. The TLS providers read the
+        // block while they run and keep owned copies of what they need, so the
+        // reference does not outlive `children`.
+        #[expect(
+            unsafe_code,
+            reason = "the provider registry requires `TlsContext<'static>`; changing that is a change to ferron-tls and ferron-core"
+        )]
+        let config: &'static ServerConfigurationBlock = unsafe {
+            std::mem::transmute::<&ServerConfigurationBlock, &'static ServerConfigurationBlock>(
+                &children,
+            )
+        };
+        let mut tls_resolver_ctx = TlsContext {
+            config,
+            alpn: {
+                let alpn_protocols = host_tls.http_connection_options.alpn_protocols();
+                (!alpn_protocols.is_empty()).then_some(alpn_protocols)
+            },
+            domain: host_tls.filters.clone(),
+            port: host_tls.port_config.port.unwrap_or(443),
+            resolver: None,
+        };
+        tls_provider.execute(&mut tls_resolver_ctx)?;
+        let tls_resolver_sub = tls_resolver_ctx.resolver.ok_or_else(|| {
+            anyhow::anyhow!(
                 "TLS resolver '{tls_provider_name}' not found ({})",
                 format_location(None, tls1.span.as_ref())
-            ))?;
-            if http_connection_options.protocols.http3 {
-                let quic_tls_resolver = quic_tls_resolver.get_or_insert_default();
-                let tls_resolver_host = tls_resolver_sub.get_tls_config().cert_resolver.clone();
-                match (&host_config.0.host, host_config.0.ip) {
-                    (Some(host), Some(ip)) => {
-                        quic_tls_resolver
-                            .host
-                            .entry(ip)
-                            .or_insert_with(CustomSniResolver::new)
-                            .load_host_resolver(host, tls_resolver_host);
-                    }
-                    (Some(host), None) => {
-                        quic_tls_resolver
-                            .fallback
-                            .get_or_insert_with(CustomSniResolver::new)
-                            .load_host_resolver(host, tls_resolver_host);
-                    }
-                    (None, Some(ip)) => {
-                        quic_tls_resolver
-                            .host
-                            .entry(ip)
-                            .or_insert_with(CustomSniResolver::new)
-                            .load_fallback_resolver(tls_resolver_host);
-                    }
-                    (None, None) => {
-                        quic_tls_resolver
-                            .fallback
-                            .get_or_insert_with(CustomSniResolver::new)
-                            .load_fallback_resolver(tls_resolver_host);
-                    }
-                }
-            }
-
-            match (&host_config.0.host, host_config.0.ip) {
-                (Some(host), Some(ip)) => {
-                    tls_resolver.insert_ip_and_hostname(ip, host, tls_resolver_sub);
-                }
-                (Some(host), None) => {
-                    tls_resolver.insert_hostname(host, tls_resolver_sub);
-                }
-                (None, Some(ip)) => {
-                    tls_resolver.insert_ip(ip, tls_resolver_sub);
-                }
-                (None, None) => {
-                    tls_resolver.set_root_data(tls_resolver_sub);
-                }
-            }
+            )
+        })?;
+        if host_tls.http_connection_options.protocols.http3 {
+            register_quic_resolver(
+                tls_resolvers.quic.get_or_insert_default(),
+                host_tls.filters,
+                tls_resolver_sub.get_tls_config().cert_resolver.clone(),
+            );
         }
+        insert_by_host(&mut tls_resolvers.tcp, host_tls.filters, tls_resolver_sub);
 
         Ok(())
     }
 
+    /// Builds the HTTP module of one TCP port from its host blocks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configuration cannot be built: invalid
+    /// `http` connection options, a missing or failing TLS or observability
+    /// provider, no HTTP stage registry, or host blocks that cannot be
+    /// prepared for routing.
     pub fn new(
         registry: &ferron_core::registry::Registry,
-        port_config: ferron_core::config::ServerConfigurationPort,
-        global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+        port_config: &ferron_core::config::ServerConfigurationPort,
+        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: u16,
         https_port: Option<u16>,
         explicit_port: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let config = Self::build_config(
             registry,
-            &port_config,
+            port_config,
             global_config,
             https_port,
             explicit_port,
@@ -1130,11 +1132,18 @@ impl BasicHttpModule {
     /// Reload the module with new configuration.
     /// This method is called during configuration reload (SIGHUP).
     /// It atomically replaces all reloadable fields with new values.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configuration cannot be built: invalid
+    /// `http` connection options, a missing or failing TLS or observability
+    /// provider, no HTTP stage registry, or host blocks that cannot be
+    /// prepared for routing.
     pub fn reload(
         &self,
         registry: &ferron_core::registry::Registry,
-        port_config: ferron_core::config::ServerConfigurationPort,
-        global_config: Arc<ferron_core::config::ServerConfigurationBlock>,
+        port_config: &ferron_core::config::ServerConfigurationPort,
+        global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
         explicit_port: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1143,7 +1152,7 @@ impl BasicHttpModule {
 
         let new_config = Self::build_config(
             registry,
-            &port_config,
+            port_config,
             global_config,
             https_port,
             explicit_port,
@@ -1157,7 +1166,7 @@ impl BasicHttpModule {
 }
 
 impl Module for BasicHttpModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-server"
     }
 
@@ -1171,15 +1180,14 @@ impl Module for BasicHttpModule {
         let config = self.config.load();
         let has_http3 = config.quic_tls_resolver.is_some();
         let listener_options = resolve_tcp_listener_options(&config.global_config, port)?;
-        let listener_addresses = listener_options.address.clone();
         let listener =
-            tcp::TcpListenerHandle::new(listener_options, has_http3, self.config.clone(), runtime)
+            tcp::TcpListenerHandle::new(&listener_options, has_http3, &self.config, runtime)
                 .map_err(|e| anyhow::anyhow!("Failed to start HTTP server on port {port}: {e}"))?;
         self.listeners.lock().push(listener);
 
         if has_http3 {
             let quic_listener =
-                quic::QuicListenerHandle::new(&listener_addresses, self.config.clone(), runtime)
+                quic::QuicListenerHandle::new(&listener_options.address, &self.config, runtime)
                     .map_err(|e| {
                         anyhow::anyhow!("Failed to start HTTP/3 server on port {port}: {e}")
                     })?;
@@ -1212,9 +1220,17 @@ pub struct UnixHttpModule {
 
 #[cfg(unix)]
 impl UnixHttpModule {
+    /// Builds the Unix socket module from the hosts of every `http` port.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configuration cannot be built: invalid
+    /// `http` connection options, a missing or failing TLS or observability
+    /// provider, no HTTP stage registry, or host blocks that cannot be
+    /// prepared for routing.
     pub fn new(
         registry: &ferron_core::registry::Registry,
-        global_config: Arc<ServerConfigurationBlock>,
+        global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Build a synthetic port config that merges all hosts; use port 0 sentinel
@@ -1237,10 +1253,19 @@ impl UnixHttpModule {
         })
     }
 
+    /// Rebuilds the configuration from the hosts of every `http` port and
+    /// shuts down the connections that use the old one gracefully.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configuration cannot be built: invalid
+    /// `http` connection options, a missing or failing TLS or observability
+    /// provider, no HTTP stage registry, or host blocks that cannot be
+    /// prepared for routing.
     pub fn reload(
         &self,
         registry: &ferron_core::registry::Registry,
-        global_config: Arc<ServerConfigurationBlock>,
+        global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let old_config = self.config.load();
@@ -1248,25 +1273,17 @@ impl UnixHttpModule {
             port: Some(0),
             hosts: all_hosts,
         };
-        let https_port = match global_config
+        let https_port = global_config
             .directives
             .get("default_https_port")
             .and_then(|e| e.first())
             .and_then(|v| v.args.first())
-        {
-            Some(v) => {
-                if let Some(b) = v.as_boolean() {
-                    if b {
-                        Some(443)
-                    } else {
-                        None
-                    }
-                } else {
-                    v.as_number().and_then(|n| u16::try_from(n).ok())
-                }
-            }
-            None => Some(443),
-        };
+            .map_or(Some(443), |v| {
+                v.as_boolean().map_or_else(
+                    || v.as_number().and_then(|n| u16::try_from(n).ok()),
+                    |enabled| enabled.then_some(443),
+                )
+            });
         let new_cfg = BasicHttpModule::build_config_inner(
             registry,
             &port_config,
@@ -1283,7 +1300,7 @@ impl UnixHttpModule {
 
 #[cfg(unix)]
 impl Module for UnixHttpModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-server-unix"
     }
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1293,8 +1310,8 @@ impl Module for UnixHttpModule {
         let config = self.config.load();
         let unix_options = unix::resolve_unix_listener_options(&config.global_config)?;
         for opt in unix_options {
-            let path = opt.path.clone();
-            let handle = unix::UnixListenerHandle::new(opt, false, self.config.clone(), runtime)
+            let path = &opt.path;
+            let handle = unix::UnixListenerHandle::new(&opt, false, &self.config, runtime)
                 .map_err(|e| {
                     anyhow::anyhow!(
                         "Failed to start HTTP server on unix:{}: {e}",

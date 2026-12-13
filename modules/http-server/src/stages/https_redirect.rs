@@ -36,11 +36,11 @@ fn build_https_url(ctx: &HttpContext) -> Option<String> {
         .headers()
         .get(http::header::HOST)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .or_else(|| ctx.hostname.clone())
         .or_else(|| ctx.local_address.map(|a| a.ip().to_string()))
         .unwrap_or_default();
-    let host = if let Some((host_split, port)) = host_req.rsplit_once(":") {
+    let host = if let Some((host_split, port)) = host_req.rsplit_once(':') {
         if port.parse::<u16>().is_ok() {
             host_split.to_string()
         } else {
@@ -53,11 +53,9 @@ fn build_https_url(ctx: &HttpContext) -> Option<String> {
     let path_and_query_orig = ctx
         .original_uri
         .as_ref()
-        .map(|u| u.path_and_query())
-        .unwrap_or(req.uri().path_and_query());
-    let path_and_query = path_and_query_orig
-        .map(|pq| pq.as_str())
-        .unwrap_or(req.uri().path());
+        .map_or_else(|| req.uri().path_and_query(), |u| u.path_and_query());
+    let path_and_query =
+        path_and_query_orig.map_or_else(|| req.uri().path(), http::uri::PathAndQuery::as_str);
 
     let authority = if https_port == 443 {
         host
@@ -71,7 +69,7 @@ fn build_https_url(ctx: &HttpContext) -> Option<String> {
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpsRedirectStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "https_redirect"
     }
 
@@ -90,9 +88,8 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         // - already encrypted (came in over HTTPS)
         // - X-Forwarded-Proto: https indicates proxy already handled TLS
         // - listener port equals https_port (no separate HTTPS listener)
-        let https_port = match ctx.https_port {
-            Some(p) => p,
-            None => return Ok(true),
+        let Some(https_port) = ctx.https_port else {
+            return Ok(true);
         };
         if ctx.encrypted || ctx.local_address.is_some_and(|a| a.port() == https_port) {
             return Ok(true);
@@ -113,7 +110,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         let redirect_enabled = ctx
             .configuration
             .get_value("https_redirect", false)
-            .and_then(|v| v.as_boolean())
+            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
             .unwrap_or(true);
 
         if !redirect_enabled {
@@ -127,13 +124,14 @@ impl Stage<HttpContext> for HttpsRedirectStage {
         let location = HeaderValue::from_str(&https_url)
             .map_err(|e| PipelineError::custom(format!("Invalid redirect URL: {e}")))?;
 
-        ctx.res = Some(HttpResponse::Custom(
-            Response::builder()
-                .status(308) // Permanent Redirect preserves method and body
-                .header(http::header::LOCATION, location)
-                .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
-                .expect("Failed to build 308 redirect response"),
-        ));
+        let response = Response::builder()
+            .status(308) // Permanent Redirect preserves method and body
+            .header(http::header::LOCATION, location)
+            .body(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync())
+            .map_err(|e| {
+                PipelineError::custom(format!("Failed to build 308 redirect response: {e}"))
+            })?;
+        ctx.res = Some(HttpResponse::Custom(response));
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.http.server.redirects",
             attributes: vec![

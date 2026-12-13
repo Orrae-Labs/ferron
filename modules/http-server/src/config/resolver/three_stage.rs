@@ -10,7 +10,9 @@ use super::super::prepare::{
     PreparedConfiguration, PreparedHostConfigurationBlock, PreparedHostConfigurationErrorConfig,
     PreparedHostConfigurationMatch, PreparedHostConfigurationMatcher,
 };
-use super::tree::*;
+use super::tree::{
+    ConditionalLookupKey, HostLookupKey, HostLookupMatch, HostLookupTree, PredicateMatcher,
+};
 use super::types::{ResolutionResult, ResolvedLocationPath};
 
 #[derive(Debug, Clone, Default)]
@@ -24,7 +26,7 @@ impl<T> ErrorHandlerStatusLookup<T> {
     fn new() -> Self {
         Self {
             catchall_values: Vec::new(),
-            status_code_values: Default::default(),
+            status_code_values: FxHashMap::default(),
         }
     }
 
@@ -58,8 +60,8 @@ impl<T> ErrorHandlerStatusLookup<T> {
 #[derive(Debug)]
 struct CompiledBlock {
     layer: Arc<ServerConfigurationBlock>,
-    branches: HostLookupTree<Arc<CompiledBlock>>,
-    error_handlers: ErrorHandlerStatusLookup<Arc<CompiledBlock>>,
+    branches: HostLookupTree<Arc<Self>>,
+    error_handlers: ErrorHandlerStatusLookup<Arc<Self>>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,16 @@ struct ResolvedBlockMatch {
     block: Arc<CompiledBlock>,
     matched_keys: Vec<HostLookupKey>,
     consumed_input_len: usize,
+}
+
+/// What [`ThreeStageResolver::resolve_block`] collects while it walks the
+/// matched blocks.
+struct BlockWalk<'a> {
+    configuration: &'a mut LayeredConfiguration,
+    matched_scopes: &'a mut Vec<MatchedScope>,
+    /// The longest matched location path so far.
+    best_path_segments: &'a mut Vec<String>,
+    matched_conditionals: &'a mut Vec<ServerConfigurationMatcherExpr>,
 }
 
 #[derive(Debug)]
@@ -89,6 +101,7 @@ pub struct ThreeStageResolver {
 
 impl ThreeStageResolver {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             global: None,
@@ -98,17 +111,17 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    pub fn from_prepared(prepared: PreparedConfiguration) -> Self {
+    pub(super) fn from_prepared(prepared: PreparedConfiguration) -> Self {
         let mut resolver = Self::new();
 
         for (ip_opt, hosts) in prepared {
             if let Some(default_host) = &hosts.default_host {
-                let compiled = Self::compile_block(Arc::clone(default_host));
+                let compiled = Self::compile_block(default_host);
                 resolver.insert_host(ip_opt, None, compiled);
             }
 
             for (hostname, block) in &hosts.named_hosts {
-                let compiled = Self::compile_block(Arc::clone(block));
+                let compiled = Self::compile_block(block);
                 resolver.insert_host(ip_opt, Some(hostname.as_str()), compiled);
             }
         }
@@ -117,7 +130,7 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    pub fn from_prepared_with_global(
+    pub(crate) fn from_prepared_with_global(
         prepared: PreparedConfiguration,
         global: Arc<ServerConfigurationBlock>,
     ) -> Self {
@@ -127,7 +140,7 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    pub fn resolve(
+    pub(crate) fn resolve(
         &self,
         ip: Option<IpAddr>,
         hostname: &str,
@@ -146,7 +159,7 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    pub fn resolve_error_scoped(
+    pub(crate) fn resolve_error_scoped(
         &self,
         ip: Option<IpAddr>,
         hostname: &str,
@@ -183,7 +196,7 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    pub fn global(&self) -> Option<Arc<ServerConfigurationBlock>> {
+    pub(crate) fn global(&self) -> Option<Arc<ServerConfigurationBlock>> {
         self.global.clone()
     }
 
@@ -194,14 +207,15 @@ impl ThreeStageResolver {
         hostname: Option<&str>,
         block: Arc<CompiledBlock>,
     ) {
-        match ip {
-            Some(ip) => {
-                let key = Self::scoped_host_lookup_key(ip, hostname);
-                self.scoped_hosts.insert_node(key).replace(block);
+        if let Some(ip) = ip {
+            let key = Self::scoped_host_lookup_key(ip, hostname);
+            if let Some(slot) = self.scoped_hosts.insert_node(key) {
+                *slot = Some(block);
             }
-            None => {
-                let key = Self::generic_host_lookup_key(hostname);
-                self.generic_hosts.insert_node(key).replace(block);
+        } else {
+            let key = Self::generic_host_lookup_key(hostname);
+            if let Some(slot) = self.generic_hosts.insert_node(key) {
+                *slot = Some(block);
             }
         }
     }
@@ -312,12 +326,14 @@ impl ThreeStageResolver {
     }
 
     #[inline]
-    fn compile_block(block: Arc<PreparedHostConfigurationBlock>) -> Arc<CompiledBlock> {
+    fn compile_block(block: &PreparedHostConfigurationBlock) -> Arc<CompiledBlock> {
         let mut branches = HostLookupTree::new();
 
         for matcher in &block.matches {
             if let Some((branch_key, child_block)) = Self::compile_match_branch(matcher) {
-                branches.insert_node(branch_key).replace(child_block);
+                if let Some(slot) = branches.insert_node(branch_key) {
+                    *slot = Some(child_block);
+                }
             }
         }
 
@@ -344,7 +360,7 @@ impl ThreeStageResolver {
     fn compile_match_branch(
         matcher: &PreparedHostConfigurationMatch,
     ) -> Option<(Vec<HostLookupKey>, Arc<CompiledBlock>)> {
-        let child_block = Self::compile_block(Arc::clone(&matcher.config));
+        let child_block = Self::compile_block(&matcher.config);
 
         match &matcher.matcher {
             PreparedHostConfigurationMatcher::Location(path) => {
@@ -373,7 +389,7 @@ impl ThreeStageResolver {
     fn compile_error_block(
         error_config: &PreparedHostConfigurationErrorConfig,
     ) -> Arc<CompiledBlock> {
-        Self::compile_block(Arc::new(error_config.config.clone()))
+        Self::compile_block(&error_config.config)
     }
 
     #[inline]
@@ -425,17 +441,18 @@ impl ThreeStageResolver {
                 &request_path_segments,
                 ctx,
                 &[],
-                &mut configuration,
-                &mut matched_scopes,
-                &mut matched_path_segments,
-                &mut matched_conditionals,
+                &mut BlockWalk {
+                    configuration: &mut configuration,
+                    matched_scopes: &mut matched_scopes,
+                    best_path_segments: &mut matched_path_segments,
+                    matched_conditionals: &mut matched_conditionals,
+                },
             );
         }
 
         let hostname_segments = host_matches
             .last()
-            .map(|host_match| Self::matched_hostname_segments(&host_match.matched_keys))
-            .unwrap_or_default();
+            .map_or_default(|host_match| Self::matched_hostname_segments(&host_match.matched_keys));
 
         Some(BaseResolution {
             configuration,
@@ -520,7 +537,6 @@ impl ThreeStageResolver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn resolve_block(
         block: &Arc<CompiledBlock>,
@@ -528,10 +544,7 @@ impl ThreeStageResolver {
         request_path_segments: &[String],
         ctx: &HttpContext,
         matched_path_prefix: &[String],
-        configuration: &mut LayeredConfiguration,
-        matched_scopes: &mut Vec<MatchedScope>,
-        best_path_segments: &mut Vec<String>,
-        matched_conditionals: &mut Vec<ServerConfigurationMatcherExpr>,
+        walk: &mut BlockWalk<'_>,
     ) {
         let matches = block
             .branches
@@ -541,23 +554,22 @@ impl ThreeStageResolver {
             .collect::<Vec<_>>();
 
         for branch_match in matches {
-            configuration.add_layer(Arc::clone(&branch_match.block.layer));
+            walk.configuration
+                .add_layer(Arc::clone(&branch_match.block.layer));
 
             let mut full_path_segments = matched_path_prefix.to_vec();
             full_path_segments.extend(Self::matched_location_segments(&branch_match.matched_keys));
-            if full_path_segments.len() >= best_path_segments.len() {
-                *best_path_segments = full_path_segments.clone();
+            if full_path_segments.len() >= walk.best_path_segments.len() {
+                walk.best_path_segments.clone_from(&full_path_segments);
             }
 
-            matched_conditionals.extend(Self::matched_conditionals(&branch_match.matched_keys));
+            walk.matched_conditionals
+                .extend(Self::matched_conditionals(&branch_match.matched_keys));
 
-            let consumed_path_segments =
-                Self::consumed_location_segments(&branch_match.matched_keys);
-            let remaining_path_keys = &request_path_keys[branch_match.consumed_input_len..];
-            let remaining_path_segments =
-                &request_path_segments[consumed_path_segments.min(request_path_segments.len())..];
+            let (remaining_path_keys, remaining_path_segments) =
+                Self::remaining_after(&branch_match, request_path_keys, request_path_segments);
 
-            matched_scopes.push(MatchedScope {
+            walk.matched_scopes.push(MatchedScope {
                 block: Arc::clone(&branch_match.block),
                 remaining_path_segments: remaining_path_segments.to_vec(),
             });
@@ -568,12 +580,28 @@ impl ThreeStageResolver {
                 remaining_path_segments,
                 ctx,
                 &full_path_segments,
-                configuration,
-                matched_scopes,
-                best_path_segments,
-                matched_conditionals,
+                walk,
             );
         }
+    }
+
+    /// The request path keys and segments left after a branch match consumed
+    /// its part. A count past the end leaves nothing.
+    #[inline]
+    fn remaining_after<'k, 's>(
+        branch_match: &ResolvedBlockMatch,
+        request_path_keys: &'k [HostLookupKey],
+        request_path_segments: &'s [String],
+    ) -> (&'k [HostLookupKey], &'s [String]) {
+        let consumed_path_segments = Self::consumed_location_segments(&branch_match.matched_keys);
+        (
+            request_path_keys
+                .get(branch_match.consumed_input_len..)
+                .unwrap_or_default(),
+            request_path_segments
+                .get(consumed_path_segments..)
+                .unwrap_or_default(),
+        )
     }
 
     #[inline]
@@ -594,11 +622,8 @@ impl ThreeStageResolver {
         for branch_match in matches {
             configuration.add_layer(Arc::clone(&branch_match.block.layer));
 
-            let consumed_path_segments =
-                Self::consumed_location_segments(&branch_match.matched_keys);
-            let remaining_path_keys = &request_path_keys[branch_match.consumed_input_len..];
-            let remaining_path_segments =
-                &request_path_segments[consumed_path_segments.min(request_path_segments.len())..];
+            let (remaining_path_keys, remaining_path_segments) =
+                Self::remaining_after(&branch_match, request_path_keys, request_path_segments);
 
             Self::apply_nested_layers(
                 &branch_match.block,
@@ -617,7 +642,12 @@ impl ThreeStageResolver {
             .filter_map(|key| match key {
                 HostLookupKey::HostDomainLevel(segment) => Some(segment.clone()),
                 HostLookupKey::HostDomainLevelWildcard => Some("*".to_string()),
-                _ => None,
+                HostLookupKey::IsLoopback
+                | HostLookupKey::IPv4Octet(_)
+                | HostLookupKey::IPv6Octet(_)
+                | HostLookupKey::HostnameEnd
+                | HostLookupKey::LocationSegment(_)
+                | HostLookupKey::Conditional(_) => None,
             })
             .collect::<Vec<_>>();
 
@@ -632,7 +662,14 @@ impl ThreeStageResolver {
                 HostLookupKey::LocationSegment(segment) if !segment.is_empty() => {
                     Some(segment.clone())
                 }
-                _ => None,
+                HostLookupKey::IsLoopback
+                | HostLookupKey::IPv4Octet(_)
+                | HostLookupKey::IPv6Octet(_)
+                | HostLookupKey::HostDomainLevel(_)
+                | HostLookupKey::HostDomainLevelWildcard
+                | HostLookupKey::HostnameEnd
+                | HostLookupKey::LocationSegment(_)
+                | HostLookupKey::Conditional(_) => None,
             })
             .collect()
     }

@@ -1,14 +1,12 @@
 //! Configuration Resolver
 
-mod matcher;
-#[allow(clippy::module_inception)]
-mod resolver;
+pub mod matcher;
 #[cfg(test)]
 mod tests;
-mod tree;
+mod three_stage;
+pub mod tree;
 mod types;
 
 // Re-export public types and the main resolver
-pub use resolver::ThreeStageResolver;
-#[allow(unused_imports)]
+pub use three_stage::ThreeStageResolver;
 pub use types::{ResolutionResult, ResolvedLocationPath};

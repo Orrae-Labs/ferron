@@ -20,14 +20,15 @@ use http_body_util::BodyExt;
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::request_handler;
 use crate::server::tls_resolve::RadixTree;
-use crate::server::HttpServerConfig;
+pub use crate::server::HttpServerConfig;
 
-pub const LOG_TARGET: &str = "ferron-http-server";
-pub type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
+const LOG_TARGET: &str = "ferron-http-server";
+type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
 pub type RequestHandlerFuture =
     Pin<Box<dyn std::future::Future<Output = Result<http::Response<ResponseBody>, io::Error>>>>;
 
 /// Bundled shared state for the per-request handler closure.
+///
 /// Cloning a single `Arc<RequestHandlerState>` replaces cloning 6 individual
 /// `Arc`s plus a `String` and a `CompositeEventSink`, reducing atomic
 /// refcount contention at high RPS.
@@ -85,7 +86,11 @@ pub type ObservabilityProviderEntry = (
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct HttpProtocols {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent protocol switches from the `protocols` directive; any combination is valid"
+)]
+pub struct HttpProtocols {
     pub http1: bool,
     pub http2: bool,
     pub http2_cleartext: bool,
@@ -93,6 +98,7 @@ pub(crate) struct HttpProtocols {
 }
 
 impl HttpProtocols {
+    #[must_use]
     pub const fn empty() -> Self {
         Self {
             http1: false,
@@ -103,7 +109,7 @@ impl HttpProtocols {
     }
 
     #[inline]
-    pub fn alpn_protocols_tcp(self) -> Vec<Vec<u8>> {
+    fn alpn_protocols_tcp(self) -> Vec<Vec<u8>> {
         let mut protocols = Vec::new();
         if self.http2 {
             protocols.push(b"h2".to_vec());
@@ -135,14 +141,18 @@ pub fn resolve_http_connection_options(
     hostname: Option<&str>,
 ) -> HttpConnectionOptions {
     let normalized_hostname = hostname.and_then(normalize_host_for_lookup);
-    match normalized_hostname.as_deref() {
-        Some(hostname) => resolver
-            .lookup_ip_and_hostname(ip, hostname)
-            .or_else(|| resolver.lookup_ip(ip)),
-        None => resolver.lookup_ip(ip),
-    }
-    .or_else(|| resolver.root_data())
-    .unwrap_or_default()
+    normalized_hostname
+        .as_deref()
+        .map_or_else(
+            || resolver.lookup_ip(ip),
+            |hostname| {
+                resolver
+                    .lookup_ip_and_hostname(ip, hostname)
+                    .or_else(|| resolver.lookup_ip(ip))
+            },
+        )
+        .or_else(|| resolver.root_data())
+        .unwrap_or_default()
 }
 
 /// Initialize event sinks from provider entries (called at request/connection time).
@@ -157,7 +167,7 @@ fn initialize_sinks_from_providers(
             sink: None,
             control_plane_metadata: control_plane_metadata.clone(),
         };
-        if let Ok(()) = provider.execute(&mut ctx) {
+        if matches!(provider.execute(&mut ctx), Ok(())) {
             if let Some(sink) = ctx.sink {
                 sinks.push(sink);
             }
@@ -168,14 +178,14 @@ fn initialize_sinks_from_providers(
 
 /// Helper to resolve root-level observability sinks (for pre-connection errors).
 #[inline]
+#[must_use]
 pub fn resolve_root_observability_sink(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     trace_sampler: Option<&ferron_observability::sampler::TraceSampler>,
 ) -> CompositeEventSink {
     let sinks = observability_resolver
         .root_data()
-        .map(|e| initialize_sinks_from_providers(&e))
-        .unwrap_or_default();
+        .map_or_default(|e| initialize_sinks_from_providers(&e));
     CompositeEventSink::with_sampler(sinks, trace_sampler.cloned())
 }
 
@@ -185,7 +195,7 @@ pub fn resolve_root_observability_sink(
 /// hostname, then IP only, then hostname only (which includes the global
 /// fallback stored as root data).
 #[inline]
-pub fn resolve_host_trace_settings(
+fn resolve_host_trace_settings(
     trace_settings_resolver: &RadixTree<Arc<HttpTraceSettings>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
@@ -291,9 +301,7 @@ fn resolve_observability_sink_with_normalized_and_resolver(
         (None, None) => observability_resolver.root_data(),
     };
 
-    let sinks = entries
-        .map(|e| initialize_sinks_from_providers(&e))
-        .unwrap_or_default();
+    let sinks = entries.map_or_default(|e| initialize_sinks_from_providers(&e));
     if sinks.is_empty() {
         fallback.clone()
     } else {
@@ -315,7 +323,7 @@ fn request_hostname_for_lookup<B>(
             request
                 .uri()
                 .authority()
-                .map(|authority| authority.as_str())
+                .map(http::uri::Authority::as_str)
                 .and_then(normalize_host_for_lookup)
         })
         .or_else(|| hinted_hostname.map(std::borrow::ToOwned::to_owned))
@@ -338,6 +346,7 @@ pub fn emit_error(
 }
 
 #[inline]
+#[must_use]
 pub fn normalize_host_for_lookup(host: &str) -> Option<String> {
     let host = host.trim();
     if host.is_empty() {
@@ -457,6 +466,7 @@ pub struct HttpConnectionOptions {
 }
 
 impl HttpConnectionOptions {
+    #[must_use]
     pub fn alpn_protocols(&self) -> Vec<Vec<u8>> {
         self.protocols.alpn_protocols_tcp()
     }
@@ -466,6 +476,12 @@ impl HttpConnectionOptions {
 pub struct ConnectionCountGuard;
 
 impl ConnectionCountGuard {
+    /// Counts a connection as active until the guard is dropped.
+    #[must_use = "the connection stops being counted when the guard is dropped"]
+    #[expect(
+        clippy::new_without_default,
+        reason = "creating a guard increments the active connection counter, which a `Default` impl would hide"
+    )]
     pub fn new() -> Self {
         ADMIN_METRICS
             .connections_active

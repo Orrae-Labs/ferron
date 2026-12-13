@@ -21,63 +21,7 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         let is_global = ctx.is_global;
         // Global-only directives (default port configuration)
         if is_global {
-            validate_directive!(config, ctx.used_directives, default_http_port, optional args(1) => [
-                ServerConfigurationValue::Number(_, _)
-                    | ServerConfigurationValue::Boolean(_, _)
-            ], {});
-
-            validate_directive!(config, ctx.used_directives, default_https_port, optional args(1) => [
-                ServerConfigurationValue::Number(_, _)
-                    | ServerConfigurationValue::Boolean(_, _)
-            ], {});
-
-            if config
-                .get_value("default_http_port")
-                .and_then(ServerConfigurationValue::as_number)
-                .is_some_and(|p| !(0..=65535).contains(&p))
-            {
-                return Err(ConfigurationValidationError::from(
-                    "default_http_port must be a number between 0 and 65535",
-                )
-                .with_span(
-                    config
-                        .directives
-                        .get("default_http_port")
-                        .and_then(|d| d.first())
-                        .and_then(|d| d.span.clone()),
-                ));
-            }
-            if config
-                .get_value("default_https_port")
-                .and_then(ServerConfigurationValue::as_number)
-                .is_some_and(|p| !(0..=65535).contains(&p))
-            {
-                return Err(ConfigurationValidationError::from(
-                    "default_https_port must be a number between 0 and 65535",
-                )
-                .with_span(
-                    config
-                        .directives
-                        .get("default_https_port")
-                        .and_then(|d| d.first())
-                        .and_then(|d| d.span.clone()),
-                ));
-            }
-
-            if config
-                .get_value("default_http_port")
-                .and_then(ServerConfigurationValue::as_boolean)
-                == Some(false)
-                && config
-                    .get_value("default_https_port")
-                    .and_then(ServerConfigurationValue::as_boolean)
-                    == Some(false)
-            {
-                ctx.add_best_practice_violation(
-                    "`default_http_port false` and `default_https_port false` disable implicit listeners for host blocks without explicit ports",
-                    config.span.clone(),
-                );
-            }
+            validate_default_ports(config, ctx)?;
         }
 
         // TLS settings
@@ -92,123 +36,7 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         });
 
         // HTTP settings
-        validate_directive!(config, ctx.used_directives, http, no_args, {
-            let mut sub = std::collections::HashSet::new();
-
-            validate_nested!(http, used(sub), protocols, args(*) => [ServerConfigurationValue::String(_, _)]);
-            if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.first()) {
-                if let Err(e) = crate::server::resolve_http_protocols(Some(http)) {
-                    return Err(
-                        ferron_core::config::validator::ConfigurationValidationError::from(e)
-                            .with_span(protocols.span.clone()),
-                    );
-                }
-            }
-
-            // OPTIONS * allowed methods
-            validate_nested!(http, used(sub), options_allowed_methods, args(1) => [
-                ServerConfigurationValue::String(_, _)
-                    | ServerConfigurationValue::InterpolatedString(_, _)
-            ]);
-            // The value is sent as an `Allow` response header.
-            if let Some(entry) = http
-                .directives
-                .get("options_allowed_methods")
-                .and_then(|entries| entries.first())
-            {
-                if let Some((value, span)) = entry.args.first().and_then(|arg| match arg {
-                    ServerConfigurationValue::String(value, span) => Some((value, span)),
-                    _ => None,
-                }) {
-                    if http::HeaderValue::from_str(value).is_err() {
-                        return Err(ferron_core::config::validator::ConfigurationValidationError::from(
-                            "`options_allowed_methods` value is not a valid `Allow` header value; it must not contain control bytes or line breaks",
-                        ).with_span(span.clone()));
-                    }
-                }
-            }
-
-            // Timeout
-            validate_nested!(http, used(sub), timeout, args(1) => [
-                ServerConfigurationValue::Number(_, _)
-                    | ServerConfigurationValue::Boolean(false, _)
-                    | ServerConfigurationValue::String(_, _)
-                    | ServerConfigurationValue::InterpolatedString(_, _)
-            ]);
-
-            // URL sanitization
-            if is_global {
-                validate_nested!(http, used(sub), url_sanitize, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-                validate_nested!(http, used(sub), url_reject_backslash, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-            }
-
-            // HTTP/1.x settings
-            validate_nested!(http, used(sub), h1_enable_early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-
-            // 103 Early Hints
-            validate_nested!(http, used(sub), early_hints, optional);
-
-            // HTTP/2 settings
-            validate_nested!(http, used(sub), h2_initial_window_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h2_max_frame_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h2_max_concurrent_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h2_max_header_list_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h2_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-            if let Err(e) = crate::server::validate_http_settings(Some(http)) {
-                return Err(
-                    ferron_core::config::validator::ConfigurationValidationError::from(e)
-                        .with_span(http.span.clone()),
-                );
-            }
-
-            // HTTP/3 settings
-            validate_nested!(http, used(sub), h3_qpack_max_table_capacity, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h3_qpack_blocked_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h3_max_field_section_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
-            validate_nested!(http, used(sub), h3_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-
-            // W3C Trace Context
-            validate_nested!(http, used(sub), trace, {
-                let mut trace_sub = std::collections::HashSet::new();
-                validate_nested!(trace, used(trace_sub), generate, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-                validate_nested!(trace, used(trace_sub), trust_request, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-                check_unused_subdirectives!(
-                    trace,
-                    trace_sub,
-                    &mut ctx.diagnostics,
-                    ctx.scope.clone()
-                );
-            });
-
-            // Trace sampling
-            validate_nested!(http, used(sub), trace_sampling, {
-                if let Some(entries) = http.directives.get("trace_sampling") {
-                    for entry in entries {
-                        ferron_observability::sampler::validate_trace_sampling_directive(
-                            entry, ctx,
-                        )?;
-                    }
-                }
-            });
-
-            // PROXY protocol. The PROXY header is parsed before the request, so
-            // this setting only applies from the global `http` block or from the
-            // host block without a hostname.
-            validate_nested!(http, used(sub), protocol_proxy, optional args(1) => [
-                ServerConfigurationValue::Boolean(_, _)
-            ] | args(0) => [
-                ServerConfigurationValue::Boolean(_, _)
-            ]);
-            if first_flag(http, "protocol_proxy") == Some(true) {
-                ctx.add_best_practice_violation(
-                    "`protocol_proxy` trusts client-provided PROXY protocol addresses; enable it only on listeners reachable exclusively by trusted load balancers",
-                    first_entry_span(http, "protocol_proxy"),
-                );
-            }
-
-            add_http_block_best_practice_diagnostics(http, ctx);
-            check_unused_subdirectives!(http, sub, &mut ctx.diagnostics, ctx.scope.clone());
-        });
+        validate_http_block(config, ctx)?;
 
         // Webroot
         validate_directive!(config, ctx.used_directives, root, args(1) => [
@@ -239,186 +67,10 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
         ], {});
 
         // Client IP from forwarded header
-        if let Some(entries) = config.directives.get("client_ip_from_header") {
-            ctx.used_directives
-                .insert("client_ip_from_header".to_string());
-            for entry in entries {
-                if entry.args.len() != 1 {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid directive 'client_ip_from_header': expected 1 argument, got {}",
-                        entry.args.len()
-                    ))
-                    .with_span(entry_span(entry)));
-                }
-                if !matches!(
-                    entry.args.first(),
-                    Some(ServerConfigurationValue::String(_, _))
-                        | Some(ServerConfigurationValue::InterpolatedString(_, _))
-                ) {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid directive 'client_ip_from_header': argument type mismatch",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-
-                if let Some(children) = &entry.children {
-                    for directive_name in children.directives.keys() {
-                        if directive_name != "trusted_proxy" {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid directive 'client_ip_from_header': unknown nested directive '{directive_name}'"
-                            ))
-                            .with_span(entry_span(entry)));
-                        }
-                    }
-
-                    if let Some(trusted_proxy_entries) = children.directives.get("trusted_proxy") {
-                        ctx.used_directives.insert("trusted_proxy".to_string());
-                        let mut has_trusted_proxy = false;
-                        for trusted_proxy_entry in trusted_proxy_entries {
-                            if trusted_proxy_entry.args.is_empty() {
-                                return Err(ConfigurationValidationError::from(
-                                    "Invalid directive 'trusted_proxy': expected at least one IP or CIDR",
-                                )
-                                .with_span(entry_span(trusted_proxy_entry)));
-                            }
-
-                            for arg in &trusted_proxy_entry.args {
-                                if !matches!(
-                                    arg,
-                                    ServerConfigurationValue::String(_, _)
-                                        | ServerConfigurationValue::InterpolatedString(_, _)
-                                ) {
-                                    return Err(ConfigurationValidationError::from(
-                                        "Invalid directive 'trusted_proxy': argument type mismatch",
-                                    )
-                                    .with_span(entry_span(trusted_proxy_entry)));
-                                }
-
-                                let expanded = match arg.as_string_with_interpolations(&HashMap::<
-                                    String,
-                                    String,
-                                >::new(
-                                )) {
-                                    Some(value) => value,
-                                    None => {
-                                        return Err(ConfigurationValidationError::from(
-                                            "Invalid directive 'trusted_proxy': argument type mismatch",
-                                        )
-                                        .with_span(entry_span(trusted_proxy_entry)));
-                                    }
-                                };
-                                if expanded.parse::<IpCidr>().is_err() {
-                                    return Err(ConfigurationValidationError::from(format!(
-                                        "Invalid directive 'trusted_proxy': '{expanded}' is not a valid IP or CIDR"
-                                    ))
-                                    .with_span(entry_span(trusted_proxy_entry)));
-                                }
-                                has_trusted_proxy = true;
-                                if expanded == "0.0.0.0/0" || expanded == "::/0" {
-                                    ctx.add_best_practice_violation(
-                                        "`trusted_proxy` trusts every source address; restrict forwarded client IP headers to reverse proxies you control",
-                                        trusted_proxy_entry.span.clone(),
-                                    );
-                                }
-                            }
-                        }
-                        if !has_trusted_proxy {
-                            ctx.add_best_practice_violation(
-                                "`client_ip_from_header` has no trusted proxy ranges, so forwarded client IP headers will be ignored",
-                                entry.span.clone(),
-                            );
-                        }
-                    } else {
-                        ctx.add_best_practice_violation(
-                            "`client_ip_from_header` should include `trusted_proxy` ranges for the reverse proxies allowed to supply client IP headers",
-                            entry.span.clone(),
-                        );
-                    }
-                } else {
-                    ctx.add_best_practice_violation(
-                        "`client_ip_from_header` should include a nested `trusted_proxy` block so untrusted clients cannot spoof forwarded client IP headers",
-                        entry.span.clone(),
-                    );
-                }
-            }
-        }
+        validate_client_ip_from_header(config, ctx)?;
 
         // Conditional directives
-        if config.has_directive("if") {
-            ctx.used_directives.insert("if".to_string());
-            for if_block in config.directives.get("if").iter().flat_map(|v| v.iter()) {
-                if if_block.children.is_none() {
-                    return Err(ConfigurationValidationError::from(
-                        "`if` directive must have a block",
-                    )
-                    .with_span(entry_span(if_block)));
-                }
-                if let Some(matcher) = if_block.get_value().and_then(|v| v.as_str()) {
-                    if !config.matchers.contains_key(matcher) {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Undefined matcher '{matcher}' for `if` block"
-                        ))
-                        .with_span(entry_span(if_block)));
-                    }
-                }
-            }
-        }
-        if config.has_directive("if_not") {
-            ctx.used_directives.insert("if_not".to_string());
-            for if_not_block in config
-                .directives
-                .get("if_not")
-                .iter()
-                .flat_map(|v| v.iter())
-            {
-                if if_not_block.children.is_none() {
-                    return Err(ConfigurationValidationError::from(
-                        "`if_not` directive must have a block",
-                    )
-                    .with_span(entry_span(if_not_block)));
-                }
-                if let Some(matcher) = if_not_block.get_value().and_then(|v| v.as_str()) {
-                    if !config.matchers.contains_key(matcher) {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Undefined matcher '{matcher}' for `if_not` block"
-                        ))
-                        .with_span(entry_span(if_not_block)));
-                    }
-                }
-            }
-        }
-        if config.has_directive("location") {
-            ctx.used_directives.insert("location".to_string());
-            for location_block in config
-                .directives
-                .get("location")
-                .iter()
-                .flat_map(|v| v.iter())
-            {
-                if location_block.children.is_none() {
-                    return Err(ConfigurationValidationError::from(
-                        "`location` directive must have a block",
-                    )
-                    .with_span(entry_span(location_block)));
-                }
-            }
-        }
-        if config.has_directive("handle_error") {
-            ctx.used_directives.insert("handle_error".to_string());
-            for handle_error_block in config
-                .directives
-                .get("handle_error")
-                .iter()
-                .flat_map(|v| v.iter())
-            {
-                if handle_error_block.children.is_none() {
-                    return Err(ConfigurationValidationError::from(
-                        "`handle_error` directive must have a block",
-                    )
-                    .with_span(entry_span(handle_error_block)));
-                }
-            }
-        }
+        validate_subblocks(config, ctx)?;
 
         // HTTP-only deployment check (per-host only)
         if !is_global {
@@ -428,6 +80,383 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpConfiguratio
 
         Ok(())
     }
+}
+
+/// Validates the global `default_http_port` and `default_https_port`
+/// directives.
+fn validate_default_ports(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    validate_directive!(config, ctx.used_directives, default_http_port, optional args(1) => [
+        ServerConfigurationValue::Number(_, _)
+            | ServerConfigurationValue::Boolean(_, _)
+    ], {});
+
+    validate_directive!(config, ctx.used_directives, default_https_port, optional args(1) => [
+        ServerConfigurationValue::Number(_, _)
+            | ServerConfigurationValue::Boolean(_, _)
+    ], {});
+
+    if config
+        .get_value("default_http_port")
+        .and_then(ServerConfigurationValue::as_number)
+        .is_some_and(|p| !(0..=65535).contains(&p))
+    {
+        return Err(ConfigurationValidationError::from(
+            "default_http_port must be a number between 0 and 65535",
+        )
+        .with_span(
+            config
+                .directives
+                .get("default_http_port")
+                .and_then(|d| d.first())
+                .and_then(|d| d.span.clone()),
+        ));
+    }
+    if config
+        .get_value("default_https_port")
+        .and_then(ServerConfigurationValue::as_number)
+        .is_some_and(|p| !(0..=65535).contains(&p))
+    {
+        return Err(ConfigurationValidationError::from(
+            "default_https_port must be a number between 0 and 65535",
+        )
+        .with_span(
+            config
+                .directives
+                .get("default_https_port")
+                .and_then(|d| d.first())
+                .and_then(|d| d.span.clone()),
+        ));
+    }
+
+    if config
+        .get_value("default_http_port")
+        .and_then(ServerConfigurationValue::as_boolean)
+        == Some(false)
+        && config
+            .get_value("default_https_port")
+            .and_then(ServerConfigurationValue::as_boolean)
+            == Some(false)
+    {
+        ctx.add_best_practice_violation(
+            "`default_http_port false` and `default_https_port false` disable implicit listeners for host blocks without explicit ports",
+            config.span.clone(),
+        );
+    }
+    Ok(())
+}
+
+/// Validates the `http` block of a global or host block.
+fn validate_http_block(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    let is_global = ctx.is_global;
+    validate_directive!(config, ctx.used_directives, http, no_args, {
+        let mut sub = std::collections::HashSet::new();
+
+        validate_nested!(http, used(sub), protocols, args(*) => [ServerConfigurationValue::String(_, _)]);
+        if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.first()) {
+            if let Err(e) = crate::server::resolve_http_protocols(Some(http)) {
+                return Err(
+                    ferron_core::config::validator::ConfigurationValidationError::from(e)
+                        .with_span(protocols.span.clone()),
+                );
+            }
+        }
+
+        // OPTIONS * allowed methods
+        validate_nested!(http, used(sub), options_allowed_methods, args(1) => [
+            ServerConfigurationValue::String(_, _)
+                | ServerConfigurationValue::InterpolatedString(_, _)
+        ]);
+        // The value is sent as an `Allow` response header.
+        if let Some(entry) = http
+            .directives
+            .get("options_allowed_methods")
+            .and_then(|entries| entries.first())
+        {
+            if let Some(ServerConfigurationValue::String(value, span)) = entry.args.first() {
+                if http::HeaderValue::from_str(value).is_err() {
+                    return Err(ferron_core::config::validator::ConfigurationValidationError::from(
+                        "`options_allowed_methods` value is not a valid `Allow` header value; it must not contain control bytes or line breaks",
+                    ).with_span(span.clone()));
+                }
+            }
+        }
+
+        // Timeout
+        validate_nested!(http, used(sub), timeout, args(1) => [
+            ServerConfigurationValue::Number(_, _)
+                | ServerConfigurationValue::Boolean(false, _)
+                | ServerConfigurationValue::String(_, _)
+                | ServerConfigurationValue::InterpolatedString(_, _)
+        ]);
+
+        // URL sanitization
+        if is_global {
+            validate_nested!(http, used(sub), url_sanitize, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            validate_nested!(http, used(sub), url_reject_backslash, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+        }
+
+        // HTTP/1.x settings
+        validate_nested!(http, used(sub), h1_enable_early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+
+        // 103 Early Hints
+        validate_nested!(http, used(sub), early_hints, optional);
+
+        // HTTP/2 settings
+        validate_nested!(http, used(sub), h2_initial_window_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h2_max_frame_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h2_max_concurrent_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h2_max_header_list_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h2_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+        if let Err(e) = crate::server::validate_http_settings(Some(http)) {
+            return Err(
+                ferron_core::config::validator::ConfigurationValidationError::from(e)
+                    .with_span(http.span.clone()),
+            );
+        }
+
+        // HTTP/3 settings
+        validate_nested!(http, used(sub), h3_qpack_max_table_capacity, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h3_qpack_blocked_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h3_max_field_section_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
+        validate_nested!(http, used(sub), h3_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+
+        // W3C Trace Context
+        validate_nested!(http, used(sub), trace, {
+            let mut trace_sub = std::collections::HashSet::new();
+            validate_nested!(trace, used(trace_sub), generate, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            validate_nested!(trace, used(trace_sub), trust_request, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+            check_unused_subdirectives!(trace, trace_sub, &mut ctx.diagnostics, ctx.scope.clone());
+        });
+
+        // Trace sampling
+        validate_nested!(http, used(sub), trace_sampling, {
+            if let Some(entries) = http.directives.get("trace_sampling") {
+                for entry in entries {
+                    ferron_observability::sampler::validate_trace_sampling_directive(entry, ctx)?;
+                }
+            }
+        });
+
+        // PROXY protocol. The PROXY header is parsed before the request, so
+        // this setting only applies from the global `http` block or from the
+        // host block without a hostname.
+        validate_nested!(http, used(sub), protocol_proxy, optional args(1) => [
+            ServerConfigurationValue::Boolean(_, _)
+        ] | args(0) => [
+            ServerConfigurationValue::Boolean(_, _)
+        ]);
+        if first_flag(http, "protocol_proxy") == Some(true) {
+            ctx.add_best_practice_violation(
+                "`protocol_proxy` trusts client-provided PROXY protocol addresses; enable it only on listeners reachable exclusively by trusted load balancers",
+                first_entry_span(http, "protocol_proxy"),
+            );
+        }
+
+        add_http_block_best_practice_diagnostics(http, ctx);
+        check_unused_subdirectives!(http, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    });
+    Ok(())
+}
+
+/// Validates `client_ip_from_header` directives and their `trusted_proxy`
+/// ranges.
+fn validate_client_ip_from_header(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    if let Some(entries) = config.directives.get("client_ip_from_header") {
+        ctx.used_directives
+            .insert("client_ip_from_header".to_string());
+        for entry in entries {
+            if entry.args.len() != 1 {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid directive 'client_ip_from_header': expected 1 argument, got {}",
+                    entry.args.len()
+                ))
+                .with_span(entry_span(entry)));
+            }
+            if !matches!(
+                entry.args.first(),
+                Some(
+                    ServerConfigurationValue::String(_, _)
+                        | ServerConfigurationValue::InterpolatedString(_, _)
+                )
+            ) {
+                return Err(ConfigurationValidationError::from(
+                    "Invalid directive 'client_ip_from_header': argument type mismatch",
+                )
+                .with_span(entry_span(entry)));
+            }
+
+            if let Some(children) = &entry.children {
+                for directive_name in children.directives.keys() {
+                    if directive_name != "trusted_proxy" {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Invalid directive 'client_ip_from_header': unknown nested directive '{directive_name}'"
+                        ))
+                        .with_span(entry_span(entry)));
+                    }
+                }
+
+                if let Some(trusted_proxy_entries) = children.directives.get("trusted_proxy") {
+                    ctx.used_directives.insert("trusted_proxy".to_string());
+                    let mut has_trusted_proxy = false;
+                    for trusted_proxy_entry in trusted_proxy_entries {
+                        if trusted_proxy_entry.args.is_empty() {
+                            return Err(ConfigurationValidationError::from(
+                                "Invalid directive 'trusted_proxy': expected at least one IP or CIDR",
+                            )
+                            .with_span(entry_span(trusted_proxy_entry)));
+                        }
+
+                        for arg in &trusted_proxy_entry.args {
+                            if !matches!(
+                                arg,
+                                ServerConfigurationValue::String(_, _)
+                                    | ServerConfigurationValue::InterpolatedString(_, _)
+                            ) {
+                                return Err(ConfigurationValidationError::from(
+                                    "Invalid directive 'trusted_proxy': argument type mismatch",
+                                )
+                                .with_span(entry_span(trusted_proxy_entry)));
+                            }
+
+                            let Some(expanded) = arg.as_string_with_interpolations(&HashMap::<
+                                String,
+                                String,
+                            >::new(
+                            )) else {
+                                return Err(ConfigurationValidationError::from(
+                                    "Invalid directive 'trusted_proxy': argument type mismatch",
+                                )
+                                .with_span(entry_span(trusted_proxy_entry)));
+                            };
+                            if expanded.parse::<IpCidr>().is_err() {
+                                return Err(ConfigurationValidationError::from(format!(
+                                    "Invalid directive 'trusted_proxy': '{expanded}' is not a valid IP or CIDR"
+                                ))
+                                .with_span(entry_span(trusted_proxy_entry)));
+                            }
+                            has_trusted_proxy = true;
+                            if expanded == "0.0.0.0/0" || expanded == "::/0" {
+                                ctx.add_best_practice_violation(
+                                    "`trusted_proxy` trusts every source address; restrict forwarded client IP headers to reverse proxies you control",
+                                    trusted_proxy_entry.span.clone(),
+                                );
+                            }
+                        }
+                    }
+                    if !has_trusted_proxy {
+                        ctx.add_best_practice_violation(
+                            "`client_ip_from_header` has no trusted proxy ranges, so forwarded client IP headers will be ignored",
+                            entry.span.clone(),
+                        );
+                    }
+                } else {
+                    ctx.add_best_practice_violation(
+                        "`client_ip_from_header` should include `trusted_proxy` ranges for the reverse proxies allowed to supply client IP headers",
+                        entry.span.clone(),
+                    );
+                }
+            } else {
+                ctx.add_best_practice_violation(
+                    "`client_ip_from_header` should include a nested `trusted_proxy` block so untrusted clients cannot spoof forwarded client IP headers",
+                    entry.span.clone(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates that `if`, `if_not`, `location` and `handle_error` directives
+/// have blocks and that conditionals name defined matchers.
+fn validate_subblocks(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    if config.has_directive("if") {
+        ctx.used_directives.insert("if".to_string());
+        for if_block in config.directives.get("if").iter().flat_map(|v| v.iter()) {
+            if if_block.children.is_none() {
+                return Err(
+                    ConfigurationValidationError::from("`if` directive must have a block")
+                        .with_span(entry_span(if_block)),
+                );
+            }
+            if let Some(matcher) = if_block.get_value().and_then(|v| v.as_str()) {
+                if !config.matchers.contains_key(matcher) {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Undefined matcher '{matcher}' for `if` block"
+                    ))
+                    .with_span(entry_span(if_block)));
+                }
+            }
+        }
+    }
+    if config.has_directive("if_not") {
+        ctx.used_directives.insert("if_not".to_string());
+        for if_not_block in config
+            .directives
+            .get("if_not")
+            .iter()
+            .flat_map(|v| v.iter())
+        {
+            if if_not_block.children.is_none() {
+                return Err(ConfigurationValidationError::from(
+                    "`if_not` directive must have a block",
+                )
+                .with_span(entry_span(if_not_block)));
+            }
+            if let Some(matcher) = if_not_block.get_value().and_then(|v| v.as_str()) {
+                if !config.matchers.contains_key(matcher) {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Undefined matcher '{matcher}' for `if_not` block"
+                    ))
+                    .with_span(entry_span(if_not_block)));
+                }
+            }
+        }
+    }
+    if config.has_directive("location") {
+        ctx.used_directives.insert("location".to_string());
+        for location_block in config
+            .directives
+            .get("location")
+            .iter()
+            .flat_map(|v| v.iter())
+        {
+            if location_block.children.is_none() {
+                return Err(ConfigurationValidationError::from(
+                    "`location` directive must have a block",
+                )
+                .with_span(entry_span(location_block)));
+            }
+        }
+    }
+    if config.has_directive("handle_error") {
+        ctx.used_directives.insert("handle_error".to_string());
+        for handle_error_block in config
+            .directives
+            .get("handle_error")
+            .iter()
+            .flat_map(|v| v.iter())
+        {
+            if handle_error_block.children.is_none() {
+                return Err(ConfigurationValidationError::from(
+                    "`handle_error` directive must have a block",
+                )
+                .with_span(entry_span(handle_error_block)));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn first_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
