@@ -3,7 +3,11 @@ use ferron_http::util::anti_xss::anti_xss;
 
 /// Generates a default error page
 #[must_use]
-pub fn generate_default_error_page(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn generate_default_error_page(
     status_code: http::StatusCode,
     server_administrator_email: Option<&str>,
     trace_id: Option<&str>,

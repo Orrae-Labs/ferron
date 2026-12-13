@@ -17,7 +17,7 @@ use super::file_pipeline::{
 use super::request_utils::emit_error_with_trace;
 
 /// One run of the main pipeline over a request context.
-pub struct PipelineRun<'a> {
+pub(super) struct PipelineRun<'a> {
     pub pipeline: &'a Pipeline<HttpContext>,
     pub file_pipeline: &'a Pipeline<HttpFileContext>,
     pub events: &'a CompositeEventSink,
@@ -117,7 +117,7 @@ fn apply_file_pipeline_error(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-pub async fn execute_pipeline_stages(ctx: &mut HttpContext, run: PipelineRun<'_>) {
+pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: PipelineRun<'_>) {
     let PipelineRun {
         pipeline,
         file_pipeline,

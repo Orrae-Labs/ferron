@@ -16,6 +16,13 @@ use ferron_observability::{
 };
 use std::net::SocketAddr;
 
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct ClientIpFromHeaderStage;
 
 #[async_trait(?Send)]

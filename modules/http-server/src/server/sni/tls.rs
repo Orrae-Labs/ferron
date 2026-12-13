@@ -8,7 +8,7 @@ type SniResolverLock = HostnameRadixTree<Arc<dyn ResolvesServerCert>>;
 
 /// Custom SNI resolver, consisting of multiple resolvers
 #[derive(Debug)]
-pub struct CustomSniResolver {
+pub(in crate::server) struct CustomSniResolver {
     fallback_resolver: Option<Arc<dyn ResolvesServerCert>>,
     resolvers: SniResolverLock,
 }
@@ -22,7 +22,7 @@ impl Default for CustomSniResolver {
 impl CustomSniResolver {
     /// Creates a custom SNI resolver
     #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             fallback_resolver: None,
             resolvers: HostnameRadixTree::new(),
@@ -30,12 +30,19 @@ impl CustomSniResolver {
     }
 
     /// Loads a fallback certificate resolver for a specific host
-    pub fn load_fallback_resolver(&mut self, fallback_resolver: Arc<dyn ResolvesServerCert>) {
+    pub(in crate::server) fn load_fallback_resolver(
+        &mut self,
+        fallback_resolver: Arc<dyn ResolvesServerCert>,
+    ) {
         self.fallback_resolver = Some(fallback_resolver);
     }
 
     /// Loads a host certificate resolver for a specific host
-    pub fn load_host_resolver(&mut self, host: &str, resolver: Arc<dyn ResolvesServerCert>) {
+    pub(in crate::server) fn load_host_resolver(
+        &mut self,
+        host: &str,
+        resolver: Arc<dyn ResolvesServerCert>,
+    ) {
         self.resolvers.insert(host, resolver);
     }
 }

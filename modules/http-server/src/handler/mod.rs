@@ -1,8 +1,8 @@
 mod bad_request;
 mod file_pipeline;
-pub mod observability;
-pub mod pipeline;
-pub mod request_utils;
+mod observability;
+mod pipeline;
+mod request_utils;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -30,7 +30,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use rustc_hash::FxHashMap;
 
-pub use crate::config::ThreeStageResolver;
+use crate::config::ThreeStageResolver;
 use crate::util::canonicalize_url::canonicalize_path;
 
 use self::observability::{
@@ -56,9 +56,13 @@ static REQUEST_DURATION_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
 ];
 
-pub type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
+type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 
-pub use bad_request::{bad_request_handler, RejectedConnection};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use bad_request::{bad_request_handler, RejectedConnection};
 
 /// Host-level control plane metadata attached to request events.
 type ControlPlaneMetadata = Option<Arc<BTreeMap<String, String>>>;
@@ -326,6 +330,13 @@ impl RequestScope<'_> {
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
 )]
 pub async fn request_handler(
     mut request: HttpRequest,

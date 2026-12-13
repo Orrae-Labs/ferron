@@ -93,6 +93,13 @@ struct BaseResolution {
     matched_scopes: Vec<MatchedScope>,
 }
 
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct ThreeStageResolver {
     global: Option<Arc<ServerConfigurationBlock>>,
     generic_hosts: HostLookupTree<Arc<CompiledBlock>>,
@@ -102,6 +109,13 @@ pub struct ThreeStageResolver {
 impl ThreeStageResolver {
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn new() -> Self {
         Self {
             global: None,

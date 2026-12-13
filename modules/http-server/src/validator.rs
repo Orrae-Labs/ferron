@@ -10,7 +10,11 @@ use ferron_core::config::{
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 
-pub struct HttpConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HttpConfigurationValidator;
 
 impl ferron_core::config::validator::ConfigurationValidator for HttpConfigurationValidator {
     fn validate_block(

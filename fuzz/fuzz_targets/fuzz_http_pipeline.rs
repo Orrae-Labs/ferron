@@ -6,9 +6,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
-use ferron_http_server::config::ThreeStageResolver;
-use ferron_http_server::handler::request_handler;
-use ferron_http_server::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
+use ferron_http_server::fuzz::{
+    request_handler, ClientIpFromHeaderStage, HttpsRedirectStage, ThreeStageResolver,
+};
 use ferron_observability::CompositeEventSink;
 use http_body_util::BodyExt;
 use libfuzzer_sys::fuzz_target;
@@ -122,7 +122,7 @@ fuzz_target!(|input: &[u8]| {
             None, // tls_params
             None, // host_control_plane_metadata
             None, // host_control_plane_span_links
-            Arc::new(ferron_http_server::config::HttpTraceSettings::default()),
+            Arc::new(ferron_http_server::fuzz::HttpTraceSettings::default()),
         )
         .await;
 

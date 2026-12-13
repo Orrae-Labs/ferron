@@ -26,13 +26,17 @@ use crate::util::quinn_mt::{QuinnMTChannels, QuinnMTRuntime};
 const SERVER_CID_LEN: usize = 8;
 
 #[derive(Default)]
-pub struct QuicTlsSniResolvers {
+pub(super) struct QuicTlsSniResolvers {
     pub host: HashMap<IpAddr, CustomSniResolver>,
     pub fallback: Option<CustomSniResolver>,
 }
 
 #[derive(Default)]
-pub struct QuicTlsResolver {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct QuicTlsResolver {
     host: HashMap<IpAddr, Arc<quinn::ServerConfig>>,
     fallback: Option<Arc<quinn::ServerConfig>>,
 }
@@ -94,7 +98,7 @@ impl TryFrom<QuicTlsSniResolvers> for QuicTlsResolver {
     }
 }
 
-pub struct QuicListenerHandle {
+pub(super) struct QuicListenerHandle {
     cancel_token: Arc<CancellationToken>,
 }
 
@@ -106,7 +110,7 @@ impl QuicListenerHandle {
     ///
     /// Returns the error of binding a UDP socket, or the first error of
     /// setting up an endpoint on a primary thread.
-    pub fn new(
+    pub(super) fn new(
         address: &[SocketAddr],
         config: &ConfigArcSwap,
         runtime: &mut ferron_core::runtime::Runtime,
@@ -185,7 +189,7 @@ impl QuicListenerHandle {
     }
 
     #[inline]
-    pub fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.cancel_token.cancel();
     }
 }

@@ -7,13 +7,13 @@ use ferron_http::HttpContext;
 use super::matcher::{evaluate_matcher_conditions, CompiledMatcherExpr};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct ConditionalLookupKey {
+pub(super) struct ConditionalLookupKey {
     pub exprs: Vec<ServerConfigurationMatcherExpr>,
     pub negated: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum HostLookupKey {
+pub(super) enum HostLookupKey {
     IsLoopback,
     IPv4Octet(u8),
     IPv6Octet(u8),
@@ -57,7 +57,7 @@ impl Ord for HostLookupMultiKey {
 }
 
 #[derive(Debug, Clone)]
-pub struct ConditionalMatcher {
+pub(in crate::config::resolver) struct ConditionalMatcher {
     compiled_exprs: Vec<CompiledMatcherExpr>,
     negated: bool,
 }
@@ -90,14 +90,14 @@ impl ConditionalMatcher {
 }
 
 #[derive(Debug, Clone)]
-pub enum PredicateMatcher {
+pub(super) enum PredicateMatcher {
     HostDomainWildcard,
     Conditional(ConditionalMatcher),
 }
 
 impl PredicateMatcher {
     #[inline]
-    pub fn from_key(key: &HostLookupKey) -> Option<Self> {
+    pub(super) fn from_key(key: &HostLookupKey) -> Option<Self> {
         match key {
             HostLookupKey::HostDomainLevelWildcard => Some(Self::HostDomainWildcard),
             HostLookupKey::Conditional(conditional) => {
@@ -166,12 +166,12 @@ impl<T> Default for HostLookupNode<T> {
 }
 
 #[derive(Debug)]
-pub struct HostLookupTree<T> {
+pub(super) struct HostLookupTree<T> {
     root: HostLookupNode<T>,
 }
 
 #[derive(Debug)]
-pub struct HostLookupMatch<'a, T> {
+pub(super) struct HostLookupMatch<'a, T> {
     pub value: &'a T,
     pub matched_keys: Vec<HostLookupKey>,
     pub consumed_input_len: usize,
@@ -187,7 +187,7 @@ impl<T> Default for HostLookupTree<T> {
 impl<T> HostLookupTree<T> {
     #[inline]
     #[must_use]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             root: HostLookupNode::default(),
         }
@@ -198,7 +198,7 @@ impl<T> HostLookupTree<T> {
     /// invalid regex); nodes for the keys before it may already exist then,
     /// with empty values.
     #[inline]
-    pub fn insert_node(&mut self, key: Vec<HostLookupKey>) -> Option<&mut Option<T>> {
+    pub(super) fn insert_node(&mut self, key: Vec<HostLookupKey>) -> Option<&mut Option<T>> {
         let mut current_node = &mut self.root;
         let mut key_iter = key.into_iter();
         let mut key_option = key_iter.next();
@@ -292,7 +292,7 @@ impl<T> HostLookupTree<T> {
     }
 
     #[inline]
-    pub fn get<'a>(
+    pub(super) fn get<'a>(
         &'a self,
         key: &[HostLookupKey],
         ctx: &HttpContext,

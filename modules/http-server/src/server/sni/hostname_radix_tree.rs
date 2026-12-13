@@ -52,7 +52,7 @@ impl<T> HostnameRadixTreeNode<T> {
 
 /// A radix tree for hostname lookups, supporting exact matches and wildcard matches
 #[derive(Debug)]
-pub struct HostnameRadixTree<T> {
+pub(in crate::server) struct HostnameRadixTree<T> {
     root: HostnameRadixTreeNode<T>,
 }
 
@@ -66,7 +66,7 @@ impl<T> HostnameRadixTree<T> {
     /// Creates a new empty hostname radix tree
     #[inline]
     #[must_use]
-    pub const fn new() -> Self {
+    pub(in crate::server) const fn new() -> Self {
         Self {
             root: HostnameRadixTreeNode {
                 exact_value: None,
@@ -78,7 +78,7 @@ impl<T> HostnameRadixTree<T> {
 
     /// Inserts a configuration value into the tree based on the provided key
     #[inline]
-    pub fn insert(&mut self, matcher: &str, value: T) {
+    pub(in crate::server) fn insert(&mut self, matcher: &str, value: T) {
         let mut key: Vec<Cow<'static, str>> = Vec::new();
         let mut is_wildcard = false;
         for part in matcher.split('.').rev() {
@@ -173,7 +173,7 @@ impl<T> HostnameRadixTree<T> {
 
     /// Obtains a reference to the configuration value associated with the provided multi-key, if it exists
     #[inline]
-    pub fn get<'a>(&'a self, hostname: &'a str) -> Option<&'a T> {
+    pub(in crate::server) fn get<'a>(&'a self, hostname: &'a str) -> Option<&'a T> {
         let mut key: HostnameRadixTreeMultiKey<'a> = HostnameRadixTreeMultiKey(
             hostname
                 .split('.')

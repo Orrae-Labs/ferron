@@ -30,7 +30,7 @@ use super::native_sockets::{
 };
 
 #[derive(Clone, Debug)]
-pub struct UnixListenerOptions {
+pub(in crate::server) struct UnixListenerOptions {
     pub path: PathBuf,
     pub backlog: Option<i32>,
     pub mode: Option<u32>,
@@ -38,7 +38,7 @@ pub struct UnixListenerOptions {
     pub group: Option<String>,
 }
 
-pub struct UnixListenerHandle {
+pub(super) struct UnixListenerHandle {
     cancel_token: Arc<CancellationToken>,
     path: PathBuf,
 }
@@ -52,7 +52,7 @@ impl UnixListenerHandle {
     /// Returns an error when the path exists and is not a socket, or when
     /// creating, binding, listening on or setting the mode of the socket
     /// fails.
-    pub fn new(
+    pub(super) fn new(
         options: &UnixListenerOptions,
         http3_alt_svc: bool,
         config: &ConfigArcSwap,
@@ -87,7 +87,7 @@ impl UnixListenerHandle {
         })
     }
 
-    pub fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.cancel_token.cancel();
     }
 }
@@ -504,7 +504,7 @@ async fn reject_without_certificate(
 /// Returns an error when a `unix` directive has no string path, an empty
 /// path, a path with a NUL byte or one of 108 bytes or more, an invalid
 /// `mode`, or a path used by another `unix` directive.
-pub fn resolve_unix_listener_options(
+pub(super) fn resolve_unix_listener_options(
     global_config: &ferron_core::config::ServerConfigurationBlock,
 ) -> anyhow::Result<Vec<UnixListenerOptions>> {
     let Some(entries) = global_config.directives.get("unix") else {

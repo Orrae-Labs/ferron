@@ -387,7 +387,7 @@ pub(super) fn convert_control_plane_span_links(
         .collect()
 }
 
-pub struct ActiveRequestGuard<'a> {
+pub(super) struct ActiveRequestGuard<'a> {
     attrs: Vec<(&'static str, MetricAttributeValue)>,
     trace_ctx: Option<EventTraceContext>,
     events: &'a CompositeEventSink,
@@ -396,7 +396,7 @@ pub struct ActiveRequestGuard<'a> {
 impl<'a> ActiveRequestGuard<'a> {
     #[inline]
     #[must_use]
-    pub fn new(
+    pub(super) fn new(
         attrs: Vec<(&'static str, MetricAttributeValue)>,
         trace_ctx: Option<EventTraceContext>,
         events: &'a CompositeEventSink,

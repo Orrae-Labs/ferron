@@ -16,6 +16,13 @@ use ferron_observability::{
 use http::{HeaderValue, Response};
 use http_body_util::{BodyExt, Empty};
 
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct HttpsRedirectStage;
 
 impl Default for HttpsRedirectStage {

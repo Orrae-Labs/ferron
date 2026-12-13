@@ -1,6 +1,6 @@
 #![no_main]
 
-use ferron_http_server::util::canonicalize_url::canonicalize_path;
+use ferron_http_server::fuzz::canonicalize_path;
 use libfuzzer_sys::fuzz_target;
 
 fn assert_no_path_traversal(routing: &str, forwarding: &str) {

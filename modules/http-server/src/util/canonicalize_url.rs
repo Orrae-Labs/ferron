@@ -5,6 +5,13 @@ use smallvec::SmallVec;
 
 /// Authoritative semantic path for routing, ACLs, cache keys, and scope checks.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct CanonicalizedPath<'a> {
     /// Authoritative semantic path for routing, ACLs, cache keys, and scope checks.
     ///
@@ -36,6 +43,13 @@ pub struct CanonicalizedPath<'a> {
 
 /// Errors that can occur during path canonicalization.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub enum CanonicalizationError {
     /// Input does not start with `/` or contains invalid characters.
     MalformedPath,
@@ -182,6 +196,13 @@ const fn decode_escape(after: &[u8]) -> Result<(Escape, &[u8]), Canonicalization
 /// - [`CanonicalizationError::RootEscape`] if a `..` segment would climb
 ///   above the root.
 /// - [`CanonicalizationError::InvalidUtf8`] if decoding yields invalid UTF-8.
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn canonicalize_path(raw_path: &str) -> Result<CanonicalizedPath<'_>, CanonicalizationError> {
     if raw_path == "*" {
         return Ok(CanonicalizedPath {

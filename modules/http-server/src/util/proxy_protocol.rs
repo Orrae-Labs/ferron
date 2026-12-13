@@ -42,7 +42,11 @@ const READ_BUFFER_LEN: usize = 512;
 /// [`std::io::ErrorKind::InvalidData`] error if no valid v1 or v2 header is
 /// present, a v2 header is longer than the read buffer, or a v2 header
 /// carries Unix socket addresses.
-pub async fn read_proxy_header<I>(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn read_proxy_header<I>(
     mut stream: I,
 ) -> Result<(I, Option<SocketAddr>, Option<SocketAddr>), std::io::Error>
 where

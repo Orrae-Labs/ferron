@@ -23,7 +23,11 @@ use super::request_utils::{
 use super::ResponseBody;
 
 /// The connection whose request is rejected before request handling.
-pub struct RejectedConnection<'a> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RejectedConnection<'a> {
     pub local_address: Option<SocketAddr>,
     pub remote_address: Option<SocketAddr>,
     pub unix_socket_path: Option<PathBuf>,
@@ -46,7 +50,11 @@ const REQUEST_COUNT_UNIT: &str = "{request}";
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-pub async fn bad_request_handler(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn bad_request_handler(
     is_timeout: bool,
     connection: RejectedConnection<'_>,
 ) -> Response<ResponseBody> {

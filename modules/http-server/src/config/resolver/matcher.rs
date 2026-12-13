@@ -14,7 +14,7 @@ use regex::Regex;
 /// Regexes are compiled at configuration insertion time, not at evaluation time.
 /// Only Regex and `NotRegex` operations use compiled patterns; other operators work with string values.
 #[derive(Debug, Clone)]
-pub struct CompiledMatcherExpr {
+pub(super) struct CompiledMatcherExpr {
     /// The original matcher expression
     pub expr: ServerConfigurationMatcherExpr,
     /// Compiled regex for the right operand if it's a Regex/NotRegex operation with a static pattern
@@ -29,7 +29,7 @@ impl CompiledMatcherExpr {
     /// Returns an error naming the pattern if the expression is a
     /// `Regex`/`NotRegex` operation with a static pattern that does not compile.
     #[inline]
-    pub fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, String> {
+    pub(super) fn new(expr: ServerConfigurationMatcherExpr) -> Result<Self, String> {
         let compiled_regex = if matches!(
             expr.op,
             ServerConfigurationMatcherOperator::Regex
@@ -66,7 +66,10 @@ impl CompiledMatcherExpr {
 
 /// Evaluate a collection of conditional expressions with AND logic (all must match).
 #[inline]
-pub fn evaluate_matcher_conditions(exprs: &[CompiledMatcherExpr], ctx: &HttpContext) -> bool {
+pub(super) fn evaluate_matcher_conditions(
+    exprs: &[CompiledMatcherExpr],
+    ctx: &HttpContext,
+) -> bool {
     exprs
         .iter()
         .all(|expr| evaluate_matcher_condition(expr, ctx))

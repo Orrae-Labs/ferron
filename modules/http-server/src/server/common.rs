@@ -20,11 +20,11 @@ use http_body_util::BodyExt;
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::request_handler;
 use crate::server::tls_resolve::RadixTree;
-pub use crate::server::HttpServerConfig;
+pub(super) use crate::server::HttpServerConfig;
 
 const LOG_TARGET: &str = "ferron-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
-pub type RequestHandlerFuture =
+pub(super) type RequestHandlerFuture =
     Pin<Box<dyn std::future::Future<Output = Result<http::Response<ResponseBody>, io::Error>>>>;
 
 /// Bundled shared state for the per-request handler closure.
@@ -37,7 +37,7 @@ pub type RequestHandlerFuture =
 /// Connection-scoped radix tree lookups (observability, HTTP connection options)
 /// are resolved once at connection setup and cached here, avoiding redundant
 /// tree traversals on every HTTP request within the same connection.
-pub struct RequestHandlerState {
+pub(super) struct RequestHandlerState {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
     pub error_pipeline: Arc<Pipeline<HttpErrorContext>>,
@@ -76,9 +76,9 @@ pub struct RequestHandlerState {
 }
 
 // Type alias for the config ArcSwap
-pub type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
+pub(super) type ConfigArcSwap = Arc<ArcSwap<HttpServerConfig>>;
 
-pub type ObservabilityProviderEntry = (
+type ObservabilityProviderEntry = (
     Arc<dyn Provider<ObservabilityContext>>,
     Arc<ferron_core::config::ServerConfigurationBlock>,
     Option<Arc<std::collections::BTreeMap<String, String>>>,
@@ -90,7 +90,11 @@ pub type ObservabilityProviderEntry = (
     clippy::struct_excessive_bools,
     reason = "four independent protocol switches from the `protocols` directive; any combination is valid"
 )]
-pub struct HttpProtocols {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HttpProtocols {
     pub http1: bool,
     pub http2: bool,
     pub http2_cleartext: bool,
@@ -99,7 +103,7 @@ pub struct HttpProtocols {
 
 impl HttpProtocols {
     #[must_use]
-    pub const fn empty() -> Self {
+    pub(super) const fn empty() -> Self {
         Self {
             http1: false,
             http2: false,
@@ -135,7 +139,7 @@ impl Default for HttpProtocols {
 }
 
 #[inline]
-pub fn resolve_http_connection_options(
+pub(super) fn resolve_http_connection_options(
     resolver: &RadixTree<HttpConnectionOptions>,
     ip: IpAddr,
     hostname: Option<&str>,
@@ -179,7 +183,7 @@ fn initialize_sinks_from_providers(
 /// Helper to resolve root-level observability sinks (for pre-connection errors).
 #[inline]
 #[must_use]
-pub fn resolve_root_observability_sink(
+pub(super) fn resolve_root_observability_sink(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     trace_sampler: Option<&ferron_observability::sampler::TraceSampler>,
 ) -> CompositeEventSink {
@@ -217,7 +221,7 @@ fn resolve_host_trace_settings(
 /// metadata, so global `control_plane { metadata { ... } }` still applies to
 /// hosts that define their own `observability` block.
 #[inline]
-pub fn resolve_host_control_plane_metadata(
+pub(super) fn resolve_host_control_plane_metadata(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
@@ -246,7 +250,7 @@ pub fn resolve_host_control_plane_metadata(
 /// span links, so global `control_plane { span_links { ... } }` still applies
 /// to hosts that define their own `observability` block.
 #[inline]
-pub fn resolve_host_control_plane_span_links(
+pub(super) fn resolve_host_control_plane_span_links(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
@@ -270,7 +274,7 @@ pub fn resolve_host_control_plane_span_links(
 }
 
 #[inline]
-pub fn resolve_observability_sink(
+pub(super) fn resolve_observability_sink(
     observability_resolver: &RadixTree<Vec<ObservabilityProviderEntry>>,
     ip: Option<IpAddr>,
     hostname: Option<&str>,
@@ -330,7 +334,7 @@ fn request_hostname_for_lookup<B>(
 }
 
 #[inline]
-pub fn emit_error(
+pub(super) fn emit_error(
     observability: &CompositeEventSink,
     message: impl Into<String>,
     attributes: Vec<(&'static str, LogAttributeValue)>,
@@ -347,7 +351,7 @@ pub fn emit_error(
 
 #[inline]
 #[must_use]
-pub fn normalize_host_for_lookup(host: &str) -> Option<String> {
+pub(super) fn normalize_host_for_lookup(host: &str) -> Option<String> {
     let host = host.trim();
     if host.is_empty() {
         return None;
@@ -375,7 +379,7 @@ pub fn normalize_host_for_lookup(host: &str) -> Option<String> {
 }
 
 #[inline]
-pub fn build_request_handler(
+pub(super) fn build_request_handler(
     state: std::rc::Rc<RequestHandlerState>,
 ) -> impl Fn(Request<zincio_http::Incoming>) -> RequestHandlerFuture {
     move |request: Request<zincio_http::Incoming>| {
@@ -439,7 +443,11 @@ pub fn build_request_handler(
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Http2Settings {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Http2Settings {
     pub initial_window_size: Option<u32>,
     pub max_frame_size: Option<u32>,
     pub max_concurrent_streams: Option<u32>,
@@ -448,7 +456,11 @@ pub struct Http2Settings {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Http3Settings {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct Http3Settings {
     pub qpack_max_table_capacity: Option<u64>,
     pub qpack_blocked_streams: Option<u64>,
     pub max_field_section_size: Option<u64>,
@@ -456,7 +468,11 @@ pub struct Http3Settings {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct HttpConnectionOptions {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HttpConnectionOptions {
     pub timeout: Option<std::time::Duration>,
     pub protocols: HttpProtocols,
     pub h1_enable_early_hints: bool,
@@ -467,22 +483,18 @@ pub struct HttpConnectionOptions {
 
 impl HttpConnectionOptions {
     #[must_use]
-    pub fn alpn_protocols(&self) -> Vec<Vec<u8>> {
+    pub(super) fn alpn_protocols(&self) -> Vec<Vec<u8>> {
         self.protocols.alpn_protocols_tcp()
     }
 }
 
 /// RAII guard that decrements the active connection counter on drop.
-pub struct ConnectionCountGuard;
+pub(super) struct ConnectionCountGuard;
 
 impl ConnectionCountGuard {
     /// Counts a connection as active until the guard is dropped.
     #[must_use = "the connection stops being counted when the guard is dropped"]
-    #[expect(
-        clippy::new_without_default,
-        reason = "creating a guard increments the active connection counter, which a `Default` impl would hide"
-    )]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         ADMIN_METRICS
             .connections_active
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -499,7 +511,7 @@ impl Drop for ConnectionCountGuard {
 }
 
 #[derive(Debug)]
-pub struct NoCertResolver;
+pub(super) struct NoCertResolver;
 
 impl rustls::server::ResolvesServerCert for NoCertResolver {
     #[inline]

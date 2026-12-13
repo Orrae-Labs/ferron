@@ -34,7 +34,11 @@ struct QuinnMTDatagram {
 /// must use [`QuinnMTConnectionIdGenerator`], which only issues connection IDs
 /// that hash back to the endpoint that generated them.
 #[derive(Debug)]
-pub struct QuinnMTRuntime<Rt> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct QuinnMTRuntime<Rt> {
     inner: Rt,
     channels: Arc<QuinnMTChannels>,
     /// Stable index of this endpoint in the shared channel table.
@@ -44,7 +48,11 @@ pub struct QuinnMTRuntime<Rt> {
 /// Shared routing table. One slot per endpoint, indexed by its `id`. Each
 /// endpoint registers its sender here when its socket is created.
 #[derive(Debug)]
-pub struct QuinnMTChannels {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct QuinnMTChannels {
     inner: Mutex<Vec<Option<Arc<QuinnMTDatagramQueue>>>>,
     /// Length of the server connection IDs used for routing. It must match the
     /// connection ID length the endpoints issue, because short-header packets
@@ -57,7 +65,7 @@ impl QuinnMTChannels {
     /// is the server connection ID length they will issue (8 by default).
     #[inline]
     #[must_use]
-    pub fn new(endpoint_count: usize, cid_len: usize) -> Arc<Self> {
+    pub(crate) fn new(endpoint_count: usize, cid_len: usize) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(vec![None; endpoint_count]),
             cid_len: if cid_len == 0 { 8 } else { cid_len },
@@ -122,7 +130,7 @@ impl<Rt: quinn::Runtime> QuinnMTRuntime<Rt> {
     /// endpoint's stable index (`0..endpoint_count`); pass the same `channels`
     /// `Arc` to every endpoint.
     #[inline]
-    pub const fn new(inner: Rt, channels: Arc<QuinnMTChannels>, id: usize) -> Self {
+    pub(crate) const fn new(inner: Rt, channels: Arc<QuinnMTChannels>, id: usize) -> Self {
         Self {
             inner,
             channels,
@@ -133,7 +141,7 @@ impl<Rt: quinn::Runtime> QuinnMTRuntime<Rt> {
     /// Build the connection ID generator this endpoint must use on its
     /// `EndpointConfig`, so the CIDs it issues route back to this endpoint.
     #[inline]
-    pub fn cid_generator(&self) -> QuinnMTConnectionIdGenerator {
+    pub(crate) fn cid_generator(&self) -> QuinnMTConnectionIdGenerator {
         QuinnMTConnectionIdGenerator::new(self.id, self.channels.clone())
     }
 }
@@ -331,7 +339,11 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
 /// as `QuinnMTChannels::select`) equals `id`, so all of a connection's
 /// packets route back to this endpoint regardless of the random connection ID
 /// the client chose for its first Initial.
-pub struct QuinnMTConnectionIdGenerator {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct QuinnMTConnectionIdGenerator {
     id: usize,
     channels: Arc<QuinnMTChannels>,
 }

@@ -6,7 +6,11 @@ use ferron_core::config::ServerConfigurationMatcherExpr;
 
 /// Represents a resolved location path through the configuration tree
 #[derive(Debug, Clone, Default)]
-pub struct ResolvedLocationPath {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ResolvedLocationPath {
     /// IP address filter (Stage 1)
     pub ip: Option<IpAddr>,
     /// Hostname segments from root to leaf (Stage 2)
@@ -53,7 +57,11 @@ impl fmt::Display for ResolvedLocationPath {
 }
 
 /// Result of a configuration resolution
-pub struct ResolutionResult {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ResolutionResult {
     /// The layered configuration from all matched stages
     pub configuration: LayeredConfiguration,
     /// The resolved location path
@@ -65,7 +73,7 @@ pub struct ResolutionResult {
 impl ResolutionResult {
     #[inline]
     #[must_use]
-    pub const fn new(
+    pub(super) const fn new(
         configuration: LayeredConfiguration,
         location_path: ResolvedLocationPath,
         has_error_config: bool,

@@ -1,7 +1,7 @@
-pub mod hostname_radix_tree;
-pub mod tls;
+mod hostname_radix_tree;
+mod tls;
 
-pub use tls::*;
+pub(super) use tls::*;
 
 // Re-export HostnameRadixTree for sibling modules (e.g., tls_resolve)
-pub use hostname_radix_tree::HostnameRadixTree;
+pub(super) use hostname_radix_tree::HostnameRadixTree;

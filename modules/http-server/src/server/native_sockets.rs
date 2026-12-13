@@ -37,19 +37,24 @@ pub(super) const DEFAULT_SOCKET_BACKLOG: i32 = -1;
     target_os = "openbsd",
     target_os = "dragonfly"
 )))]
-pub const DEFAULT_SOCKET_BACKLOG: i32 = 4096;
+pub(super) const DEFAULT_SOCKET_BACKLOG: i32 = 4096;
 
 /// Distinguishes TCP connections (with peer/listen addresses) from Unix domain
 /// socket connections (with a filesystem path).
 #[derive(Clone, Debug)]
-pub enum ConnectionAddr {
+pub(super) enum ConnectionAddr {
     Tcp {
         remote_address: SocketAddr,
         local_address: SocketAddr,
     },
-    Unix {
-        unix_socket_path: PathBuf,
-    },
+    #[cfg_attr(
+        not(unix),
+        expect(
+            dead_code,
+            reason = "only the Unix listener creates Unix socket connections"
+        )
+    )]
+    Unix { unix_socket_path: PathBuf },
 }
 
 impl ConnectionAddr {
@@ -62,7 +67,7 @@ impl ConnectionAddr {
 }
 
 #[inline]
-pub fn emit_connection_error_metric(
+pub(super) fn emit_connection_error_metric(
     observability: &CompositeEventSink,
     transport: &'static str,
     stage: &'static str,
@@ -113,7 +118,7 @@ fn build_http2_options(connection_options: &HttpConnectionOptions) -> Http2Optio
 }
 
 #[inline]
-pub fn build_bad_request_handler(
+fn build_bad_request_handler(
     state: std::rc::Rc<RequestHandlerState>,
 ) -> impl Fn(bool) -> RequestHandlerFuture {
     move |is_timeout: bool| {
@@ -238,7 +243,7 @@ impl NegotiatedTls {
 
 /// An accepted connection, after any PROXY header and TLS handshake, and
 /// everything it is served with.
-pub struct HttpConnection {
+pub(super) struct HttpConnection {
     pub conn_addr: ConnectionAddr,
     /// The server configuration current when the connection was accepted.
     pub server_config: Arc<HttpServerConfig>,
@@ -498,7 +503,7 @@ fn connection_error_attrs(
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 #[inline]
-pub async fn handle_http1_connection<S>(socket: S, connection: HttpConnection)
+pub(super) async fn handle_http1_connection<S>(socket: S, connection: HttpConnection)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
@@ -528,7 +533,7 @@ where
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 #[inline]
-pub async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
+pub(super) async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
@@ -542,7 +547,7 @@ where
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 #[inline]
-pub async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
+pub(super) async fn handle_http1_connection_zerocopy<S>(socket: S, connection: HttpConnection)
 where
     for<'a> S: tokio::io::AsyncRead
         + tokio::io::AsyncWrite
@@ -575,7 +580,7 @@ where
     reason = "stages are `async_trait(?Send)`; connections run on the thread-per-core runtime, so the future never crosses threads"
 )]
 #[inline]
-pub async fn handle_http2_connection<S>(socket: S, connection: HttpConnection)
+pub(super) async fn handle_http2_connection<S>(socket: S, connection: HttpConnection)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {

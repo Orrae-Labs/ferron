@@ -12,7 +12,7 @@ use ferron_observability::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-pub use ferron_http::trace_context::to_event_trace_context;
+pub(super) use ferron_http::trace_context::to_event_trace_context;
 
 /// Build the OpenTelemetry `http.route` value from the matched location path.
 ///
@@ -375,7 +375,7 @@ pub(super) fn next_span_key(prefix: &str) -> String {
 /// How a request's trace context is chosen, from the `http { trace }` and
 /// `trace_sampling` settings.
 #[derive(Debug, Clone, Copy)]
-pub struct TraceContextPolicy {
+pub(super) struct TraceContextPolicy {
     /// Generate a trace context for requests that arrive without one.
     pub generate: bool,
     /// The sampled flag of a generated trace context.
@@ -387,7 +387,7 @@ pub struct TraceContextPolicy {
 }
 
 #[inline]
-pub fn resolve_request_trace_context(
+pub(super) fn resolve_request_trace_context(
     request: &HttpRequest,
     policy: TraceContextPolicy,
     has_traces: bool,
@@ -510,7 +510,7 @@ const fn categorize_http_method(method: &http::Method) -> &'static str {
 
 /// Build the common metric attributes shared across all HTTP metrics.
 #[inline]
-pub fn build_metric_attributes(
+pub(super) fn build_metric_attributes(
     request: &HttpRequest,
     encrypted: bool,
     previous_error: Option<u16>,
@@ -545,7 +545,7 @@ pub fn build_metric_attributes(
 
 #[inline]
 #[must_use]
-pub fn get_error_log_attributes(
+pub(super) fn get_error_log_attributes(
     error_type: &'static str,
     error_message: Option<String>,
     local_address: Option<std::net::SocketAddr>,

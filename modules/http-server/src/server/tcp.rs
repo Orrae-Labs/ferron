@@ -27,7 +27,7 @@ use super::native_sockets::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TcpListenerOptions {
+pub(super) struct TcpListenerOptions {
     pub address: Vec<SocketAddr>,
     pub send_buffer_size: Option<usize>,
     pub recv_buffer_size: Option<usize>,
@@ -35,7 +35,7 @@ pub struct TcpListenerOptions {
     pub multipath: bool,
 }
 
-pub struct TcpListenerHandle {
+pub(super) struct TcpListenerHandle {
     cancel_token: Arc<CancellationToken>,
 }
 
@@ -54,7 +54,7 @@ impl TcpListenerHandle {
     ///
     /// Returns the error of creating, configuring, binding or listening on a
     /// listener socket.
-    pub fn new(
+    pub(super) fn new(
         options: &TcpListenerOptions,
         http3_alt_svc: bool,
         config: &ConfigArcSwap,
@@ -95,7 +95,7 @@ impl TcpListenerHandle {
         Ok(Self { cancel_token })
     }
 
-    pub fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.cancel_token.cancel();
     }
 }

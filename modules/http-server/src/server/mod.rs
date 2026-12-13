@@ -48,14 +48,14 @@ use crate::config::{
 use crate::server::quic::{QuicTlsResolver, QuicTlsSniResolvers};
 use crate::server::tls_resolve::{RadixTree, TlsResolverRadixTree};
 
-pub mod common;
-pub mod native_sockets;
-pub mod quic;
-pub mod sni;
-pub mod tcp;
-pub mod tls_resolve;
+mod common;
+mod native_sockets;
+mod quic;
+mod sni;
+mod tcp;
+mod tls_resolve;
 #[cfg(unix)]
-pub mod unix;
+mod unix;
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferron_core::providers::Provider<ObservabilityContext>>,
@@ -66,7 +66,11 @@ type ObservabilityProviderEntry = (
 
 /// Configuration that can be atomically swapped during reload.
 /// Contains all reloadable state for the HTTP server module.
-pub struct HttpServerConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HttpServerConfig {
     pub pipeline: Arc<Pipeline<HttpContext>>,
     pub file_pipeline: Arc<Pipeline<HttpFileContext>>,
     pub error_pipeline: Arc<Pipeline<HttpErrorContext>>,
@@ -348,7 +352,11 @@ fn resolve_http_u64(
 ///
 /// Returns an error when `h2_initial_window_size` or `h2_max_frame_size` is
 /// not an integer in its protocol range.
-pub fn validate_http_settings(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn validate_http_settings(
     http_config: Option<&ServerConfigurationBlock>,
 ) -> anyhow::Result<()> {
     resolve_http_u32_in_range(
@@ -404,7 +412,11 @@ fn effective_http_config(
 ///
 /// Returns an error when a value is not a string or not a supported
 /// protocol, when no protocol is enabled, or when both `h1` and `h2c` are.
-pub fn resolve_http_protocols(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolve_http_protocols(
     http_config: Option<&ServerConfigurationBlock>,
 ) -> anyhow::Result<common::HttpProtocols> {
     let Some(protocols_entry) = http_config
@@ -828,7 +840,11 @@ fn trace_sampling_config(global_config: &ServerConfigurationBlock) -> TraceSampl
 
 /// TCP/QUIC HTTP listener — one instance per TCP port.
 /// See module-level docs for why this is separate from `UnixHttpModule`.
-pub struct BasicHttpModule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BasicHttpModule {
     config: ConfigArcSwap,
     listeners: Mutex<Vec<tcp::TcpListenerHandle>>,
     quic_listeners: Mutex<Vec<quic::QuicListenerHandle>>,
@@ -1092,7 +1108,7 @@ impl BasicHttpModule {
     /// `http` connection options, a missing or failing TLS or observability
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
-    pub fn new(
+    pub(crate) fn new(
         registry: &ferron_core::registry::Registry,
         port_config: &ferron_core::config::ServerConfigurationPort,
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
@@ -1125,7 +1141,7 @@ impl BasicHttpModule {
     /// `http` connection options, a missing or failing TLS or observability
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
-    pub fn reload(
+    pub(crate) fn reload(
         &self,
         registry: &ferron_core::registry::Registry,
         port_config: &ferron_core::config::ServerConfigurationPort,
@@ -1199,7 +1215,11 @@ impl Drop for BasicHttpModule {
 /// (Unix only, merged hosts). See module-level docs for why this is separate
 /// from `BasicHttpModule`.
 #[cfg(unix)]
-pub struct UnixHttpModule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UnixHttpModule {
     config: ConfigArcSwap,
     listeners: Mutex<Vec<unix::UnixListenerHandle>>,
 }
@@ -1214,7 +1234,7 @@ impl UnixHttpModule {
     /// `http` connection options, a missing or failing TLS or observability
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
-    pub fn new(
+    pub(crate) fn new(
         registry: &ferron_core::registry::Registry,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
@@ -1248,7 +1268,7 @@ impl UnixHttpModule {
     /// `http` connection options, a missing or failing TLS or observability
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
-    pub fn reload(
+    pub(crate) fn reload(
         &self,
         registry: &ferron_core::registry::Registry,
         global_config: &Arc<ServerConfigurationBlock>,

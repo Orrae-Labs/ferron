@@ -13,6 +13,13 @@ use ferron_observability::sampler::{TraceSampler, TraceSamplingConfig};
 
 /// Trace behaviour for one host.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct HttpTraceSettings {
     /// `http { trace { generate } }`: generate a trace context for requests that
     /// arrive without one.
@@ -39,7 +46,7 @@ impl HttpTraceSettings {
     /// Build the sampler used by the trace sinks for this host.
     #[inline]
     #[must_use]
-    pub fn sampler(&self) -> TraceSampler {
+    pub(crate) fn sampler(&self) -> TraceSampler {
         TraceSampler::new(&self.sampling)
     }
 
@@ -49,7 +56,7 @@ impl HttpTraceSettings {
     /// upstream services and access logs agree with what Ferron exports.
     #[inline]
     #[must_use]
-    pub const fn default_sampled(&self) -> bool {
+    pub(crate) const fn default_sampled(&self) -> bool {
         !matches!(
             self.sampling.mode,
             ferron_observability::sampler::TraceSamplingMode::AlwaysOff
@@ -63,7 +70,7 @@ impl HttpTraceSettings {
     /// sampler is not probabilistic or the probability carries no information.
     #[inline]
     #[must_use]
-    pub fn sampling_probability(&self) -> Option<f64> {
+    pub(crate) fn sampling_probability(&self) -> Option<f64> {
         self.sampling.mode.root_probability()
     }
 }
@@ -109,7 +116,11 @@ fn first_entry<'a>(
 /// Resolve trace settings for one host, falling back to the global block for
 /// every directive the host leaves unset.
 #[inline]
-pub fn resolve_trace_settings(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolve_trace_settings(
     global: Option<&ServerConfigurationBlock>,
     host: Option<&ServerConfigurationBlock>,
 ) -> HttpTraceSettings {

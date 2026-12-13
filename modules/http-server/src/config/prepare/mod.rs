@@ -13,7 +13,11 @@ use rustc_hash::FxHashMap;
 /// - Zero-allocation lookups via `HashMap::get(hostname)` using `&str` (Borrow)
 /// - Cheap `Arc::clone` instead of deep cloning on every request
 #[derive(Debug, Clone, Default)]
-pub struct HostConfigs {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HostConfigs {
     /// Default host config (for `host None` / `_` block)
     pub default_host: Option<Arc<PreparedHostConfigurationBlock>>,
     /// Named host configs, keyed by hostname
@@ -45,10 +49,14 @@ impl HostConfigs {
     }
 }
 
-pub type PreparedConfiguration = HashMap<Option<IpAddr>, HostConfigs>;
+pub(super) type PreparedConfiguration = HashMap<Option<IpAddr>, HostConfigs>;
 
 #[derive(Debug, Clone)]
-pub struct PreparedHostConfigurationBlock {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PreparedHostConfigurationBlock {
     pub directives: Arc<FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>>,
     pub matches: Vec<PreparedHostConfigurationMatch>,
     pub error_config: Vec<PreparedHostConfigurationErrorConfig>,
@@ -64,13 +72,21 @@ impl TryFrom<ServerConfigurationBlock> for PreparedHostConfigurationBlock {
 }
 
 #[derive(Debug, Clone)]
-pub struct PreparedHostConfigurationMatch {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PreparedHostConfigurationMatch {
     pub matcher: PreparedHostConfigurationMatcher,
     pub config: Arc<PreparedHostConfigurationBlock>,
 }
 
 #[derive(Eq, PartialEq, Ord, PartialOrd, Debug, Clone)]
-pub enum PreparedHostConfigurationMatcher {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum PreparedHostConfigurationMatcher {
     Location(String),
     IfConditional(Vec<ServerConfigurationMatcherExpr>),
     IfNotConditional(Vec<ServerConfigurationMatcherExpr>),
@@ -81,7 +97,11 @@ type MakeConditionalMatcher =
     fn(Vec<ServerConfigurationMatcherExpr>) -> PreparedHostConfigurationMatcher;
 
 #[derive(Debug, Clone)]
-pub struct PreparedHostConfigurationErrorConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PreparedHostConfigurationErrorConfig {
     pub error_code: Option<u16>,
     pub config: PreparedHostConfigurationBlock,
 }
@@ -94,7 +114,11 @@ pub struct PreparedHostConfigurationErrorConfig {
 /// directive has no block, an `if`/`if_not` names an undefined matcher, or a
 /// `handle_error` code is outside `0..=65535`.
 #[inline]
-pub fn prepare_host_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn prepare_host_config(
     port: ferron_core::config::ServerConfigurationPort,
 ) -> Result<PreparedConfiguration, Box<dyn std::error::Error>> {
     let mut result: PreparedConfiguration = PreparedConfiguration::new();

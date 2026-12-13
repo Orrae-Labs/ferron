@@ -8,7 +8,11 @@ use ferron_tls::TlsContext;
 
 /// Result of automatic TLS provider selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TlsAutoSelection {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum TlsAutoSelection {
     /// Use the "local" provider.
     Local,
     /// Use the "acme" provider.
@@ -18,7 +22,11 @@ pub enum TlsAutoSelection {
 }
 
 /// Select the appropriate automatic TLS provider for a host.
-pub fn select_auto_tls_provider(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn select_auto_tls_provider(
     registry: &ferron_core::registry::Registry,
     host: Option<&str>,
     ip: Option<&str>,
@@ -49,7 +57,13 @@ pub fn select_auto_tls_provider(
 
 /// Create a synthetic `tls` directive entry for a specific provider.
 #[must_use]
-pub fn create_synthetic_tls_directive(provider_name: &str) -> ServerConfigurationDirectiveEntry {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn create_synthetic_tls_directive(
+    provider_name: &str,
+) -> ServerConfigurationDirectiveEntry {
     let synthetic_children = ServerConfigurationBlock {
         directives: Arc::new(FxHashMap::from_iter([(
             "provider".to_string(),
