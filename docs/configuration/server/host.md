@@ -20,6 +20,8 @@ A hostname without an explicit port (for example, `example.com`) starts two list
 - `default_http_port` (default: 80) serves plain HTTP.
 - `default_https_port` (default: 443) serves HTTPS with automatic ACME TLS.
 
+These listeners share their ports with host blocks that name the same port explicitly. For example, `example.com` and `*:80` are both served on port 80.
+
 On the HTTPS listener, Ferron enables TLS through the ACME provider, which is Let's Encrypt by default. The provider gets and renews certificates at startup. An explicit `tls` directive overrides this behavior.
 
 `localhost`, `127.0.0.1`, and `::1` use the local TLS provider instead of ACME. This gives HTTPS for development without public certificates.

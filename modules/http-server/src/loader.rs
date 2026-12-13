@@ -1,6 +1,5 @@
 //! Module loader implementation
 
-use rustc_hash::FxHashMap;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -117,7 +116,7 @@ fn expand_default_ports(
 /// configuration passed in has a port.
 fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfigurationPort> {
     let mut port_configs_new: Vec<ServerConfigurationPort> = Vec::new();
-    for mut port_config in expanded {
+    for port_config in expanded {
         // Expansion sets a port on every configuration.
         let Some(port) = port_config.port else {
             continue;
@@ -126,35 +125,21 @@ fn merge_port_configs(expanded: Vec<ServerConfigurationPort>) -> Vec<ServerConfi
             port_configs_new.push(port_config);
             continue;
         };
-        // Merge hosts
-        let mut new_hosts = Vec::new();
-        for existing_host in &mut existing.hosts {
-            if let Some((_, new_block)) = port_config
+        // Merge hosts: a host already on this port gets the new block's
+        // directives (the later block wins on a conflict); other hosts are added.
+        for (filters, new_block) in port_config.hosts {
+            if let Some((_, existing_block)) = existing
                 .hosts
                 .iter_mut()
-                .find(|(filters, _)| filters == &existing_host.0)
+                .find(|(existing_filters, _)| existing_filters == &filters)
             {
-                // Merge the configuration blocks
-                let mut merged_block = FxHashMap::default();
-                merged_block.extend(
-                    existing_host
-                        .1
-                        .directives
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone())),
-                );
-                merged_block.extend(
-                    new_block
-                        .directives
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone())),
-                );
-                new_block.directives = Arc::new(merged_block);
+                let mut merged_directives = (*existing_block.directives).clone();
+                merged_directives.extend(Arc::unwrap_or_clone(new_block.directives));
+                existing_block.directives = Arc::new(merged_directives);
             } else {
-                new_hosts.push(existing_host.clone());
+                existing.hosts.push((filters, new_block));
             }
         }
-        existing.hosts.extend(new_hosts);
     }
     port_configs_new
 }
@@ -650,6 +635,53 @@ mod tests {
             span: None,
         };
         (filters, block)
+    }
+
+    fn root(path: &str) -> FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>> {
+        std::iter::once((
+            "root".to_owned(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(path.to_owned(), None)],
+                ..ServerConfigurationDirectiveEntry::default()
+            }],
+        ))
+        .collect()
+    }
+
+    fn root_of(port_config: &ServerConfigurationPort, host: Option<&str>) -> Option<String> {
+        port_config
+            .hosts
+            .iter()
+            .find(|(filters, _)| filters.host.as_deref() == host)
+            .and_then(|(_, block)| block.get_value("root"))
+            .and_then(ServerConfigurationValue::as_str)
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn merge_port_configs_keeps_the_hosts_of_both_configs() {
+        let merged = merge_port_configs(vec![
+            ServerConfigurationPort {
+                port: Some(80),
+                hosts: vec![make_host_block(None, root("/a"))],
+            },
+            ServerConfigurationPort {
+                port: Some(80),
+                hosts: vec![
+                    make_host_block(Some("example.test"), root("/b")),
+                    make_host_block(None, root("/c")),
+                ],
+            },
+        ]);
+        assert_eq!(merged.len(), 1);
+        let port_80 = &merged[0];
+        assert_eq!(port_80.hosts.len(), 2);
+        assert_eq!(
+            root_of(port_80, Some("example.test")).as_deref(),
+            Some("/b")
+        );
+        // The same host on both configs is merged, and the later block wins.
+        assert_eq!(root_of(port_80, None).as_deref(), Some("/c"));
     }
 
     #[test]
