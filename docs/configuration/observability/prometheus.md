@@ -98,6 +98,8 @@ When configured, the module starts an HTTP server and exposes metrics at `/metri
 curl http://localhost:8889/metrics
 ```
 
+If the endpoint cannot accept a connection, for example because Ferron ran out of file descriptors, it logs "Prometheus endpoint failed to accept a connection" and retries. The wait starts at 10 ms and doubles after each failure, up to 1 second.
+
 Example output in text format:
 
 ```text

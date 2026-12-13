@@ -148,6 +148,10 @@ Ferron always redacts sensitive values. The remaining output still shows routing
 
 Ferron stops and restarts the admin listener on every reload. A valid configuration starts a new listener immediately. If you remove the `admin` block, the listener stays off.
 
+### The log shows "Admin API failed to accept a connection"
+
+The listener could not accept a new connection, most often because Ferron ran out of file descriptors (`Too many open files`). The listener keeps running. It waits 10 ms before the next attempt and doubles the wait after each failure, up to 1 second, so a full descriptor table does not keep a CPU core busy. Raise the descriptor limit (`ulimit -n`, or `LimitNOFILE` in the systemd unit) if the message repeats.
+
 ### The admin API is bound to `0.0.0.0`
 
 Change the address and reload:

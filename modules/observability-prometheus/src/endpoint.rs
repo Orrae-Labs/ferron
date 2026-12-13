@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
@@ -12,6 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::mutex::ListenerMutexGuard;
 use crate::PrometheusBackendConfig;
+
+/// First wait after a failed `accept`; doubles on each further failure.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
+/// Longest wait between `accept` attempts while they keep failing.
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
 type EndpointState = (
     Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
@@ -80,9 +86,23 @@ pub(crate) async fn endpoint_listener_fn(
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     ferron_core::log_info!("Prometheus endpoint listening on {}", config.listen);
     let server = async {
+        let mut accept_backoff = ACCEPT_BACKOFF_MIN;
         loop {
-            let Ok((sock, _)) = listener.accept().await else {
-                continue;
+            let sock = match listener.accept().await {
+                Ok((sock, _)) => {
+                    accept_backoff = ACCEPT_BACKOFF_MIN;
+                    sock
+                }
+                Err(err) => {
+                    ferron_core::log_warn!(
+                        "Prometheus endpoint failed to accept a connection: {err}"
+                    );
+                    // Errors such as EMFILE repeat until descriptors are freed,
+                    // so wait instead of spinning on them.
+                    tokio::time::sleep(accept_backoff).await;
+                    accept_backoff = accept_backoff.saturating_mul(2).min(ACCEPT_BACKOFF_MAX);
+                    continue;
+                }
             };
 
             // Nagle only adds latency here; the connection works either way.

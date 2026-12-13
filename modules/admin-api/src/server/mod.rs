@@ -7,6 +7,7 @@ mod mutex;
 mod router;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use ferron_core::config::ServerConfiguration;
@@ -20,6 +21,11 @@ use tokio_util::sync::CancellationToken;
 use crate::config::AdminConfig;
 use crate::handlers::AdminState;
 use crate::server::router::request_fn;
+
+/// First wait after a failed `accept`; doubles on each further failure.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
+/// Longest wait between `accept` attempts while they keep failing.
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
 /// Admin API module implementing the `Module` trait.
 ///
@@ -127,16 +133,33 @@ impl Module for AdminApiModule {
                     ferron_core::log_info!("Admin API listening on {}", config.listen);
                     let reload_tokenc = reload_token.clone();
                     let mut server = Box::pin(async move {
+                        let mut accept_backoff = ACCEPT_BACKOFF_MIN;
                         loop {
-                            let Ok((sock, _)) = (tokio::select! {
+                            let accepted = tokio::select! {
                                 // Leaving the loop ends this future, which drops the
                                 // listener before the listener mutex is released.
                                 () = reload_tokenc.cancelled() => break,
-                                r = listener.accept() => {
-                                    r
+                                r = listener.accept() => r,
+                            };
+                            let sock = match accepted {
+                                Ok((sock, _)) => {
+                                    accept_backoff = ACCEPT_BACKOFF_MIN;
+                                    sock
                                 }
-                            }) else {
-                                continue;
+                                Err(err) => {
+                                    ferron_core::log_warn!(
+                                        "Admin API failed to accept a connection: {err}"
+                                    );
+                                    // Errors such as EMFILE repeat until descriptors are
+                                    // freed, so wait instead of spinning on them.
+                                    tokio::select! {
+                                        () = reload_tokenc.cancelled() => break,
+                                        () = tokio::time::sleep(accept_backoff) => {}
+                                    }
+                                    accept_backoff =
+                                        accept_backoff.saturating_mul(2).min(ACCEPT_BACKOFF_MAX);
+                                    continue;
+                                }
                             };
 
                             // Nagle only adds latency here; the connection works either way.
