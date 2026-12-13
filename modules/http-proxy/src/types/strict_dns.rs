@@ -9,6 +9,135 @@ use std::sync::Arc;
 
 use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstream};
 
+/// Logs that `hostname` has no A/AAAA records.
+fn log_no_records(event_sink: &ferron_observability::CompositeEventSink, hostname: &str) {
+    event_sink.emit(ferron_observability::Event::Log(
+        ferron_observability::LogEvent {
+            level: ferron_observability::LogLevel::Debug,
+            message: format!("No A/AAAA records for {hostname}"),
+            summary: "No A/AAAA records".into(),
+            target: crate::LOG_TARGET,
+            attributes: vec![(
+                "dns.name",
+                ferron_observability::LogAttributeValue::String(hostname.to_string()),
+            )],
+            trace_context: None,
+        },
+    ));
+}
+
+/// The path part of `url` (everything after the authority), with a leading `/`
+/// per segment, or an empty string when there is none.
+fn url_path(url: &str) -> String {
+    let mut split = url.split('/');
+    if split.next().is_some_and(|s| s.ends_with(':')) {
+        split.next();
+        split.next();
+    }
+    split.fold(String::new(), |mut s, j| {
+        s.push('/');
+        s.push_str(j);
+        s
+    })
+}
+
+/// Resolves `hostname` on the secondary runtime and caches the result.
+async fn resolve_and_cache(
+    event_sink: Arc<ferron_observability::CompositeEventSink>,
+    hostname: String,
+    port: u16,
+    url: String,
+    dns_servers: Vec<std::net::IpAddr>,
+    inner: crate::types::upstream::UpstreamInner,
+) -> Vec<Arc<ResolvedUpstream>> {
+    let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
+        event_sink.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level: ferron_observability::LogLevel::Warn,
+                message: "Failed to create DNS resolver for strict DNS".to_string(),
+                summary: "Failed to create DNS resolver".into(),
+                target: crate::LOG_TARGET,
+                attributes: Vec::new(),
+                trace_context: None,
+            },
+        ));
+        return Vec::new();
+    };
+
+    // Resolve A and AAAA records using lookup_ip
+    match resolver.lookup_ip(hostname.clone()).await {
+        Ok(lookup) => {
+            let ttl = lookup
+                .valid_until()
+                .saturating_duration_since(std::time::Instant::now());
+            let scheme = if url.starts_with("https://") {
+                "https"
+            } else {
+                "http"
+            };
+            let path = url_path(&url);
+            let mut upstreams: Vec<Arc<ResolvedUpstream>> = lookup
+                .iter()
+                .map(|ip| {
+                    Arc::new(ResolvedUpstream {
+                        proxy_to: format!("{scheme}://{hostname}:{port}{path}"),
+                        connect_to: Some(SocketAddr::new(ip, port)),
+                        proxy_unix: None,
+                        inner: inner.clone(),
+                        dns_status: DnsResolutionStatus::Resolved,
+                    })
+                })
+                .collect();
+
+            if upstreams.is_empty() {
+                // Log a warning if no upstreams were resolved
+                log_no_records(&event_sink, &hostname);
+            }
+
+            upstreams.sort_unstable_by(|a, b| {
+                (&a.proxy_to, &a.proxy_unix, &a.connect_to).cmp(&(
+                    &b.proxy_to,
+                    &b.proxy_unix,
+                    &b.connect_to,
+                ))
+            });
+
+            // Store the upstreams in the cache
+            super::dns_cache::insert_strict_dns(
+                &hostname,
+                port,
+                &dns_servers,
+                upstreams.clone(),
+                ttl,
+            );
+            upstreams
+        }
+        Err(e) => {
+            // NXDOMAIN or no records, not necessarily an error...
+            event_sink.emit(ferron_observability::Event::Log(
+                ferron_observability::LogEvent {
+                    level: ferron_observability::LogLevel::Debug,
+                    message: format!("No A/AAAA records for {hostname}: {e}"),
+                    summary: "No A/AAAA records".into(),
+                    target: crate::LOG_TARGET,
+                    attributes: vec![
+                        (
+                            "dns.name",
+                            ferron_observability::LogAttributeValue::String(hostname),
+                        ),
+                        (
+                            "error.message",
+                            ferron_observability::LogAttributeValue::String(e.to_string()),
+                        ),
+                    ],
+                    trace_context: None,
+                },
+            ));
+            Vec::new()
+        }
+    }
+}
+
 /// Resolve A/AAAA records for the hostname in `StaticUpstream`.
 ///
 /// Returns one `ResolvedUpstream` per resolved IP address. The hostname and
@@ -17,9 +146,8 @@ use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, StaticUpstre
 /// Results are cached based on the minimum TTL from the DNS response.
 #[inline]
 pub async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedUpstream>> {
-    let (hostname, port) = match parse_host_port(&cfg.url) {
-        Some(v) => v,
-        None => return Vec::new(),
+    let Some((hostname, port)) = parse_host_port(&cfg.url) else {
+        return Vec::new();
     };
 
     if let Some(cached) = super::dns_cache::get_strict_dns(&hostname, port, &cfg.dns_servers).await
@@ -28,166 +156,39 @@ pub async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedUpstream
             if let Some((_, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
             {
                 // Log a warning if no upstreams were resolved
-                event_sink.emit(ferron_observability::Event::Log(
-                    ferron_observability::LogEvent {
-                        level: ferron_observability::LogLevel::Debug,
-                        message: format!("No A/AAAA records for {}", hostname),
-                        summary: "No A/AAAA records".into(),
-                        target: crate::LOG_TARGET,
-                        attributes: vec![(
-                            "dns.name",
-                            ferron_observability::LogAttributeValue::String(hostname.clone()),
-                        )],
-                        trace_context: None,
-                    },
-                ));
+                log_no_records(&event_sink, &hostname);
             }
         }
 
         return cached;
     }
 
-    let (handle, event_sink) = match crate::runtime_handle::try_get_secondary_runtime_handle() {
-        Some(h) => h,
-        None => {
-            ferron_core::log_warn!(
-                "Strict DNS resolution skipped — secondary runtime not yet available"
-            );
-            return Vec::new();
-        }
+    let Some((handle, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
+    else {
+        ferron_core::log_warn!(
+            "Strict DNS resolution skipped — secondary runtime not yet available"
+        );
+        return Vec::new();
     };
 
-    let url = cfg.url.clone();
-    let dns_servers = cfg.dns_servers.clone();
-    let inner = cfg.inner.clone();
-
-    let result = handle
-        .spawn(async move {
-            let resolver = match crate::runtime_handle::get_or_create_resolver(&dns_servers) {
-                Some(r) => r,
-                None => {
-                    event_sink.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Warn,
-                            message: "Failed to create DNS resolver for strict DNS".to_string(),
-                            summary: "Failed to create DNS resolver".into(),
-                            target: crate::LOG_TARGET,
-                            attributes: Vec::new(),
-                            trace_context: None,
-                        },
-                    ));
-                    return Vec::new();
-                }
-            };
-
-            let mut upstreams = Vec::new();
-
-            // Resolve A and AAAA records using lookup_ip
-            match resolver.lookup_ip(hostname.clone()).await {
-                Ok(lookup) => {
-                    let ttl = lookup
-                        .valid_until()
-                        .saturating_duration_since(std::time::Instant::now());
-                    for ip in lookup.iter() {
-                        let scheme = if url.starts_with("https://") {
-                            "https"
-                        } else {
-                            "http"
-                        };
-                        let path = {
-                            let mut split = url.split("/");
-                            if split.next().is_some_and(|s| s.ends_with(':')) {
-                                split.next();
-                                split.next();
-                            }
-                            split.fold(String::new(), |mut s, j| {
-                                s.push('/');
-                                s.push_str(j);
-                                s
-                            })
-                        };
-                        let proxy_to = format!("{}://{}:{}{}", scheme, hostname, port, path);
-                        upstreams.push(Arc::new(ResolvedUpstream {
-                            proxy_to,
-                            connect_to: Some(SocketAddr::new(ip, port)),
-                            proxy_unix: None,
-                            inner: inner.clone(),
-                            dns_status: DnsResolutionStatus::Resolved,
-                        }));
-                    }
-
-                    if upstreams.is_empty() {
-                        // Log a warning if no upstreams were resolved
-                        event_sink.emit(ferron_observability::Event::Log(
-                            ferron_observability::LogEvent {
-                                level: ferron_observability::LogLevel::Debug,
-                                message: format!("No A/AAAA records for {}", hostname),
-                                summary: "No A/AAAA records".into(),
-                                target: crate::LOG_TARGET,
-                                attributes: vec![(
-                                    "dns.name",
-                                    ferron_observability::LogAttributeValue::String(
-                                        hostname.clone(),
-                                    ),
-                                )],
-                                trace_context: None,
-                            },
-                        ));
-                    }
-
-                    upstreams.sort_unstable_by(|a, b| {
-                        (&a.proxy_to, &a.proxy_unix, &a.connect_to).cmp(&(
-                            &b.proxy_to,
-                            &b.proxy_unix,
-                            &b.connect_to,
-                        ))
-                    });
-
-                    // Store the upstreams in the cache
-                    super::dns_cache::insert_strict_dns(
-                        &hostname,
-                        port,
-                        &dns_servers,
-                        upstreams.clone(),
-                        ttl,
-                    );
-                }
-                Err(e) => {
-                    // NXDOMAIN or no records, not necessarily an error...
-                    event_sink.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Debug,
-                            message: format!("No A/AAAA records for {}: {}", hostname, e),
-                            summary: "No A/AAAA records".into(),
-                            target: crate::LOG_TARGET,
-                            attributes: vec![
-                                (
-                                    "dns.name",
-                                    ferron_observability::LogAttributeValue::String(hostname),
-                                ),
-                                (
-                                    "error.message",
-                                    ferron_observability::LogAttributeValue::String(e.to_string()),
-                                ),
-                            ],
-                            trace_context: None,
-                        },
-                    ));
-                }
-            }
-
-            upstreams
-        })
-        .await;
-
-    result.unwrap_or_default()
+    handle
+        .spawn(resolve_and_cache(
+            event_sink,
+            hostname,
+            port,
+            cfg.url,
+            cfg.dns_servers,
+            cfg.inner,
+        ))
+        .await
+        .unwrap_or_default()
 }
 
 /// Extract hostname and port from a URL string.
 ///
 /// Returns `(hostname, port)` or `None` if parsing fails.
 #[inline]
-pub fn parse_host_port(url: &str) -> Option<(String, u16)> {
+fn parse_host_port(url: &str) -> Option<(String, u16)> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
@@ -208,10 +209,9 @@ pub fn parse_host_port(url: &str) -> Option<(String, u16)> {
         return Some((ipv6.to_string(), port));
     }
 
-    let (host, port_str) = match rest.rfind(':') {
-        Some(pos) => (&rest[..pos], &rest[pos + 1..]),
-        None => (rest, ""),
-    };
+    let (host, port_str) = rest
+        .rfind(':')
+        .map_or((rest, ""), |pos| (&rest[..pos], &rest[pos + 1..]));
 
     let port = if port_str.is_empty() {
         default_port

@@ -23,10 +23,8 @@ type SrvKey = (String, Vec<IpAddr>);
 type SrvValue = Vec<(Arc<ResolvedUpstream>, u16, u16)>;
 
 /// Metrics counters for cache hits and misses.
-pub(crate) static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct DnsCacheEntryInner<V> {
     value: V,
@@ -50,7 +48,9 @@ struct DnsCacheEntry<V> {
 impl<V> DnsCacheEntry<V> {
     #[inline]
     fn is_expired(&self) -> bool {
-        self.inner.as_ref().is_none_or(|inner| inner.is_expired())
+        self.inner
+            .as_ref()
+            .is_none_or(DnsCacheEntryInner::is_expired)
     }
 
     #[inline]
@@ -74,11 +74,10 @@ impl StrictDnsCache {
 
     #[inline]
     async fn get(&self, key: &StrictDnsKey) -> Option<StrictDnsValue> {
-        let entry = if let Some(e) = self.entries.get(key) {
-            e
-        } else {
-            self.entries.entry(key.clone()).or_default().downgrade()
-        };
+        let entry = self
+            .entries
+            .get(key)
+            .unwrap_or_else(|| self.entries.entry(key.clone()).or_default().downgrade());
         let expired = entry.is_expired();
         let leader = !entry
             .notify_listen
@@ -107,7 +106,7 @@ impl StrictDnsCache {
                     .min_by_key(|r| {
                         r.inner
                             .as_ref()
-                            .map_or(Instant::now(), |inner| inner.expires_at)
+                            .map_or_else(Instant::now, |inner| inner.expires_at)
                     })
                     .map(|r| r.key().clone())
                 {
@@ -154,11 +153,10 @@ impl SrvCache {
 
     #[inline]
     async fn get(&self, key: &SrvKey) -> Option<SrvValue> {
-        let entry = if let Some(e) = self.entries.get(key) {
-            e
-        } else {
-            self.entries.entry(key.clone()).or_default().downgrade()
-        };
+        let entry = self
+            .entries
+            .get(key)
+            .unwrap_or_else(|| self.entries.entry(key.clone()).or_default().downgrade());
         let expired = entry.is_expired();
         let leader = !entry
             .notify_listen
@@ -187,7 +185,7 @@ impl SrvCache {
                     .min_by_key(|r| {
                         r.inner
                             .as_ref()
-                            .map_or(Instant::now(), |inner| inner.expires_at)
+                            .map_or_else(Instant::now, |inner| inner.expires_at)
                     })
                     .map(|r| r.key().clone())
                 {
@@ -251,7 +249,7 @@ fn cache() -> &'static DnsResultCache {
 ///
 /// Returns `Some(backends)` on cache hit, `None` on miss or expiry.
 #[inline]
-pub(crate) async fn get_strict_dns(
+pub async fn get_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
@@ -268,7 +266,7 @@ pub(crate) async fn get_strict_dns(
 
 /// Insert a strict DNS result into the cache.
 #[inline]
-pub(crate) fn insert_strict_dns(
+pub fn insert_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
@@ -283,7 +281,7 @@ pub(crate) fn insert_strict_dns(
 ///
 /// Returns `Some(candidates)` on cache hit, `None` on miss or expiry.
 #[inline]
-pub(crate) async fn get_srv(
+pub async fn get_srv(
     srv_name: &str,
     dns_servers: &[IpAddr],
 ) -> Option<Vec<(Arc<ResolvedUpstream>, u16, u16)>> {
@@ -299,7 +297,7 @@ pub(crate) async fn get_srv(
 
 /// Insert an SRV result into the cache.
 #[inline]
-pub(crate) fn insert_srv(
+pub fn insert_srv(
     srv_name: &str,
     dns_servers: &[IpAddr],
     value: Vec<(Arc<ResolvedUpstream>, u16, u16)>,
@@ -310,7 +308,7 @@ pub(crate) fn insert_srv(
 }
 
 /// Aggregated TTL statistics for the strict DNS cache.
-pub(crate) struct DnsCacheTtlStats {
+pub struct DnsCacheTtlStats {
     pub min_remaining_secs: f64,
     pub max_remaining_secs: f64,
     pub avg_remaining_secs: f64,
@@ -321,14 +319,15 @@ pub(crate) struct DnsCacheTtlStats {
 ///
 /// Returns `None` if the cache is empty. Used for low-cardinality TTL gauge emission.
 #[inline]
-pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
+#[must_use]
+pub fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
     let now = std::time::Instant::now();
     let mut min = f64::MAX;
     let mut max = 0.0f64;
     let mut sum = 0.0f64;
     let mut count = 0usize;
 
-    for entry in cache().strict_dns.entries.iter() {
+    for entry in &cache().strict_dns.entries {
         if let Some(ref inner) = entry.value().inner {
             let remaining = inner.expires_at.duration_since(now).as_secs_f64().max(0.0);
             min = min.min(remaining);
@@ -345,7 +344,7 @@ pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
     Some(DnsCacheTtlStats {
         min_remaining_secs: min,
         max_remaining_secs: max,
-        avg_remaining_secs: sum / count as f64,
+        avg_remaining_secs: sum / ferron_core::cast::usize_to_f64(count),
         entry_count: count,
     })
 }
@@ -354,7 +353,7 @@ pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
 ///
 /// Called periodically by a background task and on config reload.
 #[inline]
-pub(crate) fn cleanup_expired() {
+pub fn cleanup_expired() {
     cache().cleanup();
 }
 

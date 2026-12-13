@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 /// HTTP method for active health checks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthCheckMethod {
     /// HTTP GET request.
     Get,
@@ -14,10 +14,11 @@ pub enum HealthCheckMethod {
 impl HealthCheckMethod {
     /// Return the string representation for the HTTP method.
     #[inline]
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            HealthCheckMethod::Get => "GET",
-            HealthCheckMethod::Head => "HEAD",
+            Self::Get => "GET",
+            Self::Head => "HEAD",
         }
     }
 }
@@ -40,13 +41,14 @@ pub enum ExpectedStatusCodes {
 impl ExpectedStatusCodes {
     /// Check if a given status code matches the expected set.
     #[inline]
+    #[must_use]
     pub fn matches(&self, status: u16) -> bool {
         match self {
-            ExpectedStatusCodes::Successful => (200..300).contains(&status),
-            ExpectedStatusCodes::SuccessfulOrRedirect => (200..400).contains(&status),
-            ExpectedStatusCodes::Specific(code) => status == *code,
-            ExpectedStatusCodes::Any(codes) => codes.contains(&status),
-            ExpectedStatusCodes::Range(start, end) => (*start..=*end).contains(&status),
+            Self::Successful => (200..300).contains(&status),
+            Self::SuccessfulOrRedirect => (200..400).contains(&status),
+            Self::Specific(code) => status == *code,
+            Self::Any(codes) => codes.contains(&status),
+            Self::Range(start, end) => (*start..=*end).contains(&status),
         }
     }
 }

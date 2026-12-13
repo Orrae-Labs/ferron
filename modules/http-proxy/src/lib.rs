@@ -1,26 +1,18 @@
 //! HTTP reverse proxy module for Ferron.
-#![cfg_attr(feature = "fuzz", allow(private_interfaces))]
-
-mod config;
-mod connections;
-pub(crate) mod directives;
-mod health_check;
-pub(crate) mod metrics;
-mod per_config;
-mod proxy;
-pub(crate) mod runtime_handle;
+pub mod config;
+pub mod connections;
+pub mod directives;
+pub mod health_check;
+pub mod metrics;
+pub mod per_config;
+pub mod proxy;
+pub mod runtime_handle;
 mod send_net_io;
-mod send_request;
-mod stage;
-#[cfg(feature = "fuzz")]
+pub mod send_request;
+pub mod stage;
 pub mod types;
-#[cfg(not(feature = "fuzz"))]
-mod types;
-#[cfg(feature = "fuzz")]
 pub mod upstream;
-#[cfg(not(feature = "fuzz"))]
-mod upstream;
-mod validator;
+pub mod validator;
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -60,10 +52,23 @@ const LOG_TARGET: &str = "ferron-http-proxy";
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
-/// Shared state for the reverse proxy stage, constructed once and reused
-/// across all requests to preserve connection pools, health tracking,
-/// and the load balancer algorithm (which must be shared for RoundRobin to work).
-struct ProxyState {
+/// Load balancing algorithms per resolved configuration key, each with its
+/// consistent hash ring.
+type AlgorithmCache = DashMap<
+    Vec<usize>,
+    (
+        Arc<LoadBalancerAlgorithmInner>,
+        Arc<RwLock<ConsistentHashRing>>,
+    ),
+    FxBuildHasher,
+>;
+
+/// Shared state for the reverse proxy stage.
+///
+/// It is constructed once and reused across all requests to preserve
+/// connection pools, health tracking, and the load balancer algorithm (which
+/// must be shared for `RoundRobin` to work).
+pub struct ProxyState {
     /// Connection pool manager, lazily initialized on first use so we can
     /// read the global `concurrent_conns` limit from config first.
     conn_manager: RwLock<Option<Arc<crate::connections::ConnectionManager>>>,
@@ -76,17 +81,7 @@ struct ProxyState {
     /// Load balancing algorithms cached per resolved configuration,
     /// along with consistent hash ring state.
     /// Round-robin counters must remain shared for a given config key.
-    #[allow(clippy::type_complexity)]
-    algorithms: ArcSwap<
-        DashMap<
-            Vec<usize>,
-            (
-                Arc<LoadBalancerAlgorithmInner>,
-                Arc<RwLock<ConsistentHashRing>>,
-            ),
-            FxBuildHasher,
-        >,
-    >,
+    algorithms: ArcSwap<AlgorithmCache>,
     /// Active health check state tracking per upstream URL.
     active_health_check_state: types::health::HealthCheckStateMap,
     /// Flapping detection state per upstream.
@@ -128,7 +123,7 @@ impl ProxyState {
         // Since active health check state is set on first (immediately),
         // and later (after delays) health checks, let's just clear it all.
         self.active_health_check_state.clear();
-        self.algorithms.swap(Default::default());
+        self.algorithms.swap(Arc::default());
     }
 
     /// Get or create the connection manager using the globally configured limit.
@@ -181,14 +176,11 @@ impl ProxyState {
         // Only the runtime handle comes from the module level accessor. Probe
         // metrics use the sink of the host that owns the upstream, so a host
         // that configures its own observability providers receives them.
-        let runtime_handle = match runtime_handle::try_get_secondary_runtime_handle() {
-            Some((handle, _)) => handle,
-            None => {
-                ferron_core::log_warn!(
-                    "Health check task not spawned — secondary runtime not yet available"
-                );
-                return;
-            }
+        let Some((runtime_handle, _)) = runtime_handle::try_get_secondary_runtime_handle() else {
+            ferron_core::log_warn!(
+                "Health check task not spawned — secondary runtime not yet available"
+            );
+            return;
         };
 
         self.health_check_tasks.ensure(config_keys, || {
@@ -268,7 +260,7 @@ impl ModuleLoader for ReverseProxyModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let _ = self.state.as_ref().map(|s| s.get_conn_manager());
 
-        if let Some(val) = config
+        if let Some(configured_limit) = config
             .global_config
             .directives
             .get("proxy_concurrent_conns")
@@ -276,8 +268,8 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             .and_then(|e| e.args.first())
             .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
         {
-            if val > 0 {
-                let new_limit = val as usize;
+            if configured_limit > 0 {
+                let new_limit = usize::try_from(configured_limit).unwrap_or(usize::MAX);
                 let old_limit =
                     GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
                 GLOBAL_CONCURRENT_CONNECTIONS
@@ -317,7 +309,7 @@ struct ReverseProxyModule {
 
 impl Module for ReverseProxyModule {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-proxy"
     }
 
@@ -330,7 +322,7 @@ impl Module for ReverseProxyModule {
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         // Capture the secondary Tokio runtime handle for SRV lookups and pool gauge emission
         let (secondary_handle, pool_sink) =
-            runtime_handle::get_secondary_runtime_handle(runtime, self.sink.clone());
+            runtime_handle::get_secondary_runtime_handle(runtime, self.sink.clone())?;
 
         secondary_handle.spawn(metrics::emit_pool_and_dns_metrics(pool_sink));
         secondary_handle.spawn(metrics::cleanup_dns_cache_task());

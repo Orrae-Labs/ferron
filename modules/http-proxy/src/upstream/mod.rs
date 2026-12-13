@@ -7,36 +7,37 @@ pub mod affinity;
 pub mod circuit;
 pub mod flapping;
 pub mod lb;
-pub mod resolution;
+mod resolution;
 
 #[cfg(test)]
-pub mod tests;
+mod tests;
 
 use ferron_observability::LogAttributeValue;
 use std::hash::BuildHasher;
 
 // Re-export upstream-specific functions
 pub use circuit::{record_backend_response, record_backend_transport_failure};
-pub use resolution::{resolve_upstreams, BackendSet};
+pub use resolution::{resolve_upstreams, BackendSet, SelectionOutcome};
 
 /// Returns an [`ahash::AHasher`] with a consistent seed.
 ///
 /// This is used for deterministic hashing of affinity keys,
 /// so that the same key always maps to the same backend.
 #[inline]
-pub fn get_ahasher() -> ahash::AHasher {
+fn get_ahasher() -> ahash::AHasher {
     // Hard-coded seed values to ensure consistent hashing across deployments.
     ahash::RandomState::with_seeds(
-        0x0f1fdc6efcc97fd9,
-        0x942bd4a9d2ec6246,
-        0xcf8d27c1af157eb4,
-        0xda2d3937288cc846,
+        0x0f1f_dc6e_fcc9_7fd9,
+        0x942b_d4a9_d2ec_6246,
+        0xcf8d_27c1_af15_7eb4,
+        0xda2d_3937_288c_c846,
     )
     .build_hasher()
 }
 
 /// Obtains log attributes and upstream log ID for health checking
 #[inline]
+#[must_use]
 pub fn health_upstream_attrs(
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
 ) -> (Vec<(&'static str, LogAttributeValue)>, String) {

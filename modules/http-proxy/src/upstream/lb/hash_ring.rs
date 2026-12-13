@@ -25,6 +25,7 @@ impl ConsistentHashRing {
     const VNODES_PER_BACKEND: usize = 160;
 
     #[inline]
+    #[must_use]
     pub fn new(backends: &[Arc<ResolvedUpstream>]) -> Self {
         let (nodes, weights_hash) = Self::build_nodes(backends);
         Self {
@@ -51,7 +52,7 @@ impl ConsistentHashRing {
         for (idx, backend) in backends.iter().enumerate() {
             weights_hash = weights_hash
                 .wrapping_mul(31)
-                .wrapping_add(backend.weight as u64);
+                .wrapping_add(u64::from(backend.weight));
 
             let vnode_count = Self::effective_weight(backend.weight);
             for vnode in 0..vnode_count {
@@ -68,6 +69,7 @@ impl ConsistentHashRing {
     }
 
     #[inline]
+    #[must_use]
     pub fn get(&self, key: &[u8], exclude_idx: &FxHashSet<usize>) -> Option<usize> {
         if self.nodes.is_empty() {
             return None;
@@ -81,25 +83,28 @@ impl ConsistentHashRing {
 
         // Linear probe forward, skipping any ID found in the exclusion set.
         // This compiles down to a highly optimized loop with excellent cache locality.
-        let start_idx_refined = self.nodes[start_idx..]
+        // `partition_point` returns at most `nodes.len()`, so the split always succeeds;
+        // the fallback (search everything from the start) is only a guard.
+        let (before, after) = self
+            .nodes
+            .split_at_checked(start_idx)
+            .unwrap_or((&[], self.nodes.as_slice()));
+        let start_idx_refined = after
             .iter()
             .find(|&&(_, id)| !exclude_idx.contains(&id))
-            .or_else(|| {
-                self.nodes[..start_idx]
-                    .iter()
-                    .find(|&&(_, id)| !exclude_idx.contains(&id))
-            });
+            .or_else(|| before.iter().find(|&&(_, id)| !exclude_idx.contains(&id)));
 
         start_idx_refined.map(|&(_, id)| id)
     }
 
     #[inline]
+    #[must_use]
     pub fn needs_rebuild(&self, backends: &[Arc<ResolvedUpstream>]) -> bool {
         if self.backend_count != backends.len() {
             return true;
         }
         let hash = backends.iter().fold(0u64, |h, b| {
-            h.wrapping_mul(31).wrapping_add(b.weight as u64)
+            h.wrapping_mul(31).wrapping_add(u64::from(b.weight))
         });
         self.weights_hash != hash
     }
@@ -114,8 +119,16 @@ impl ConsistentHashRing {
 
     #[cfg(feature = "fuzz")]
     #[inline]
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    #[cfg(feature = "fuzz")]
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 }
 
@@ -139,7 +152,7 @@ mod tests {
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
             },
-            dns_status: Default::default(),
+            dns_status: crate::types::upstream::DnsResolutionStatus::default(),
         })
     }
 
@@ -157,7 +170,7 @@ mod tests {
                 idle_timeout: std::time::Duration::from_secs(60),
                 limit: None,
             },
-            dns_status: Default::default(),
+            dns_status: crate::types::upstream::DnsResolutionStatus::default(),
         })
     }
 
@@ -275,7 +288,7 @@ mod tests {
             }
         }
 
-        let ratio = heavy_count as f64 / total as f64;
+        let ratio = f64::from(heavy_count) / f64::from(total);
         assert!(
             (0.70..0.80).contains(&ratio),
             "Expected ~75% for weight-3 backend, got {:.2}%",

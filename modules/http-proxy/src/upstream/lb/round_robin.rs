@@ -27,6 +27,13 @@ pub struct WeightedRoundRobinState {
     pub current_weights: Arc<RwLock<Vec<AtomicEffectiveWeight>>>,
 }
 
+impl Default for WeightedRoundRobinState {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WeightedRoundRobinState {
     /// Maximum effective weight per backend to prevent integer overflow
     /// on 32-bit platforms and to bound internal state.
@@ -34,6 +41,7 @@ impl WeightedRoundRobinState {
 
     /// Create a new empty state.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             current_weights: Arc::new(RwLock::new(Vec::new())),
@@ -48,6 +56,7 @@ impl WeightedRoundRobinState {
     ///
     /// Returns the index of the selected backend.
     #[inline]
+    #[must_use]
     pub fn next(&self, weights: &[u32]) -> usize {
         let n = weights.len();
         if n == 0 {
@@ -69,7 +78,7 @@ impl WeightedRoundRobinState {
         // Calculate total weight (capped to prevent overflow on 32-bit)
         let total_weight: i64 = weights
             .iter()
-            .map(|w| *w.min(&Self::MAX_EFFECTIVE_WEIGHT) as i64)
+            .map(|w| i64::from(*w.min(&Self::MAX_EFFECTIVE_WEIGHT)))
             .sum();
         let mut best_index = 0;
         #[cfg(not(target_has_atomic = "64"))]
@@ -77,26 +86,26 @@ impl WeightedRoundRobinState {
         #[cfg(target_has_atomic = "64")]
         let mut best_weight = i64::MIN;
 
-        for (i, weight) in weights.iter().enumerate() {
-            if i > current_weights.len() {
-                // Edge cases...
-                break;
-            }
-            let effective_weight = weight.min(&Self::MAX_EFFECTIVE_WEIGHT);
-            let old_weight = current_weights[i]
-                .fetch_add(*effective_weight as _, std::sync::atomic::Ordering::Relaxed);
+        for (i, (weight, slot)) in weights.iter().zip(current_weights.iter()).enumerate() {
+            let effective_weight = *weight.min(&Self::MAX_EFFECTIVE_WEIGHT);
             #[cfg(not(target_has_atomic = "64"))]
-            let current_weight = old_weight + *effective_weight as i32;
+            let delta = i32::try_from(effective_weight).unwrap_or(i32::MAX);
             #[cfg(target_has_atomic = "64")]
-            let current_weight = old_weight + *effective_weight as i64;
+            let delta = i64::from(effective_weight);
+            let old_weight = slot.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+            let current_weight = old_weight.saturating_add(delta);
             if current_weight > best_weight {
                 best_weight = current_weight;
                 best_index = i;
             }
         }
 
-        current_weights[best_index]
-            .fetch_sub(total_weight as _, std::sync::atomic::Ordering::Relaxed);
+        if let Some(best_slot) = current_weights.get(best_index) {
+            #[cfg(not(target_has_atomic = "64"))]
+            let total_weight = i32::try_from(total_weight).unwrap_or(i32::MAX);
+            best_slot.fetch_sub(total_weight, std::sync::atomic::Ordering::Relaxed);
+        }
+        drop(current_weights);
 
         best_index
     }

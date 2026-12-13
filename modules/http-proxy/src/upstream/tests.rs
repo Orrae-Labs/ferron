@@ -29,7 +29,7 @@ fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
             idle_timeout: std::time::Duration::from_secs(60),
             limit: None,
         },
-        dns_status: Default::default(),
+        dns_status: crate::types::upstream::DnsResolutionStatus::default(),
     })
 }
 
@@ -46,7 +46,7 @@ fn make_upstream_with_weight(url: &str, weight: u32) -> Arc<ResolvedUpstream> {
             idle_timeout: std::time::Duration::from_secs(60),
             limit: None,
         },
-        dns_status: Default::default(),
+        dns_status: crate::types::upstream::DnsResolutionStatus::default(),
     })
 }
 
@@ -137,11 +137,12 @@ fn test_select_backend_index_least_connections() {
 
     let tracker1 = Arc::new(());
     conn_state.insert(backends[0].1.clone(), tracker1.clone());
-    let _clone1 = tracker1.clone();
-    let _clone2 = tracker1;
+    // Two extra strong references make backend1 look busy.
+    let held_refs = [tracker1.clone(), tracker1];
 
     let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 1);
+    assert_eq!(held_refs.len(), 2);
 }
 
 #[test]
@@ -308,7 +309,10 @@ fn test_backend_set_tracks_tried_backends_and_reports_exclusions() {
     assert_eq!(backend_set.available_count(), 2);
     let first = backend_set.next_backend().unwrap();
     assert_eq!(first.upstream.proxy_to, "http://backend1");
-    assert!(first.exclusions.already_tried.is_empty());
+    assert_eq!(
+        first.exclusions.already_tried,
+        [] as [Arc<ResolvedUpstream>; 0]
+    );
     assert_eq!(backend_set.available_count(), 1);
 
     let second = backend_set.next_backend().unwrap();
@@ -367,7 +371,10 @@ fn test_backend_set_reports_overloaded_exclusions() {
         selected.exclusions.overloaded[0].proxy_to,
         "http://backend1"
     );
-    assert!(selected.exclusions.circuit_open.is_empty());
+    assert_eq!(
+        selected.exclusions.circuit_open,
+        [] as [Arc<ResolvedUpstream>; 0]
+    );
 }
 
 #[test]
@@ -426,7 +433,10 @@ fn test_backend_set_reoffers_circuit_refused_backend_on_next_round() {
         second.exclusions.already_tried[0].proxy_to,
         "http://backend2"
     );
-    assert!(second.exclusions.overloaded.is_empty());
+    assert_eq!(
+        second.exclusions.overloaded,
+        [] as [Arc<ResolvedUpstream>; 0]
+    );
 }
 
 #[test]
@@ -562,14 +572,14 @@ fn test_select_backend_index_least_connections_weighted_higher_weight_favored() 
     // Score for backend1: 3 * 3 = 9 (using backend2's weight)
     // Score for backend2: 6 * 1 = 6 (using backend1's weight)
     // Backend2 has lower score, so it should be selected
-    let mut trackers = vec![];
+    let mut held_refs = vec![];
     let tracker1 = Arc::new(());
     let tracker2 = Arc::new(());
     for _ in 1..3 {
-        trackers.push(tracker1.clone());
+        held_refs.push(tracker1.clone());
     }
     for _ in 1..6 {
-        trackers.push(tracker2.clone());
+        held_refs.push(tracker2.clone());
     }
     conn_state.insert(backends[0].1.clone(), tracker1);
     conn_state.insert(backends[1].1.clone(), tracker2);
@@ -577,6 +587,7 @@ fn test_select_backend_index_least_connections_weighted_higher_weight_favored() 
     // Should pick backend2 (higher weight compensates for more connections)
     let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 1);
+    assert_eq!(held_refs.len(), 7);
 }
 
 #[test]
@@ -603,22 +614,22 @@ fn test_select_backend_index_least_connections_weighted_uneven_distribution() {
     let conn_state: ConnectionsTrackState = Arc::new(DashMap::with_hasher(FxBuildHasher));
     let algorithm = LoadBalancerAlgorithmInner::LeastConnections;
 
-    let mut trackers = vec![];
+    let mut held_refs = vec![];
     let tracker1 = Arc::new(());
     let tracker2 = Arc::new(());
     let tracker3 = Arc::new(());
 
     // Simulate a heavy load on backend1
     for _ in 1..100 {
-        trackers.push(tracker1.clone());
+        held_refs.push(tracker1.clone());
     }
     // Moderate load on backend2
     for _ in 1..20 {
-        trackers.push(tracker2.clone());
+        held_refs.push(tracker2.clone());
     }
     // Light load on backend3
     for _ in 1..5 {
-        trackers.push(tracker3.clone());
+        held_refs.push(tracker3.clone());
     }
 
     conn_state.insert(backends[0].1.clone(), tracker1);
@@ -628,6 +639,7 @@ fn test_select_backend_index_least_connections_weighted_uneven_distribution() {
     // Backend3 should be selected (fewest connections and highest weight)
     let idx = old_select_backend_index(&algorithm, &backends, Some(&conn_state), None);
     assert_eq!(idx, 2);
+    assert_eq!(held_refs.len(), 122);
 }
 
 #[test]
@@ -709,9 +721,9 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
     let tracker1 = Arc::new(());
     conn_state.insert(backends[0].1.clone(), tracker1.clone());
     // Simulate 10 active connections via strong_count
-    let mut conns = Vec::new();
+    let mut held_refs = Vec::new();
     for _ in 0..10 {
-        conns.push(tracker1.clone());
+        held_refs.push(tracker1.clone());
     }
 
     // Backend2 has few active connections (just the entry tracker)
@@ -734,6 +746,7 @@ fn test_select_backend_index_p2c_ewma_prefers_fewer_connections() {
         backend2_wins > backend1_wins,
         "expected backend2 (fewer active connections) to be preferred, got {backend2_wins} vs {backend1_wins}"
     );
+    assert_eq!(held_refs.len(), 10);
 }
 
 #[test]
@@ -764,19 +777,21 @@ fn test_p2c_ewma_warmup_transitions_to_ewma() {
     for _ in 0..10 {
         crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &upstream, 0.1, &params);
     }
-    {
-        let data = ewma_state.get(&upstream).unwrap();
-        assert_eq!(data.sample_count, 10);
-        assert!((data.ewma - 0.1).abs() < 1e-9);
-    }
+    let (sample_count, ewma) = ewma_state
+        .get(&upstream)
+        .map(|data| (data.sample_count, data.ewma))
+        .unwrap();
+    assert_eq!(sample_count, 10);
+    assert!((ewma - 0.1).abs() < 1e-9);
 
     crate::upstream::lb::p2c_ewma::update_ewma(&ewma_state, &upstream, 1.0, &params);
-    {
-        let data = ewma_state.get(&upstream).unwrap();
-        assert_eq!(data.sample_count, 11);
-        let expected = params.alpha * 1.0 + (1.0 - params.alpha) * 0.1;
-        assert!((data.ewma - expected).abs() < 1e-9);
-    }
+    let (sample_count, ewma) = ewma_state
+        .get(&upstream)
+        .map(|data| (data.sample_count, data.ewma))
+        .unwrap();
+    assert_eq!(sample_count, 11);
+    let expected = params.alpha.mul_add(1.0, (1.0 - params.alpha) * 0.1);
+    assert!((ewma - expected).abs() < 1e-9);
 }
 
 #[test]
@@ -794,6 +809,6 @@ fn test_p2c_ewma_compute_score() {
     let params = super::lb::p2c_ewma::P2cEwmaParams::default();
     let score = crate::upstream::lb::p2c_ewma::compute_score(0.5, 4, &params);
     // Expected: 0.5 + 4 * 0.5 = 0.5 + 2.0 = 2.5
-    let expected = 0.5 + 4.0 * params.connection_penalty;
+    let expected = 4.0_f64.mul_add(params.connection_penalty, 0.5);
     assert!((score - expected).abs() < 1e-9);
 }

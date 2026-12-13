@@ -1,4 +1,4 @@
-//! Hyper SendRequest wrapper for connection pooling.
+//! Hyper `SendRequest` wrapper for connection pooling.
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -16,7 +16,7 @@ use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
 
 /// Body type used for proxied requests.
-pub struct ProxyBodyInner {
+struct ProxyBodyInner {
     inner: UnsyncBoxBody<Bytes, std::io::Error>,
     recycleable: bool,
 }
@@ -28,6 +28,7 @@ pub struct ProxyBody {
 
 impl ProxyBody {
     #[inline]
+    #[must_use]
     pub fn new(body: UnsyncBoxBody<Bytes, std::io::Error>) -> Self {
         let inner = Arc::new(parking_lot::Mutex::new(Some(ProxyBodyInner {
             inner: body,
@@ -37,6 +38,7 @@ impl ProxyBody {
     }
 
     #[inline]
+    #[must_use]
     pub fn recycle(self) -> Option<UnsyncBoxBody<Bytes, std::io::Error>> {
         let mut guard = self.inner.lock();
         if !guard.as_ref().is_some_and(|i| i.recycleable) {
@@ -71,8 +73,7 @@ impl hyper::body::Body for ProxyBody {
         self.inner
             .lock()
             .as_ref()
-            .map(|i| i.inner.size_hint())
-            .unwrap_or_default()
+            .map_or_default(|i| i.inner.size_hint())
     }
 
     #[inline]
@@ -93,8 +94,8 @@ impl SendRequestInner {
     #[inline]
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), hyper::Error>> {
         match self {
-            SendRequestInner::Http1(s) => s.poll_ready(cx),
-            SendRequestInner::Http2(s) => s.poll_ready(cx),
+            Self::Http1(s) => s.poll_ready(cx),
+            Self::Http2(s) => s.poll_ready(cx),
         }
     }
 }
@@ -107,7 +108,7 @@ pub struct SendRequestWrapper {
 
 impl SendRequestWrapper {
     #[inline]
-    pub fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
+    fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http1(inner)),
             last_used: std::time::Instant::now(),
@@ -115,7 +116,7 @@ impl SendRequestWrapper {
     }
 
     #[inline]
-    pub fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
+    fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http2(inner)),
             last_used: std::time::Instant::now(),
@@ -124,7 +125,7 @@ impl SendRequestWrapper {
 
     #[cfg(test)]
     #[inline]
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             inner: None,
             last_used: std::time::Instant::now(),
@@ -133,6 +134,7 @@ impl SendRequestWrapper {
 
     /// Check if the connection is closed.
     #[inline]
+    #[must_use]
     pub fn is_closed(&self) -> bool {
         match &self.inner {
             Some(SendRequestInner::Http1(inner)) => inner.is_closed(),
@@ -182,8 +184,8 @@ impl SendRequestWrapper {
     pub async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
         std::future::poll_fn(|cx| match &mut self.inner {
             Some(i) => match i.poll_ready(cx) {
-                Poll::Ready(Ok(_)) => {
-                    Poll::Ready(!timeout.is_some_and(|t| self.last_used.elapsed() > t))
+                Poll::Ready(Ok(())) => {
+                    Poll::Ready(timeout.is_none_or(|t| self.last_used.elapsed() <= t))
                 }
                 Poll::Ready(Err(_)) => Poll::Ready(false),
                 Poll::Pending => Poll::Pending,
@@ -194,7 +196,12 @@ impl SendRequestWrapper {
     }
 
     /// Send an HTTP request and receive the response.
-    #[inline]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProxyError::SendRequestError`] if the wrapper no longer holds a
+    /// connection, or the hyper error converted to [`ProxyError`] if sending fails.
+    /// On a send error the connection is dropped and the wrapper is left empty.
     pub async fn send_request(
         &mut self,
         req: Request<ProxyBody>,
@@ -220,22 +227,16 @@ impl SendRequestWrapper {
 
     /// Check if the connection is multiplexable (HTTP/2).
     #[inline]
-    pub fn multiplexable(&self) -> bool {
-        match &self.inner {
-            Some(SendRequestInner::Http1(_)) => false,
-            Some(SendRequestInner::Http2(_)) => true,
-            None => false,
-        }
+    #[must_use]
+    pub const fn multiplexable(&self) -> bool {
+        matches!(&self.inner, Some(SendRequestInner::Http2(_)))
     }
 
     /// Check if the connection would utilize extended CONNECT instead of HTTP upgrade.
     #[inline]
-    pub fn extended_connect(&self) -> bool {
-        match &self.inner {
-            Some(SendRequestInner::Http1(_)) => false,
-            Some(SendRequestInner::Http2(_)) => true,
-            None => false,
-        }
+    #[must_use]
+    pub const fn extended_connect(&self) -> bool {
+        matches!(&self.inner, Some(SendRequestInner::Http2(_)))
     }
 }
 
@@ -243,6 +244,10 @@ impl SendRequestWrapper {
 ///
 /// `drop_guard` keeps the underlying poll stream alive until the connection
 /// teardown; it is generic so both TCP and Unix streams share this path.
+///
+/// # Errors
+///
+/// Returns the hyper handshake error converted to [`ProxyError`].
 #[inline]
 pub async fn http1_handshake<I, G>(io: I, drop_guard: G) -> Result<SendRequestWrapper, ProxyError>
 where
@@ -253,7 +258,8 @@ where
     let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
     let conn_with_upgrades = conn.with_upgrades();
     zincio::spawn_detached(async move {
-        let _ = conn_with_upgrades.await;
+        // A connection error ends the connection; nobody waits on it, so it is dropped.
+        let _connection_result = conn_with_upgrades.await;
         drop(drop_guard);
     });
     Ok(SendRequestWrapper::http1(sender))
@@ -263,6 +269,10 @@ where
 ///
 /// `drop_guard` keeps the underlying poll stream alive until the connection
 /// teardown; it is generic so both TCP and Unix streams share this path.
+///
+/// # Errors
+///
+/// Returns the hyper handshake error converted to [`ProxyError`].
 #[inline]
 pub async fn http2_handshake<I, G>(io: I, drop_guard: G) -> Result<SendRequestWrapper, ProxyError>
 where
@@ -273,7 +283,8 @@ where
     let executor = zincio_hyper::ZincioExecutor;
     let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
     zincio::spawn_detached(async move {
-        let _ = conn.await;
+        // A connection error ends the connection; nobody waits on it, so it is dropped.
+        let _connection_result = conn.await;
         drop(drop_guard);
     });
     Ok(SendRequestWrapper::http2(sender))
@@ -299,6 +310,7 @@ impl PoolReturnInfo {
     /// later without leaking the item's `Rc` pool reference and `Arc`
     /// upstream key.
     #[inline]
+    #[must_use]
     pub fn from_item(
         mut item: PooledConnection,
         wrapper: SendRequestWrapper,
@@ -321,8 +333,10 @@ impl PoolReturnInfo {
     /// Closed connections must not be returned to the pool; they are
     /// discarded instead so the next pull establishes a fresh one.
     #[inline]
-    pub fn is_closed(&self) -> bool {
-        self.wrapper.as_ref().is_some_and(|w| w.is_closed())
+    fn is_closed(&self) -> bool {
+        self.wrapper
+            .as_ref()
+            .is_some_and(SendRequestWrapper::is_closed)
     }
 
     /// Discard the pulled slot without returning the connection.
@@ -332,12 +346,12 @@ impl PoolReturnInfo {
     /// the slot is released (outstanding is decremented, waiters are woken)
     /// and the connection is dropped instead of parked as idle.
     #[inline]
-    pub fn discard(mut self) {
+    pub(crate) fn discard(mut self) {
         let _ = self.wrapper.take();
         if let Some(key) = self.key.take() {
             crate::connections::discard_connection_to_pool(
                 &key,
-                self.local_limit_key.take(),
+                self.local_limit_key.as_ref(),
                 self.is_unix,
             );
         }
@@ -354,7 +368,7 @@ impl Drop for PoolReturnInfo {
                 crate::connections::return_connection_to_pool(
                     key,
                     wrapper,
-                    self.local_limit_key.take(),
+                    self.local_limit_key.as_ref(),
                     self.is_unix,
                 );
             }
@@ -375,8 +389,8 @@ pub struct TrackedBody<B> {
     /// cached here instead of querying `is_end_stream` at drop time.
     drained: bool,
     _tracker: Option<Arc<()>>,
-    _truncated_tracker: Option<TruncatedTracker>,
-    _pool_return_info: Option<PoolReturnInfo>,
+    truncated_tracker: Option<TruncatedTracker>,
+    pool_return_info: Option<PoolReturnInfo>,
 }
 
 impl<B> TrackedBody<B> {
@@ -395,8 +409,8 @@ impl<B> TrackedBody<B> {
             inner,
             drained,
             _tracker: tracker,
-            _truncated_tracker: truncated_tracker,
-            _pool_return_info: pool_return_info,
+            truncated_tracker,
+            pool_return_info,
         }
     }
 
@@ -409,7 +423,7 @@ impl<B> TrackedBody<B> {
     fn response_fully_drained(&self) -> bool {
         self.drained
             && !self
-                ._truncated_tracker
+                .truncated_tracker
                 .as_ref()
                 .is_some_and(TruncatedTracker::is_truncated)
     }
@@ -418,7 +432,7 @@ impl<B> TrackedBody<B> {
 impl<B> Drop for TrackedBody<B> {
     #[inline]
     fn drop(&mut self) {
-        let Some(info) = self._pool_return_info.take() else {
+        let Some(info) = self.pool_return_info.take() else {
             return;
         };
         // Fully-drained bodies on live connections go back to idle.
@@ -478,6 +492,7 @@ pub struct BodyTrackingState {
 
 impl BodyTrackingState {
     #[inline]
+    #[must_use]
     pub fn new(expected_length: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             truncated: std::sync::atomic::AtomicBool::new(false),
@@ -499,7 +514,7 @@ pub struct ContentLengthTrackingBody<B> {
 
 impl<B> ContentLengthTrackingBody<B> {
     #[inline]
-    pub fn new(inner: B, state: Arc<BodyTrackingState>) -> Self {
+    pub const fn new(inner: B, state: Arc<BodyTrackingState>) -> Self {
         Self { inner, state }
     }
 }
@@ -541,7 +556,7 @@ where
                     }
                 }
             }
-            _ => {}
+            std::task::Poll::Ready(Some(Err(_))) | std::task::Poll::Pending => {}
         }
 
         result
@@ -572,7 +587,7 @@ pub struct TruncatedTracker {
 
 impl TruncatedTracker {
     #[inline]
-    pub fn new(
+    pub const fn new(
         state: Arc<BodyTrackingState>,
         backend_url: String,
         events: ferron_observability::CompositeEventSink,
@@ -598,6 +613,11 @@ impl TruncatedTracker {
 impl Drop for TruncatedTracker {
     #[inline]
     fn drop(&mut self) {
+        use ferron_observability::{
+            Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent,
+            MetricType, MetricValue,
+        };
+
         if !self
             .state
             .truncated
@@ -612,11 +632,6 @@ impl Drop for TruncatedTracker {
             .load(std::sync::atomic::Ordering::Relaxed);
         let expected = self.state.expected_length.unwrap_or(0);
 
-        use ferron_observability::{
-            Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent,
-            MetricType, MetricValue,
-        };
-
         self.events.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.upstream.response_truncated",
             attributes: vec![(
@@ -625,7 +640,7 @@ impl Drop for TruncatedTracker {
             )],
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
-            unit: Some("{response}"),
+            unit: Some(crate::metrics::UNIT_RESPONSE),
             description: Some("Upstream responses that ended before the declared Content-Length."),
             trace_context: self.trace_context.clone(),
         }));
@@ -644,11 +659,11 @@ impl Drop for TruncatedTracker {
                 ),
                 (
                     "upstream.bytes_received",
-                    LogAttributeValue::I64(bytes as i64),
+                    LogAttributeValue::I64(i64::try_from(bytes).unwrap_or(i64::MAX)),
                 ),
                 (
                     "upstream.content_length",
-                    LogAttributeValue::I64(expected as i64),
+                    LogAttributeValue::I64(i64::try_from(expected).unwrap_or(i64::MAX)),
                 ),
             ],
             trace_context: self.trace_context.clone(),
@@ -704,7 +719,7 @@ mod tests {
         }
     }
 
-    /// Helper: drive a body to completion using poll_frame.
+    /// Helper: drive a body to completion using `poll_frame`.
     #[inline]
     fn drive_to_completion<B: hyper::body::Body + Unpin>(body: &mut B) {
         let waker = std::task::Waker::noop();
@@ -713,9 +728,7 @@ mod tests {
             let pinned = std::pin::Pin::new(&mut *body);
             match pinned.poll_frame(&mut cx) {
                 std::task::Poll::Ready(Some(Ok(_))) => {}
-                std::task::Poll::Ready(Some(Err(_))) => break,
-                std::task::Poll::Ready(None) => break,
-                std::task::Poll::Pending => break,
+                std::task::Poll::Ready(Some(Err(_)) | None) | std::task::Poll::Pending => break,
             }
         }
     }
@@ -823,8 +836,8 @@ mod tests {
             ferron_observability::CompositeEventSink::with_sampler(vec![], None),
             None,
         );
-        let tracked = TrackedBody::new(tracking, None, Some(tracker), None);
-        (tracked, state)
+        let tracked_body = TrackedBody::new(tracking, None, Some(tracker), None);
+        (tracked_body, state)
     }
 
     #[test]

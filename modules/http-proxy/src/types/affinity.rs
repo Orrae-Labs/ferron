@@ -3,7 +3,7 @@
 use http::header::HeaderName;
 use std::time::Duration;
 
-/// SameSite cookie attribute mode.
+/// `SameSite` cookie attribute mode.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum SameSiteMode {
     Strict,
@@ -15,11 +15,12 @@ pub enum SameSiteMode {
 impl SameSiteMode {
     /// Return the string representation for Set-Cookie header.
     #[inline]
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            SameSiteMode::Strict => "Strict",
-            SameSiteMode::Lax => "Lax",
-            SameSiteMode::None => "None",
+            Self::Strict => "Strict",
+            Self::Lax => "Lax",
+            Self::None => "None",
         }
     }
 }
@@ -37,9 +38,9 @@ pub struct CookieAffinityConfig {
     pub domain: Option<String>,
     /// Whether to set the Secure flag.
     pub secure: bool,
-    /// Whether to set the HttpOnly flag.
+    /// Whether to set the `HttpOnly` flag.
     pub httponly: bool,
-    /// SameSite attribute.
+    /// `SameSite` attribute.
     pub samesite: SameSiteMode,
 }
 

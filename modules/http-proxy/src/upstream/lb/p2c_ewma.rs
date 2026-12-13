@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dashmap::DashMap;
+use ferron_core::cast::{u64_to_f64, usize_to_f64};
 use rustc_hash::FxBuildHasher;
 
 pub use crate::config::P2cEwmaParams;
@@ -31,7 +32,7 @@ pub struct EwmaData {
     pub ewma: f64,
     /// When this EWMA was last updated (used for time-based decay).
     pub last_update: Instant,
-    /// Number of samples incorporated so far (< WARMUP_SAMPLES ⇒ warm-up).
+    /// Number of samples incorporated so far (< `WARMUP_SAMPLES` ⇒ warm-up).
     pub sample_count: u64,
 }
 
@@ -61,14 +62,16 @@ pub fn update_ewma(
         .entry(upstream.clone())
         .and_modify(|d| {
             if d.sample_count < WARMUP_SAMPLES {
-                let n = d.sample_count as f64;
+                let n = u64_to_f64(d.sample_count);
                 let total = d.ewma * n;
                 // Simple running average during warmup, to prevent initialization bias
                 // towards the first observation
                 d.ewma = (total + latency_secs) / (n + 1.0);
             } else {
                 // EWMA recursive update formula
-                d.ewma = params.alpha * latency_secs + (1.0 - params.alpha) * d.ewma;
+                d.ewma = params
+                    .alpha
+                    .mul_add(latency_secs, (1.0 - params.alpha) * d.ewma);
             }
             d.sample_count += 1;
             d.last_update = Instant::now();
@@ -86,6 +89,7 @@ pub fn update_ewma(
 /// Applies time-based exponential decay so that stale high-latency data
 /// fades naturally.
 #[inline]
+#[must_use]
 pub fn get_decayed_ewma(
     state_map: &EwmaStateMap,
     upstream: &ResolvedUpstream,
@@ -107,8 +111,9 @@ pub fn get_decayed_ewma(
 ///
 /// Lower score = more preferred.
 #[inline]
+#[must_use]
 pub fn compute_score(ewma: f64, active_connections: usize, params: &P2cEwmaParams) -> f64 {
-    let score = ewma + (active_connections as f64) * params.connection_penalty;
+    let score = usize_to_f64(active_connections).mul_add(params.connection_penalty, ewma);
 
     if !score.is_finite() || score < 0.0 {
         // The EWMA state is possibly corrupted; return a high score to avoid selecting it.
@@ -120,6 +125,7 @@ pub fn compute_score(ewma: f64, active_connections: usize, params: &P2cEwmaParam
 
 /// Returns `true` while the backend is still in the linear warm-up phase.
 #[inline]
+#[must_use]
 pub fn is_warming_up(state_map: &EwmaStateMap, upstream: &Arc<ResolvedUpstream>) -> bool {
     state_map
         .get(upstream)

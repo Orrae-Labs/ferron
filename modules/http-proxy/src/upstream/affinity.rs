@@ -14,6 +14,10 @@ use crate::upstream::lb::ConsistentHashRing;
 /// (hash of the upstream URL). For IP and hash affinity, the key
 /// is used directly with the consistent hash ring.
 #[inline]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "the set goes on to `ConsistentHashRing::get`, which keeps `FxHashSet` so the fuzz target's `&Default::default()` argument still infers"
+)]
 pub fn resolve_affinity_index(
     affinity_type: &crate::types::affinity::AffinityType,
     affinity_key: &[u8],

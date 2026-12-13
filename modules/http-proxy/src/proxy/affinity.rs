@@ -1,5 +1,7 @@
 //! Session affinity (sticky session) implementation for the proxy.
 
+use std::fmt::Write as _;
+
 use ferron_http::variables::resolve_variable;
 
 use crate::types::affinity::AffinityType;
@@ -26,11 +28,13 @@ pub fn extract_affinity_key(
                     .unwrap_or_else(|| {
                         // Randomly generate a string...
                         let random_bytes: [u8; 8] = rand::random();
-                        let mut result = String::new();
-                        for byte in &random_bytes {
-                            result.push_str(&format!("{:02x}", byte));
-                        }
-                        result
+                        random_bytes.iter().fold(
+                            String::with_capacity(random_bytes.len() * 2),
+                            |mut result, byte| {
+                                let _infallible = write!(result, "{byte:02x}");
+                                result
+                            },
+                        )
                     })
                     .as_bytes()
                     .to_vec(),
@@ -80,14 +84,12 @@ pub fn maybe_set_affinity_cookie(
     affinity: &Option<crate::config::AffinityConfig>,
     backend_id: Option<String>,
 ) -> ferron_http::HttpResponse {
-    let affinity = match affinity {
-        Some(a) => a,
-        None => return resp,
+    let Some(affinity) = affinity else {
+        return resp;
     };
 
-    let cookie_cfg = match &affinity.affinity_type {
-        AffinityType::Cookie(cfg) => cfg,
-        _ => return resp,
+    let AffinityType::Cookie(cookie_cfg) = &affinity.affinity_type else {
+        return resp;
     };
 
     // Only set cookie if we have a valid affinity key
@@ -102,11 +104,11 @@ pub fn maybe_set_affinity_cookie(
 
     if let Some(ttl) = cookie_cfg.ttl {
         // Format as Max-Age in seconds
-        cookie_value.push_str(&format!("; Max-Age={}", ttl.as_secs()));
+        let _infallible = write!(cookie_value, "; Max-Age={}", ttl.as_secs());
     }
 
     if let Some(ref domain) = cookie_cfg.domain {
-        cookie_value.push_str(&format!("; Domain={domain}"));
+        let _infallible = write!(cookie_value, "; Domain={domain}");
     }
 
     if cookie_cfg.secure {
@@ -117,7 +119,7 @@ pub fn maybe_set_affinity_cookie(
         cookie_value.push_str("; HttpOnly");
     }
 
-    cookie_value.push_str(&format!("; SameSite={}", cookie_cfg.samesite.as_str()));
+    let _infallible = write!(cookie_value, "; SameSite={}", cookie_cfg.samesite.as_str());
 
     match resp {
         ferron_http::HttpResponse::Custom(mut resp) => {
@@ -127,6 +129,7 @@ pub fn maybe_set_affinity_cookie(
             }
             ferron_http::HttpResponse::Custom(resp)
         }
-        other => other,
+        other
+        @ (ferron_http::HttpResponse::BuiltinError(..) | ferron_http::HttpResponse::Abort) => other,
     }
 }

@@ -19,7 +19,7 @@ pub async fn resolve_srv(
         .map(|(upstream, dns_priority, dns_weight)| {
             let mut new_inner = upstream.inner.clone();
             new_inner.priority = dns_priority.saturating_add(priority_offset);
-            new_inner.weight = (dns_weight as u32).saturating_mul(upstream.weight);
+            new_inner.weight = u32::from(dns_weight).saturating_mul(upstream.weight);
             std::sync::Arc::new(super::upstream::ResolvedUpstream {
                 proxy_to: upstream.proxy_to.clone(),
                 connect_to: None,
@@ -32,7 +32,7 @@ pub async fn resolve_srv(
 }
 
 #[inline]
-pub async fn resolve_srv_inner(
+async fn resolve_srv_inner(
     srv_data: super::upstream::SrvUpstream,
 ) -> Vec<(std::sync::Arc<super::upstream::ResolvedUpstream>, u16, u16)> {
     if let Some(cached) = super::dns_cache::get_srv(&srv_data.srv_name, &srv_data.dns_servers).await
@@ -40,12 +40,10 @@ pub async fn resolve_srv_inner(
         return cached;
     }
 
-    let (handle, event_sink) = match crate::runtime_handle::try_get_secondary_runtime_handle() {
-        Some(h) => h,
-        None => {
-            ferron_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
-            return Vec::new();
-        }
+    let Some((handle, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
+    else {
+        ferron_core::log_warn!("SRV resolution skipped — secondary runtime not yet available");
+        return Vec::new();
     };
 
     let srv_name = srv_data.srv_name;
@@ -55,21 +53,18 @@ pub async fn resolve_srv_inner(
     // Spawn SRV lookup on the secondary Tokio runtime
     let result = handle
         .spawn(async move {
-            let resolver = match crate::runtime_handle::get_or_create_resolver(&dns_servers) {
-                Some(r) => r,
-                None => {
-                    event_sink.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Warn,
-                            message: "Failed to create DNS resolver".to_string(),
-                            summary: "Failed to create DNS resolver".into(),
-                            target: crate::LOG_TARGET,
-                            attributes: Vec::new(),
-                            trace_context: None,
-                        },
-                    ));
-                    return Vec::new();
-                }
+            let Some(resolver) = crate::runtime_handle::get_or_create_resolver(&dns_servers) else {
+                event_sink.emit(ferron_observability::Event::Log(
+                    ferron_observability::LogEvent {
+                        level: ferron_observability::LogLevel::Warn,
+                        message: "Failed to create DNS resolver".to_string(),
+                        summary: "Failed to create DNS resolver".into(),
+                        target: crate::LOG_TARGET,
+                        attributes: Vec::new(),
+                        trace_context: None,
+                    },
+                ));
+                return Vec::new();
             };
 
             // Perform SRV lookup
@@ -79,14 +74,14 @@ pub async fn resolve_srv_inner(
                     event_sink.emit(ferron_observability::Event::Log(
                         ferron_observability::LogEvent {
                             level: ferron_observability::LogLevel::Warn,
-                            message: format!("SRV lookup failed for {}: {}", srv_name, e),
+                            message: format!("SRV lookup failed for {srv_name}: {e}"),
                             summary: "SRV lookup failed".into(),
                             target: crate::LOG_TARGET,
                             attributes: vec![
                                 (
                                     "dns.name",
                                     ferron_observability::LogAttributeValue::String(
-                                        srv_name.to_string(),
+                                        srv_name.clone(),
                                     ),
                                 ),
                                 (
@@ -111,9 +106,8 @@ pub async fn resolve_srv_inner(
                     .answers()
                     .iter()
                     .filter_map(|record| {
-                        let srv = match &record.data {
-                            hickory_proto::rr::RData::SRV(srv) => srv,
-                            _ => return None,
+                        let hickory_proto::rr::RData::SRV(srv) = &record.data else {
+                            return None;
                         };
 
                         let target = srv.target.to_string();

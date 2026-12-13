@@ -26,43 +26,60 @@ use crate::send_request::{
 };
 use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
-use crate::types::ConnectionsTrackState;
 use crate::ProxyMetrics;
 
-use super::ext_connect::*;
+use super::ext_connect::{handle_extended_connect, ExtendedConnectRequestBody};
 
-/// Try to send a request using the connection pool.
-///
-/// Steps:
-/// 1. Obtains an item from the connection pool.
-/// 2. Waits either for the connection from the item to be ready,
-///    or for a new connection to be established (raced).
-///    If the item doesn't contain a connection, step 2 also involves
-///    waiting until an item with an existing connection is returned.
-/// 3. Uses that connection to send the request.
-#[allow(clippy::too_many_arguments, clippy::needless_return)]
-#[inline]
-pub async fn try_send_with_pool(
-    ctx: &mut HttpContext,
-    config: &ProxyConfig,
-    cm: &ConnectionManager,
-    upstream: Arc<ResolvedUpstream>,
-    proxy_url: &http::Uri,
-    client_ip: Option<IpAddr>,
-    local_limit: Option<usize>,
-    idle_timeout: Duration,
-    is_https: bool,
-    _conn_state: Option<&ConnectionsTrackState>,
-    tracked_connection: Option<Arc<()>>,
-    metrics: &mut ProxyMetrics,
-) -> Result<ferron_http::HttpResponse, ProxyError> {
+/// The backend a pooled send targets, and how to reach it.
+pub struct PoolTarget<'a> {
+    /// Reverse proxy configuration of the request.
+    pub config: &'a ProxyConfig,
+    /// Connection pool manager.
+    pub cm: &'a ConnectionManager,
+    /// The selected backend.
+    pub upstream: Arc<ResolvedUpstream>,
+    /// URL of the request on the backend.
+    pub proxy_url: &'a http::Uri,
+    /// Client IP for the PROXY protocol header, if one is sent.
+    pub client_ip: Option<IpAddr>,
+    /// Per-upstream connection limit, if any.
+    pub local_limit: Option<usize>,
+    /// Idle timeout of pooled connections to this backend.
+    pub idle_timeout: Duration,
+    /// Whether the backend is reached over TLS.
+    pub is_https: bool,
+}
+
+impl PoolTarget<'_> {
+    /// Whether the backend is reached over a Unix socket.
+    fn is_unix(&self) -> bool {
+        self.upstream.proxy_unix.is_some()
+    }
+}
+
+/// Pulls a pool item for the target, recording pool wait metrics.
+async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> PooledConnection {
     let mut pull_start = None;
     let item_fut = async {
-        if let Some(limit) = local_limit {
-            cm.pull_with_local_limit(upstream.clone(), client_ip, Some(limit), idle_timeout)
+        if let Some(limit) = target.local_limit {
+            target
+                .cm
+                .pull_with_local_limit(
+                    target.upstream.clone(),
+                    target.client_ip,
+                    Some(limit),
+                    target.idle_timeout,
+                )
                 .await
         } else {
-            cm.pull(upstream.clone(), client_ip, idle_timeout).await
+            target
+                .cm
+                .pull(
+                    target.upstream.clone(),
+                    target.client_ip,
+                    target.idle_timeout,
+                )
+                .await
         }
     };
     let pull_start_set_fut = async {
@@ -71,7 +88,7 @@ pub async fn try_send_with_pool(
         }
         std::future::pending().await
     };
-    let mut item = tokio::select! {
+    let item = tokio::select! {
         biased;
         item = item_fut => item,
         item_mock = pull_start_set_fut => item_mock,
@@ -82,141 +99,98 @@ pub async fn try_send_with_pool(
         metrics.pool_waits += 1;
         metrics.pool_wait_time_secs += pull_duration;
     }
+    item
+}
 
-    let (is_ready, should_keep) = if let Some(wrapper) = item.inner_mut() {
-        wrapper.check_ready(Some(idle_timeout))
-    } else {
-        (false, false)
-    };
+/// Try to send a request using the connection pool.
+///
+/// Steps:
+/// 1. Obtains an item from the connection pool.
+/// 2. Waits either for the connection from the item to be ready,
+///    or for a new connection to be established (raced).
+///    If the item doesn't contain a connection, step 2 also involves
+///    waiting until an item with an existing connection is returned.
+/// 3. Uses that connection to send the request.
+///
+/// # Errors
+///
+/// Returns an error when a new connection cannot be established (connect,
+/// PROXY header, TLS or HTTP handshake failure, or connection timeout), or
+/// when sending the request or handling an upgrade fails.
+#[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+pub async fn try_send_with_pool(
+    ctx: &mut HttpContext,
+    target: &PoolTarget<'_>,
+    tracked_connection: Option<Arc<()>>,
+    metrics: &mut ProxyMetrics,
+) -> Result<ferron_http::HttpResponse, ProxyError> {
+    let mut item = pull_item(target, metrics).await;
 
-    if is_ready {
-        metrics.connection_reused = true;
-        metrics.pool_hit = true;
-        let wrapper = item
-            .inner_mut()
-            .take()
-            .expect("invalid reverse proxy conn pool item state");
-        return send_via_wrapper(
-            ctx,
-            config,
-            wrapper,
-            item,
-            proxy_url,
-            tracked_connection,
-            true,
-            upstream.proxy_unix.is_some(),
-            local_limit,
-            metrics,
-        )
-        .await;
-    }
+    let (is_ready, should_keep) = item.inner_mut().as_mut().map_or((false, false), |wrapper| {
+        wrapper.check_ready(Some(target.idle_timeout))
+    });
 
-    let is_unix = upstream.proxy_unix.is_some();
-
-    if item.inner().is_some() && should_keep {
-        // Item contains a pending (alive but not ready) connection.
-        // Don't establish a new connection in the meantime, to prevent handle exhaustion.
-        if wait_for_ready(&mut item, idle_timeout).await {
+    // A pending (alive but not ready) connection is waited for instead of
+    // establishing a new one in the meantime, to prevent handle exhaustion.
+    let reuse = is_ready
+        || (item.inner().is_some()
+            && should_keep
+            && wait_for_ready(&mut item, target.idle_timeout).await);
+    if reuse {
+        if let Some(wrapper) = item.inner_mut().take() {
             metrics.connection_reused = true;
             metrics.pool_hit = true;
-            let wrapper = item
-                .inner_mut()
-                .take()
-                .expect("pending item should have inner value");
             return send_via_wrapper(
                 ctx,
-                config,
+                target,
                 wrapper,
                 item,
-                proxy_url,
                 tracked_connection,
                 true,
-                is_unix,
-                local_limit,
                 metrics,
             )
             .await;
-        } else {
-            // Pooled connection became dead / idle-expired, fall back to new connection
-            // New connection logic is below
         }
     }
+    // Pooled connection became dead / idle-expired, or the item has no
+    // connection (empty slot): fall back to a new connection.
 
-    // Item has no connection (empty slot) or dead connection.
     // Clear dead wrapper if any and race waiting for a returned pooled connection
     // against establishing a new connection.
     if item.inner().is_some() {
         *item.inner_mut() = None;
     }
-    let mut original_item = Some(item);
 
     tokio::select! {
         biased;
 
-        pooled = wait_for_returned(cm, upstream.clone(), client_ip, local_limit, idle_timeout) => {
-            if let Some((pooled_item, wrapper)) = pooled {
-                // Use the returned pooled connection
-                drop(original_item.take());
-                metrics.connection_reused = true;
-                metrics.pool_hit = true;
-                return send_via_wrapper(
-                    ctx,
-                    config,
-                    wrapper,
-                    pooled_item,
-                    proxy_url,
-                    tracked_connection,
-                    true,
-                    is_unix,
-                    local_limit,
-                    metrics,
-                )
-                .await;
-            } else {
-                // Should not happen (loops forever), fall back to new
-                let wrapper = establish_wrapper(ctx, config, upstream.clone(), proxy_url, client_ip, is_https, metrics).await?;
-                metrics.pool_miss = true;
-                let item = original_item.take().expect("original item missing");
-                return send_via_wrapper(
-                    ctx,
-                    config,
-                    wrapper,
-                    item,
-                    proxy_url,
-                    tracked_connection,
-                    config.keepalive,
-                    is_unix,
-                    local_limit,
-                    metrics,
-                )
-                .await;
-            }
+        (pooled_item, wrapper) = wait_for_returned(target) => {
+            // Use the returned pooled connection
+            drop(item);
+            metrics.connection_reused = true;
+            metrics.pool_hit = true;
+            send_via_wrapper(ctx, target, wrapper, pooled_item, tracked_connection, true, metrics)
+                .await
         },
-        res = establish_wrapper(ctx, config, upstream.clone(), proxy_url, client_ip, is_https, metrics) => {
-            match res {
-                Ok(wrapper) => {
-                    metrics.pool_miss = true;
-                    let item = original_item.take().expect("original item missing");
-                    return send_via_wrapper(
-                        ctx,
-                        config,
-                        wrapper,
-                        item,
-                        proxy_url,
-                        tracked_connection,
-                        config.keepalive,
-                        is_unix,
-                        local_limit,
-                        metrics,
-                    )
-                    .await;
-                },
-                Err(e) => {
-                    // New connection failed; don't wait for a returned pooled connection
-                    // so to not time out
-                    return Err(e);
-                }
-            }
+        res = establish_wrapper(ctx, target, metrics) => {
+            // If the new connection failed, don't wait for a returned pooled
+            // connection, so as not to time out.
+            let wrapper = res?;
+            metrics.pool_miss = true;
+            send_via_wrapper(
+                ctx,
+                target,
+                wrapper,
+                item,
+                tracked_connection,
+                target.config.keepalive,
+                metrics,
+            )
+            .await
         }
     }
 }
@@ -230,6 +204,10 @@ pub async fn try_send_with_pool(
 /// timeout) drops the owned `PooledConnection`, releasing the slot via its
 /// `Drop` impl, so no slot leaks on cancellation either.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 async fn wait_for_ready(pending_item: &mut PooledConnection, idle_timeout: Duration) -> bool {
     if let Some(wrapper) = pending_item.inner_mut() {
         // `wait_ready` only enforces idle expiry after readiness, so bound
@@ -249,64 +227,55 @@ async fn wait_for_ready(pending_item: &mut PooledConnection, idle_timeout: Durat
 /// connection to appear. It is raced against establishing a new connection,
 /// so it is cancelled as soon as the new connection wins.
 #[inline]
-async fn wait_for_returned(
-    cm: &ConnectionManager,
-    upstream: Arc<ResolvedUpstream>,
-    client_ip: Option<IpAddr>,
-    local_limit: Option<usize>,
-    idle_timeout: Duration,
-) -> Option<(PooledConnection, SendRequestWrapper)> {
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRequestWrapper) {
+    let idle_timeout = target.idle_timeout;
     loop {
         // Pull from the pool (waits if at capacity, otherwise returns immediately)
-        let mut next_item = if let Some(limit) = local_limit {
-            cm.pull_existing_with_local_limit(
-                upstream.clone(),
-                client_ip,
-                Some(limit),
-                idle_timeout,
-            )
-            .await
+        let mut next_item = if let Some(limit) = target.local_limit {
+            target
+                .cm
+                .pull_existing_with_local_limit(
+                    target.upstream.clone(),
+                    target.client_ip,
+                    Some(limit),
+                    idle_timeout,
+                )
+                .await
         } else {
-            cm.pull_existing(upstream.clone(), client_ip, idle_timeout)
+            target
+                .cm
+                .pull_existing(target.upstream.clone(), target.client_ip, idle_timeout)
                 .await
         };
 
-        if let Some(wrapper) = next_item.inner_mut() {
-            let (is_ready, should_keep) = wrapper.check_ready(Some(idle_timeout));
-            if is_ready {
-                let w = next_item
-                    .inner_mut()
-                    .take()
-                    .expect("pool item state is invalid at this point");
-                return Some((next_item, w));
-            }
-            if should_keep {
-                // Bound like `wait_for_ready`: never hold the pull loop
-                // past `idle_timeout` for one busy connection. This loop is
-                // additionally raced against establishing a new connection
-                // by the caller, so a timeout here just moves to the next
-                // candidate instead of stalling the request.
-                let ready =
-                    zincio::time::timeout(idle_timeout, wrapper.wait_ready(Some(idle_timeout)))
-                        .await
-                        .unwrap_or_default();
-                if ready {
-                    let w = next_item
-                        .inner_mut()
-                        .take()
-                        .expect("pool item state is invalid at this point");
-                    return Some((next_item, w));
-                }
-            }
-            // Dead or not ready after wait, discard and continue
-            let _ = next_item.take();
-            continue;
-        } else {
+        let Some(wrapper) = next_item.inner_mut() else {
             // No idle connection available; drop the empty slot
             // The wait happens in .pull_existing*()
             drop(next_item);
             continue;
+        };
+        let (is_ready, should_keep) = wrapper.check_ready(Some(idle_timeout));
+        // Bound like `wait_for_ready`: never hold the pull loop past
+        // `idle_timeout` for one busy connection. This loop is additionally
+        // raced against establishing a new connection by the caller, so a
+        // timeout here just moves to the next candidate instead of stalling
+        // the request.
+        let ready = is_ready
+            || (should_keep
+                && zincio::time::timeout(idle_timeout, wrapper.wait_ready(Some(idle_timeout)))
+                    .await
+                    .unwrap_or_default());
+        if ready {
+            if let Some(wrapper) = next_item.inner_mut().take() {
+                return (next_item, wrapper);
+            }
         }
+        // Dead or not ready after wait, discard and continue
+        drop(next_item.take());
     }
 }
 
@@ -323,16 +292,35 @@ fn classify_connect_error(kind: std::io::ErrorKind, scheme: &str, error: &str) -
         | std::io::ErrorKind::HostUnreachable => {
             ProxyError::ConnectFailedUnavailable(format!("{scheme} connect failed: {error}"))
         }
-        _ => ProxyError::ConnectFailed(format!("{scheme} connect failed: {error}")),
+        std::io::ErrorKind::PermissionDenied
+        | std::io::ErrorKind::ConnectionRefused
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::AddrInUse
+        | std::io::ErrorKind::AddrNotAvailable
+        | std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::WouldBlock
+        | std::io::ErrorKind::InvalidInput
+        | std::io::ErrorKind::InvalidData
+        | std::io::ErrorKind::WriteZero
+        | std::io::ErrorKind::Interrupted
+        | std::io::ErrorKind::Unsupported
+        | std::io::ErrorKind::UnexpectedEof
+        | std::io::ErrorKind::OutOfMemory
+        | std::io::ErrorKind::Other
+        | _ => ProxyError::ConnectFailed(format!("{scheme} connect failed: {error}")),
     }
 }
 
 /// TCP connect adapter: establish a TCP stream to the upstream address and
 /// classify the failure.
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 async fn connect_tcp(
     addr: &str,
-    ctx: &mut HttpContext,
+    ctx: &HttpContext,
 ) -> Result<zincio::net::PollTcpStream, ProxyError> {
     let tcp = match zincio::net::PollTcpStream::connect(addr)
         .await
@@ -361,6 +349,10 @@ async fn connect_tcp(
 /// Unix connect adapter: establish a Unix stream and classify the failure.
 #[cfg(unix)]
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 async fn connect_unix(path: &str) -> Result<zincio::net::PollUnixStream, ProxyError> {
     zincio::net::PollUnixStream::connect(path)
         .await
@@ -370,15 +362,14 @@ async fn connect_unix(path: &str) -> Result<zincio::net::PollUnixStream, ProxyEr
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
 /// upstream connections. The stream and drop-guard types are erased into the
 /// generic parameters `S` and `G`.
-#[allow(clippy::too_many_arguments)]
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 async fn dispatch_handshake<S, G>(
-    ctx: &mut HttpContext,
-    config: &ProxyConfig,
-    upstream: &Arc<ResolvedUpstream>,
-    proxy_url: &http::Uri,
-    is_https: bool,
-    client_ip: Option<IpAddr>,
+    ctx: &HttpContext,
+    target: &PoolTarget<'_>,
     label: &str,
     metrics: &mut ProxyMetrics,
     mut stream: S,
@@ -388,11 +379,12 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
 {
+    let config = target.config;
     if let Some(proxy_header_version) = config.proxy_header {
         // The PROXY protocol header requires both local and remote
         // addresses; skip it when either is unknown (Unix socket listeners).
         if let (Some(cip), Some(local_addr), Some(remote_addr)) =
-            (client_ip, ctx.local_address, ctx.remote_address)
+            (target.client_ip, ctx.local_address, ctx.remote_address)
         {
             let header_bytes = build_proxy_protocol_header(
                 proxy_header_version,
@@ -407,16 +399,16 @@ where
         }
     }
 
-    if is_https {
+    if target.is_https {
         let connector = TlsConnector::from(cached_tls_config(
             config.http2,
             config.http2_only,
             config.no_verification,
-            upstream.mtls.clone(),
+            target.upstream.mtls.clone(),
             config.ca_bundle.clone(),
         ));
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
-        let host = proxy_url.host().ok_or("upstream URL has no host")?;
+        let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
         let domain = ServerName::try_from(host.to_string())
             .map_err(|e| format!("Invalid server name: {e}"))?;
         let tls_start = std::time::Instant::now();
@@ -472,65 +464,58 @@ where
 /// This helper contains the connection establishment part of the former
 /// without the final `send_via_wrapper` call so that the caller can race it
 /// against waiting for a pooled connection.
-#[allow(clippy::too_many_arguments)]
 #[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
 async fn establish_wrapper(
-    ctx: &mut HttpContext,
-    config: &ProxyConfig,
-    upstream: Arc<ResolvedUpstream>,
-    proxy_url: &http::Uri,
-    client_ip: Option<IpAddr>,
-    is_https: bool,
+    ctx: &HttpContext,
+    target: &PoolTarget<'_>,
     metrics: &mut ProxyMetrics,
 ) -> Result<SendRequestWrapper, ProxyError> {
     let connect_start = std::time::Instant::now();
-
-    #[cfg(unix)]
-    let is_unix = upstream.proxy_unix.is_some();
-    #[cfg(not(unix))]
-    let is_unix = false;
+    let upstream = &target.upstream;
 
     let wrapper_fut = async {
-        if is_unix {
-            #[cfg(unix)]
-            {
-                let unix_path = upstream
-                    .proxy_unix
-                    .as_ref()
-                    .ok_or("Unix socket path not set")?;
-                let unix = connect_unix(unix_path).await?;
-                let mut stream = SendUnixStreamPoll::new(unix);
-                let drop_guard = unsafe { stream.get_drop_guard() };
-                dispatch_handshake(
-                    ctx, config, &upstream, proxy_url, is_https, client_ip, unix_path, metrics,
-                    stream, drop_guard,
-                )
-                .await
-            }
-            #[cfg(not(unix))]
-            {
-                unreachable!()
-            }
-        } else {
-            let addr = if let Some(ct) = &upstream.connect_to {
-                ct.to_string()
-            } else {
-                let host = proxy_url.host().ok_or("upstream URL has no host")?;
-                let port = proxy_url
-                    .port_u16()
-                    .unwrap_or(if is_https { 443 } else { 80 });
-                format!("{host}:{port}")
-            };
-
-            let tcp = connect_tcp(&addr, ctx).await?;
-            let mut stream = SendTcpStreamPoll::new(tcp);
+        #[cfg(unix)]
+        if let Some(unix_path) = upstream.proxy_unix.as_ref() {
+            let unix = connect_unix(unix_path).await?;
+            let mut stream = SendUnixStreamPoll::new(unix);
+            #[expect(
+                unsafe_code,
+                reason = "the drop guard API is unsafe; this is its one call for this fresh stream"
+            )]
+            // SAFETY: `stream` is new, so this is its only drop guard. The
+            // guard moves into the connection task, which zincio runs on
+            // this thread, and the guard type is `!Send`.
             let drop_guard = unsafe { stream.get_drop_guard() };
-            dispatch_handshake(
-                ctx, config, &upstream, proxy_url, is_https, client_ip, &addr, metrics, stream,
-                drop_guard,
-            )
-            .await
+            return dispatch_handshake(ctx, target, unix_path, metrics, stream, drop_guard).await;
         }
+
+        let addr = if let Some(ct) = &upstream.connect_to {
+            ct.to_string()
+        } else {
+            let host = target.proxy_url.host().ok_or("upstream URL has no host")?;
+            let port =
+                target
+                    .proxy_url
+                    .port_u16()
+                    .unwrap_or(if target.is_https { 443 } else { 80 });
+            format!("{host}:{port}")
+        };
+
+        let tcp = connect_tcp(&addr, ctx).await?;
+        let mut stream = SendTcpStreamPoll::new(tcp);
+        #[expect(
+            unsafe_code,
+            reason = "the drop guard API is unsafe; this is its one call for this fresh stream"
+        )]
+        // SAFETY: `stream` is new, so this is its only drop guard. The guard
+        // moves into the connection task, which zincio runs on this thread,
+        // and the guard type is `!Send`.
+        let drop_guard = unsafe { stream.get_drop_guard() };
+        dispatch_handshake(ctx, target, &addr, metrics, stream, drop_guard).await
     };
     let wrapper_result = if let Some(t) = upstream.connection_timeout {
         zincio::time::timeout(t, wrapper_fut).await
@@ -549,40 +534,139 @@ async fn establish_wrapper(
     }
 }
 
-/// Send request via a SendRequestWrapper and handle the response.
-#[allow(clippy::too_many_arguments)]
-#[inline]
-pub async fn send_via_wrapper(
-    ctx: &mut HttpContext,
-    config: &ProxyConfig,
-    mut wrapper: SendRequestWrapper,
+/// Clones the request head when the method is idempotent, so a failed send
+/// can put the request back for a retry. Returns `None` otherwise.
+fn clone_idempotent_parts(ctx: &mut HttpContext) -> Option<http::request::Parts> {
+    let req = ctx.req.take()?;
+    if req.method().is_idempotent() {
+        let (oparts, body) = req.into_parts();
+        let parts = oparts.clone();
+        ctx.req.replace(http::Request::from_parts(oparts, body));
+        Some(parts)
+    } else {
+        ctx.req.replace(req);
+        None
+    }
+}
+
+/// Builds the client response for an ordinary (not upgraded) backend
+/// response: hands the connection back to the pool when the body ends,
+/// tracks truncation, and applies `intercept_errors`.
+fn build_tracked_response(
+    ctx: &HttpContext,
+    target: &PoolTarget<'_>,
+    wrapper: SendRequestWrapper,
     item: PooledConnection,
-    proxy_url: &http::Uri,
+    response: (http::response::Parts, hyper::body::Incoming),
     tracked_connection: Option<Arc<()>>,
     enable_keepalive: bool,
-    is_unix: bool,
-    _local_limit: Option<usize>,
+) -> ferron_http::HttpResponse {
+    let (mut parts, body) = response;
+    let status = parts.status;
+    let is_unix = target.is_unix();
+
+    // For keepalive, we extract the wrapper and create a PoolReturnInfo.
+    // This prevents the PoolItem's Drop from running, and instead we manually
+    // return the connection via PoolReturnInfo when TrackedBody is dropped.
+
+    let backend_url = item.key().map_or_default(|k| k.0.proxy_to.clone());
+
+    let (pool_return_info, return_later) = if enable_keepalive && !wrapper.is_closed() {
+        // If HTTP/1.x is returned early, this might cause stall in the connection pool...
+        let return_later = !wrapper.multiplexable();
+        (
+            Some(crate::send_request::PoolReturnInfo::from_item(
+                item, wrapper, is_unix,
+            )),
+            return_later,
+        )
+    } else {
+        // Item will be dropped here, returning connection to pool via its Drop impl
+        // (wrapper is consumed by the response and not returned to pool)
+        drop(item);
+        (None, false)
+    };
+
+    if target.config.intercept_errors && status.as_u16() >= 400 {
+        if return_later && pool_return_info.is_some() && !body.is_end_stream() {
+            // If there's a body and an HTTP/1.x connection would be returned,
+            // drain the response body.
+            //
+            // This is needed because HTTP/1.x does not support multiplexing.
+            zincio::spawn(async move {
+                let _pool_return_info = pool_return_info;
+                let mut body = body;
+                while body.frame().await.is_some_and(|f| f.is_ok()) {
+                    // Just discard the body...
+                }
+            });
+        }
+        return ferron_http::HttpResponse::BuiltinError(status.as_u16(), None);
+    }
+
+    let expected_length = parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    let tracking_state = BodyTrackingState::new(expected_length);
+
+    // Wrap body in ContentLengthTrackingBody for byte-level tracking
+    let tracking_body = ContentLengthTrackingBody::new(body, tracking_state.clone());
+
+    let truncated_tracker = TruncatedTracker::new(
+        tracking_state,
+        backend_url,
+        ctx.events.clone(),
+        ferron_http::trace_context::current_event_trace_context(ctx),
+    );
+
+    let tracked_body = TrackedBody::new(
+        tracking_body.map_err(std::io::Error::other),
+        tracked_connection,
+        Some(truncated_tracker),
+        if return_later {
+            pool_return_info
+        } else {
+            drop(pool_return_info);
+            None
+        },
+    );
+
+    crate::proxy::response::remove_headers_rfc7230(&mut parts);
+
+    let mut response = http::Response::from_parts(parts, tracked_body.boxed_unsync());
+    *response.version_mut() = http::Version::default();
+
+    ferron_http::HttpResponse::Custom(response)
+}
+
+/// Send request via a `SendRequestWrapper` and handle the response.
+#[inline]
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn send_via_wrapper(
+    ctx: &mut HttpContext,
+    target: &PoolTarget<'_>,
+    mut wrapper: SendRequestWrapper,
+    item: PooledConnection,
+    tracked_connection: Option<Arc<()>>,
+    enable_keepalive: bool,
     metrics: &mut ProxyMetrics,
 ) -> Result<ferron_http::HttpResponse, ProxyError> {
+    let config = target.config;
+    let is_unix = target.is_unix();
     let extended_connect = wrapper.extended_connect();
-    let parts_cloned = {
-        let req = ctx.req.take();
-        if let Some(req) = req {
-            if req.method().is_idempotent() {
-                let (oparts, body) = req.into_parts();
-                let parts = oparts.clone();
-                ctx.req.replace(http::Request::from_parts(oparts, body));
-                Some(parts)
-            } else {
-                ctx.req.replace(req);
-                None
-            }
-        } else {
-            None
-        }
-    };
-    let mut request =
-        crate::proxy::request::construct_proxy_request(ctx, config, proxy_url, extended_connect)?;
+    let parts_cloned = clone_idempotent_parts(ctx);
+    let mut request = crate::proxy::request::construct_proxy_request(
+        ctx,
+        config,
+        target.proxy_url,
+        extended_connect,
+    )?;
     let extended_connect_request = extended_connect
         && request.method() == http::Method::CONNECT
         && request.extensions().get::<hyper::ext::Protocol>().is_some();
@@ -627,7 +711,7 @@ pub async fn send_via_wrapper(
         .then_some(ext_req_data)
         .flatten()
     {
-        handle_extended_connect(body, ext_req_data, extensions, ctx, item, is_unix).await?;
+        handle_extended_connect(body, ext_req_data, extensions, ctx, item, is_unix);
 
         crate::proxy::response::remove_headers_rfc7230(&mut parts);
 
@@ -641,7 +725,7 @@ pub async fn send_via_wrapper(
         ))
     } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
         let response_upgrade = http::Response::from_parts(parts.clone(), ());
-        handle_upgrade(response_upgrade, extensions, ctx, item).await?;
+        handle_upgrade(response_upgrade, extensions, ctx, item);
 
         crate::proxy::response::remove_headers_rfc7230(&mut parts);
 
@@ -649,95 +733,26 @@ pub async fn send_via_wrapper(
             http::Response::from_parts(parts, body.map_err(std::io::Error::other).boxed_unsync()),
         ))
     } else {
-        // For keepalive, we extract the wrapper and create a PoolReturnInfo.
-        // This prevents the PoolItem's Drop from running, and instead we manually
-        // return the connection via PoolReturnInfo when TrackedBody is dropped.
-
-        let backend_url = item.key().map(|k| k.0.proxy_to.clone()).unwrap_or_default();
-
-        let (pool_return_info, return_later) = if enable_keepalive && !wrapper.is_closed() {
-            // If HTTP/1.x is returned early, this might cause stall in the connection pool...
-            let return_later = !wrapper.multiplexable();
-            (
-                Some(crate::send_request::PoolReturnInfo::from_item(
-                    item, wrapper, is_unix,
-                )),
-                return_later,
-            )
-        } else {
-            // Item will be dropped here, returning connection to pool via its Drop impl
-            // (wrapper is consumed by the response and not returned to pool)
-            drop(item);
-            (None, false)
-        };
-
-        if config.intercept_errors && status.as_u16() >= 400 {
-            if return_later && pool_return_info.is_some() && !body.is_end_stream() {
-                // If there's a body and an HTTP/1.x connection would be returned,
-                // drain the response body.
-                //
-                // This is needed because HTTP/1.x does not support multiplexing.
-                zincio::spawn(async move {
-                    let _pool_return_info = pool_return_info;
-                    let mut body = body;
-                    while body.frame().await.is_some_and(|f| f.is_ok()) {
-                        // Just discard the body...
-                    }
-                });
-            }
-            return Ok(ferron_http::HttpResponse::BuiltinError(
-                status.as_u16(),
-                None,
-            ));
-        }
-
-        let expected_length = parts
-            .headers
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-
-        let tracking_state = BodyTrackingState::new(expected_length);
-
-        // Wrap body in ContentLengthTrackingBody for byte-level tracking
-        let tracking_body = ContentLengthTrackingBody::new(body, tracking_state.clone());
-
-        let truncated_tracker = TruncatedTracker::new(
-            tracking_state,
-            backend_url,
-            ctx.events.clone(),
-            ferron_http::trace_context::current_event_trace_context(ctx),
-        );
-
-        let tracked_body = TrackedBody::new(
-            tracking_body.map_err(std::io::Error::other),
+        Ok(build_tracked_response(
+            ctx,
+            target,
+            wrapper,
+            item,
+            (parts, body),
             tracked_connection,
-            Some(truncated_tracker),
-            if return_later {
-                pool_return_info
-            } else {
-                drop(pool_return_info);
-                None
-            },
-        );
-
-        crate::proxy::response::remove_headers_rfc7230(&mut parts);
-
-        let mut response = http::Response::from_parts(parts, tracked_body.boxed_unsync());
-        *response.version_mut() = http::Version::default();
-
-        Ok(ferron_http::HttpResponse::Custom(response))
+            enable_keepalive,
+        ))
     }
 }
 
 /// Handle HTTP 101 Switching Protocols (WebSocket upgrades).
 #[inline]
-pub async fn handle_upgrade(
+fn handle_upgrade(
     resp_for_upgrade: http::Response<()>,
     req_extensions: http::Extensions,
-    ctx: &mut HttpContext,
+    ctx: &HttpContext,
     mut item: PooledConnection,
-) -> Result<(), ProxyError> {
+) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
 
@@ -786,8 +801,7 @@ pub async fn handle_upgrade(
                                     ferron_observability::LogEvent {
                                         level: ferron_observability::LogLevel::Warn,
                                         message: format!(
-                                            "Reverse proxy: HTTP upgrade tunneling failed: {}",
-                                            e
+                                            "Reverse proxy: HTTP upgrade tunneling failed: {e}"
                                         ),
                                         summary: "Reverse proxy: HTTP upgrade tunneling failed"
                                             .into(),
@@ -835,6 +849,4 @@ pub async fn handle_upgrade(
             }
         }
     });
-
-    Ok(())
 }

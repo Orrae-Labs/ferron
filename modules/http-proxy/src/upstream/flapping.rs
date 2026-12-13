@@ -17,6 +17,10 @@ use crate::types::flapping::{FlappingState, FlappingStateMap};
 /// Returns `true` if the upstream is now considered flapping (callers
 /// should suppress individual transition logs when this returns `true`).
 #[inline]
+#[expect(
+    clippy::must_use_candidate,
+    reason = "the circuit-breaker callers do not act on the flapping verdict yet; adding #[must_use] would only move that gap into warnings"
+)]
 pub fn record_circuit_transition(
     flapping_state_map: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
@@ -35,28 +39,32 @@ pub fn record_circuit_transition(
 
     let window = circuit_breaker.flapping_window;
 
-    let state = if let Some(state) = flapping_state_map.get(upstream) {
-        if (threshold > 1 && state.threshold().is_none_or(|t| t != threshold))
-            || (threshold <= 1 && state.threshold().is_some())
-        {
-            drop(state);
-            let mut state = flapping_state_map
+    let state = flapping_state_map.get(upstream).map_or_else(
+        || {
+            flapping_state_map
                 .entry(upstream.to_owned())
-                .or_insert_with(|| FlappingState::with_threshold(threshold));
-            state.set_threshold(threshold);
-            state.downgrade()
-        } else {
-            state
-        }
-    } else {
-        flapping_state_map
-            .entry(upstream.to_owned())
-            .or_insert_with(|| FlappingState::with_threshold(threshold))
-            .downgrade()
-    };
+                .or_insert_with(|| FlappingState::with_threshold(threshold))
+                .downgrade()
+        },
+        |state| {
+            if (threshold > 1 && state.threshold().is_none_or(|t| t != threshold))
+                || (threshold <= 1 && state.threshold().is_some())
+            {
+                drop(state);
+                let mut state = flapping_state_map
+                    .entry(upstream.to_owned())
+                    .or_insert_with(|| FlappingState::with_threshold(threshold));
+                state.set_threshold(threshold);
+                state.downgrade()
+            } else {
+                state
+            }
+        },
+    );
 
     let was_flapping = state.is_flapping();
     let is_flapping = state.record_transition(window);
+    drop(state);
 
     if is_flapping && !was_flapping {
         let (log_attributes, upstream_id) = crate::upstream::health_upstream_attrs(upstream);
@@ -64,8 +72,7 @@ pub fn record_circuit_transition(
             ferron_observability::LogEvent {
                 level: ferron_observability::LogLevel::Warn,
                 message: format!(
-                    "Upstream {} is flapping ({}+ transitions within {:?})",
-                    upstream_id, threshold, window
+                    "Upstream {upstream_id} is flapping ({threshold}+ transitions within {window:?})"
                 ),
                 summary: "Upstream is flapping".into(),
                 target: crate::LOG_TARGET,
@@ -79,8 +86,7 @@ pub fn record_circuit_transition(
             ferron_observability::LogEvent {
                 level: ferron_observability::LogLevel::Info,
                 message: format!(
-                    "Upstream {} flapping resolved — transitions have stabilized",
-                    upstream_id
+                    "Upstream {upstream_id} flapping resolved — transitions have stabilized"
                 ),
                 summary: "Upstream flapping resolved".into(),
                 target: crate::LOG_TARGET,

@@ -11,14 +11,25 @@ use types::circuit::circuit_breaker_state_label;
 use crate::types;
 use crate::types::ConnectionsTrackState;
 
-pub(crate) static PROXY_POOL_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0];
-pub(crate) static PROXY_TLS_BUCKETS: &[f64] = &[0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0];
+/// UCUM annotation units for metrics. The braces are part of the unit string,
+/// not formatting placeholders; keeping them in constants keeps them away from
+/// local variables with the same name.
+pub(crate) const UNIT_BACKEND: &str = "{backend}";
+pub(crate) const UNIT_RESPONSE: &str = "{response}";
+pub(crate) const UNIT_STATE: &str = "{state}";
+
+pub static PROXY_POOL_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0];
+pub static PROXY_TLS_BUCKETS: &[f64] = &[0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0];
 
 pub type CircuitBreakerMetrics = Vec<(
     Arc<types::upstream::ResolvedUpstream>,
     Option<(u8, Option<bool>)>,
 )>;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool records one independent per-request observation; they are not a state machine"
+)]
 pub struct ProxyMetrics {
     pub selected_backends: rustc_hash::FxHashSet<Arc<types::upstream::ResolvedUpstream>>,
     pub final_selected_backend: Option<Arc<types::upstream::ResolvedUpstream>>,
@@ -58,6 +69,7 @@ impl Default for ProxyMetrics {
 
 impl ProxyMetrics {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             selected_backends: rustc_hash::FxHashSet::default(),
@@ -92,7 +104,7 @@ impl ProxyMetrics {
 }
 
 #[inline]
-pub(crate) fn emit_proxy_failure_metric(
+pub fn emit_proxy_failure_metric(
     ctx: &HttpContext,
     status_code: u16,
     error_type: &str,
@@ -105,7 +117,7 @@ pub(crate) fn emit_proxy_failure_metric(
         attributes: vec![
             (
                 "http.response.status_code",
-                MetricAttributeValue::I64(status_code as i64),
+                MetricAttributeValue::I64(i64::from(status_code)),
             ),
             (
                 "error.type",
@@ -128,7 +140,7 @@ pub(crate) fn emit_proxy_failure_metric(
 /// client-side OTLP traces visibility into *why* the proxy chose a particular
 /// backend and what state it was in at the time of the request.
 #[inline]
-pub(crate) fn inject_upstream_state_span_attributes(
+pub fn inject_upstream_state_span_attributes(
     ctx: &mut HttpContext,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     circuit_breaker_state: &types::circuit::CircuitBreakerStateMap,
@@ -168,13 +180,15 @@ pub(crate) fn inject_upstream_state_span_attributes(
         );
         sa.insert(
             "ferron.proxy.upstream.consecutive_failures",
-            TraceAttributeValue::I64(hc.consecutive_fail_count as i64),
+            TraceAttributeValue::I64(i64::try_from(hc.consecutive_fail_count).unwrap_or(i64::MAX)),
         );
     }
 
     // Active connection count (approximate, same technique as P2C/least-conn selectors)
     if let Some(entry) = conn_state.get(backend) {
-        let active = (Arc::strong_count(&*entry) as i64).saturating_sub(1);
+        let active = i64::try_from(Arc::strong_count(&*entry))
+            .unwrap_or(i64::MAX)
+            .saturating_sub(1);
         sa.insert(
             "ferron.proxy.upstream.active_connections",
             TraceAttributeValue::I64(active),
@@ -199,7 +213,8 @@ pub(crate) fn inject_upstream_state_span_attributes(
 
 /// Build resolved IP and DNS status attributes for proxy metrics.
 #[inline]
-pub(crate) fn resolved_ip_attrs(
+#[must_use]
+pub fn resolved_ip_attrs(
     metrics_resolved_ip: bool,
     backend: &Arc<types::upstream::ResolvedUpstream>,
 ) -> Vec<(&'static str, ferron_observability::MetricAttributeValue)> {
@@ -221,7 +236,7 @@ pub(crate) fn resolved_ip_attrs(
 }
 
 #[inline]
-pub(crate) fn emit_backend_excluded(
+pub fn emit_backend_excluded(
     events: &ferron_observability::CompositeEventSink,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     reason: &'static str,
@@ -250,7 +265,7 @@ pub(crate) fn emit_backend_excluded(
         attributes: attrs,
         ty: MetricType::Counter,
         value: MetricValue::U64(1),
-        unit: Some("{backend}"),
+        unit: Some(UNIT_BACKEND),
         description: Some(
             "Backend excluded from selection due to health, circuit breaker, or retry state.",
         ),
@@ -259,7 +274,7 @@ pub(crate) fn emit_backend_excluded(
 }
 
 #[inline]
-pub(crate) fn emit_backend_unhealthy(
+pub fn emit_backend_unhealthy(
     events: &ferron_observability::CompositeEventSink,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     health_check_type: &'static str,
@@ -290,7 +305,7 @@ pub(crate) fn emit_backend_unhealthy(
         attributes: attrs,
         ty: MetricType::Counter,
         value: MetricValue::U64(1),
-        unit: Some("{backend}"),
+        unit: Some(UNIT_BACKEND),
         description: Some("Number of health check failures for a backend server."),
         trace_context,
     }));
@@ -306,7 +321,7 @@ pub(crate) fn emit_backend_unhealthy(
 /// request context, so the pipeline timeout path can attach them to the
 /// unfinished span.
 #[inline]
-pub(crate) fn inject_selected_backend_span_attributes(
+pub fn inject_selected_backend_span_attributes(
     ctx: &mut HttpContext,
     backend: &Arc<types::upstream::ResolvedUpstream>,
 ) {
@@ -347,7 +362,7 @@ pub(crate) fn inject_selected_backend_span_attributes(
 /// cache metrics on the secondary runtime.
 ///
 /// Spawned once from `ReverseProxyModule::start()`.
-pub(crate) async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
+pub async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
     loop {
         interval.tick().await;
@@ -360,7 +375,7 @@ pub(crate) async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>
 /// Background task that periodically purges expired DNS cache entries.
 ///
 /// Spawned once from `ReverseProxyModule::start()`.
-pub(crate) async fn cleanup_dns_cache_task() {
+pub async fn cleanup_dns_cache_task() {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
         interval.tick().await;
@@ -394,7 +409,7 @@ fn emit_pool_depth_gauges(pool_sink: &CompositeEventSink) {
         let mut attrs = backend_attrs(&upstream);
         attrs.push((
             "worker",
-            MetricAttributeValue::String(format!("{:?}", thread_id)),
+            MetricAttributeValue::String(format!("{thread_id:?}")),
         ));
         pool_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.proxy.pool.idle",
@@ -478,14 +493,14 @@ fn emit_dns_cache_metrics(pool_sink: &CompositeEventSink) {
     }
 
     if let Some(ttl_stats) = crate::types::dns_cache::strict_dns_ttl_stats() {
-        emit_dns_ttl_gauges(pool_sink, ttl_stats);
+        emit_dns_ttl_gauges(pool_sink, &ttl_stats);
     }
 }
 
 /// Emit remaining-TTL and entry-count gauges for the DNS result cache.
 fn emit_dns_ttl_gauges(
     pool_sink: &CompositeEventSink,
-    ttl_stats: crate::types::dns_cache::DnsCacheTtlStats,
+    ttl_stats: &crate::types::dns_cache::DnsCacheTtlStats,
 ) {
     let (min, max, avg) = (
         ttl_stats.min_remaining_secs,
@@ -543,7 +558,7 @@ mod tests {
             proxy_to: "http://backend:8080".to_string(),
             connect_to: Some("127.0.0.1:8080".parse().unwrap()),
             proxy_unix: None,
-            dns_status: Default::default(),
+            dns_status: crate::types::upstream::DnsResolutionStatus::default(),
             inner: crate::types::upstream::UpstreamInner {
                 weight: 1,
                 mtls: None,

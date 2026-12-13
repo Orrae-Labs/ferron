@@ -60,6 +60,10 @@ impl Default for CircuitBreakerConfig {
 
 /// Parsed reverse proxy configuration.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent on/off configuration directive; no combination is invalid"
+)]
 pub struct ProxyConfig {
     pub upstreams: Vec<Upstream>,
     pub algorithm: LoadBalancerAlgorithm,

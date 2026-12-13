@@ -82,7 +82,10 @@ pub struct BackendSet<'a> {
 
 impl<'a> BackendSet<'a> {
     /// Create a backend set over the given selection state.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one independent borrowed piece of selection state; a parameter struct would repeat the fields of `BackendSet`"
+    )]
     #[inline]
     pub fn new(
         upstreams: &'a [Arc<ResolvedUpstream>],
@@ -116,6 +119,7 @@ impl<'a> BackendSet<'a> {
 
     /// Count how many backends are currently available for selection.
     #[inline]
+    #[must_use]
     pub fn available_count(&self) -> usize {
         self.upstreams
             .iter()
@@ -259,7 +263,7 @@ impl<'a> BackendSet<'a> {
                 *affinity_index = self.resolve_affinity(unhealthy);
             }
             let start_pos = affinity_index.and_then(|aff_idx| {
-                if aff_idx < group.len() && group[aff_idx] == aff_idx {
+                if group.get(aff_idx) == Some(&aff_idx) {
                     return Some(aff_idx);
                 }
                 group.iter().position(|orig_idx| *orig_idx == aff_idx)
@@ -283,10 +287,13 @@ impl<'a> BackendSet<'a> {
             };
             let upstream_idx = group.swap_remove(index);
             unhealthy.insert(upstream_idx);
-            let upstream = Arc::clone(&self.upstreams[upstream_idx]);
             if start_pos == Some(index) {
                 *affinity_index = None;
             }
+            // `group` holds indices into `upstreams`; an out-of-range index is skipped.
+            let Some(upstream) = self.upstreams.get(upstream_idx).map(Arc::clone) else {
+                continue;
+            };
 
             let acq_result = self.circuit_breaker.try_acquire(&upstream);
             if acq_result.1 {
@@ -335,6 +342,7 @@ impl<'a> BackendSet<'a> {
 
     /// Obtain circuit breaker metrics for backends whose circuit breaker state has been changed
     #[inline]
+    #[must_use]
     pub fn get_circuit_metrics(&self) -> crate::metrics::CircuitBreakerMetrics {
         if self.breaker_state_changed.is_empty() && self.breaker_state_changed_nmri.is_empty() {
             // Nothing changed, so nothing to return (as fast path)...

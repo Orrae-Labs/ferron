@@ -7,12 +7,18 @@ use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 use crate::types::upstream::MtlsCredentials;
 
-#[allow(clippy::type_complexity)]
-pub static TLS_CLIENT_CONFIG_CACHE: LazyLock<
-    arc_swap::ArcSwap<parking_lot::RwLock<HashMap<(bool, bool, bool), Arc<ClientConfig>>>>,
+/// Cached client configs keyed by `(http2, http2_only, no_verification)`.
+type TlsClientConfigMap = HashMap<(bool, bool, bool), Arc<ClientConfig>>;
+
+static TLS_CLIENT_CONFIG_CACHE: LazyLock<
+    arc_swap::ArcSwap<parking_lot::RwLock<TlsClientConfigMap>>,
 > = LazyLock::new(|| arc_swap::ArcSwap::from_pointee(parking_lot::RwLock::new(HashMap::new())));
 
 #[inline]
+#[expect(
+    clippy::expect_used,
+    reason = "the aws-lc-rs default provider supports the safe default protocol versions (TLS 1.2 and 1.3), so the builder cannot fail"
+)]
 fn build_tls_config(
     http2: bool,
     http2_only: bool,
@@ -32,7 +38,8 @@ fn build_tls_config(
     } else if let Some(bundle) = ca_bundle {
         let mut root_store = rustls::RootCertStore::empty();
         for cert in &*bundle {
-            let _ = root_store.add(cert.to_owned());
+            // An unparsable CA certificate is skipped; the rest of the bundle still applies.
+            let _skipped_if_invalid = root_store.add(cert.to_owned());
         }
         builder.with_root_certificates(root_store)
     } else {
@@ -43,7 +50,8 @@ fn build_tls_config(
             cert_result if cert_result.certs.is_empty() => (),
             cert_result => {
                 for cert in cert_result.certs {
-                    let _ = root_store.add(cert);
+                    // An unparsable native certificate is skipped.
+                    let _skipped_if_invalid = root_store.add(cert);
                 }
             }
         }
@@ -73,7 +81,8 @@ fn build_tls_config(
 }
 
 #[inline]
-pub(crate) fn cached_tls_config(
+#[must_use]
+pub fn cached_tls_config(
     http2: bool,
     http2_only: bool,
     no_verification: bool,
@@ -112,7 +121,7 @@ pub(crate) fn cached_tls_config(
 }
 
 #[inline]
-pub(crate) fn clear_tls_client_config_cache() {
+pub fn clear_tls_client_config_cache() {
     TLS_CLIENT_CONFIG_CACHE.swap(Arc::new(parking_lot::RwLock::new(HashMap::new())));
 }
 

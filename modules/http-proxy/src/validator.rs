@@ -26,8 +26,12 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
             if let Some(entries) = config.directives.get("proxy_concurrent_conns") {
                 used_directives.insert("proxy_concurrent_conns".to_string());
                 for e in entries {
-                    if let Some(val) = e.args.first().and_then(|v| v.as_number()) {
-                        if val < 0 {
+                    if let Some(limit) = e
+                        .args
+                        .first()
+                        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+                    {
+                        if limit < 0 {
                             return Err(ConfigurationValidationError::from(
                                 "Invalid `proxy_concurrent_conns` — must be non-negative",
                             )
@@ -163,8 +167,12 @@ fn validate_number(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get(name) {
         for e in entries {
-            if let Some(val) = e.args.first().and_then(|v| v.as_number()) {
-                if val < min {
+            if let Some(number) = e
+                .args
+                .first()
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            {
+                if number < min {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `{name}` — must be >= {min}"
                     ))
@@ -187,8 +195,8 @@ fn validate_duration(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get(name) {
         for entry in entries {
-            if let Some(val) = entry.args.first().and_then(|v| v.as_str()) {
-                parse_duration(val).map_err(|parse_err| {
+            if let Some(duration) = entry.args.first().and_then(|v| v.as_str()) {
+                parse_duration(duration).map_err(|parse_err| {
                     ConfigurationValidationError::from(format!(
                         "Invalid `{name}` duration: {parse_err}"
                     ))
@@ -210,21 +218,21 @@ fn validate_request_header(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("request_header") {
         for entry in entries {
-            if entry.args.is_empty() {
+            let Some(first_arg) = entry.args.first() else {
                 return Err(ConfigurationValidationError::from(
                     "request_header requires at least one argument",
                 )
                 .with_span(entry_span(entry)));
-            }
-            let first = entry.args[0].as_str().ok_or_else(|| {
+            };
+            let first = first_arg.as_str().ok_or_else(|| {
                 ConfigurationValidationError::from("The header name must be a string")
                     .with_span(entry_span(entry))
             })?;
-            let (name, needs_value) = match first.chars().next() {
-                Some('+') => (&first[1..], true),
-                Some('-') => (&first[1..], false),
-                _ => (first, true),
-            };
+            // `-Name` removes a header and takes no value; `+Name` and `Name` need one.
+            let (name, needs_value) = first.strip_prefix('-').map_or_else(
+                || (first.strip_prefix('+').unwrap_or(first), true),
+                |name| (name, false),
+            );
             HeaderName::from_str(name).map_err(|parse_err| {
                 ConfigurationValidationError::from(format!(
                     "Invalid header name '{name}': {parse_err}"
@@ -497,11 +505,11 @@ fn validate_retry_budget_directives(
             }
             if let Some(entries) = rb_block.directives.get("max_retry_rate") {
                 for e in entries {
-                    if let Some(val) = e.args.first() {
-                        let rate = val
+                    if let Some(arg) = e.args.first() {
+                        let rate = arg
                             .as_number()
-                            .map(|n| n as f64 / 100.0)
-                            .or_else(|| val.as_float());
+                            .map(|n| ferron_core::cast::i64_to_f64(n) / 100.0)
+                            .or_else(|| arg.as_float());
                         match rate {
                             Some(r) if (0.0..=1.0).contains(&r) => {}
                             _ => {
@@ -528,8 +536,11 @@ fn validate_retry_budget_directives(
             }
             if let Some(entries) = rb_block.directives.get("refill_rate") {
                 for e in entries {
-                    if let Some(val) = e.args.first() {
-                        let rate = val.as_number().map(|n| n as f64).or_else(|| val.as_float());
+                    if let Some(arg) = e.args.first() {
+                        let rate = arg
+                            .as_number()
+                            .map(ferron_core::cast::i64_to_f64)
+                            .or_else(|| arg.as_float());
                         match rate {
                             Some(r) if r >= 0.0 => {}
                             _ => {
@@ -578,7 +589,9 @@ fn value_uses_request_header_interpolation(value: &ServerConfigurationValue) -> 
             )
         }),
         ServerConfigurationValue::String(value, _) => value.contains("{{request.header."),
-        _ => false,
+        ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => false,
     }
 }
 

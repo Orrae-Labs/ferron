@@ -3,9 +3,9 @@
 //! The configuration type (`LoadBalancerAlgorithm`) is defined in
 //! `crate::types` to avoid circular dependencies.
 
-pub mod hash_ring;
+mod hash_ring;
 pub mod p2c_ewma;
-pub mod round_robin;
+mod round_robin;
 pub mod selector;
 
 pub use crate::types::lb::LoadBalancerAlgorithm;
@@ -35,13 +35,11 @@ impl From<LoadBalancerAlgorithm> for LoadBalancerAlgorithmInner {
     #[inline]
     fn from(alg: LoadBalancerAlgorithm) -> Self {
         match alg {
-            LoadBalancerAlgorithm::Random => LoadBalancerAlgorithmInner::Random,
-            LoadBalancerAlgorithm::RoundRobin => {
-                LoadBalancerAlgorithmInner::RoundRobin(WeightedRoundRobinState::new())
-            }
-            LoadBalancerAlgorithm::LeastConnections => LoadBalancerAlgorithmInner::LeastConnections,
-            LoadBalancerAlgorithm::TwoRandomChoices => LoadBalancerAlgorithmInner::TwoRandomChoices,
-            LoadBalancerAlgorithm::P2cEwma(params) => LoadBalancerAlgorithmInner::P2cEwma(params),
+            LoadBalancerAlgorithm::Random => Self::Random,
+            LoadBalancerAlgorithm::RoundRobin => Self::RoundRobin(WeightedRoundRobinState::new()),
+            LoadBalancerAlgorithm::LeastConnections => Self::LeastConnections,
+            LoadBalancerAlgorithm::TwoRandomChoices => Self::TwoRandomChoices,
+            LoadBalancerAlgorithm::P2cEwma(params) => Self::P2cEwma(params),
         }
     }
 }

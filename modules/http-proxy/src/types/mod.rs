@@ -8,7 +8,7 @@ pub mod affinity;
 pub mod circuit;
 pub mod dns_cache;
 pub mod error;
-pub(crate) mod flapping;
+pub mod flapping;
 pub mod health;
 pub mod lb;
 pub mod retry_budget;

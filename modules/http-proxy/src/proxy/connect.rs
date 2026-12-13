@@ -6,6 +6,12 @@ use crate::types::error::ProxyError;
 use crate::types::upstream::ProxyHeader;
 
 /// Build a PROXY protocol header for the given version and connection details.
+///
+/// # Errors
+///
+/// Returns [`ProxyError::ProxyProtocolWriteFailed`] for a version 2 header when the
+/// client and local addresses are not both IPv4 or both IPv6, or when the header
+/// builder fails.
 #[inline]
 pub fn build_proxy_protocol_header(
     version: ProxyHeader,
@@ -28,21 +34,15 @@ pub fn build_proxy_protocol_header(
         ProxyHeader::V2 => {
             let is_ipv4 = client_ip.is_ipv4() && local_ip.is_ipv4();
             let addresses = if is_ipv4 {
-                let client_v4 = match client_ip {
-                    IpAddr::V4(addr) => addr,
-                    _ => {
-                        return Err(ProxyError::ProxyProtocolWriteFailed(
-                            "Client IP is not IPv4".to_string(),
-                        ))
-                    }
+                let IpAddr::V4(client_v4) = client_ip else {
+                    return Err(ProxyError::ProxyProtocolWriteFailed(
+                        "Client IP is not IPv4".to_string(),
+                    ));
                 };
-                let local_v4 = match local_ip {
-                    IpAddr::V4(addr) => addr,
-                    _ => {
-                        return Err(ProxyError::ProxyProtocolWriteFailed(
-                            "Local IP is not IPv4".to_string(),
-                        ))
-                    }
+                let IpAddr::V4(local_v4) = local_ip else {
+                    return Err(ProxyError::ProxyProtocolWriteFailed(
+                        "Local IP is not IPv4".to_string(),
+                    ));
                 };
                 ppp::v2::Addresses::IPv4(ppp::v2::IPv4::new(
                     client_v4,
@@ -51,21 +51,15 @@ pub fn build_proxy_protocol_header(
                     local_port,
                 ))
             } else {
-                let client_v6 = match client_ip {
-                    IpAddr::V6(addr) => addr,
-                    _ => {
-                        return Err(ProxyError::ProxyProtocolWriteFailed(
-                            "Client IP is not IPv6".to_string(),
-                        ))
-                    }
+                let IpAddr::V6(client_v6) = client_ip else {
+                    return Err(ProxyError::ProxyProtocolWriteFailed(
+                        "Client IP is not IPv6".to_string(),
+                    ));
                 };
-                let local_v6 = match local_ip {
-                    IpAddr::V6(addr) => addr,
-                    _ => {
-                        return Err(ProxyError::ProxyProtocolWriteFailed(
-                            "Local IP is not IPv6".to_string(),
-                        ))
-                    }
+                let IpAddr::V6(local_v6) = local_ip else {
+                    return Err(ProxyError::ProxyProtocolWriteFailed(
+                        "Local IP is not IPv6".to_string(),
+                    ));
                 };
                 ppp::v2::Addresses::IPv6(ppp::v2::IPv6::new(
                     client_v6,

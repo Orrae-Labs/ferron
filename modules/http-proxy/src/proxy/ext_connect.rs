@@ -6,7 +6,7 @@ use ferron_http::{trace_context::current_event_trace_context, HttpContext};
 use futures_util::TryStreamExt;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt};
 
-use crate::{connections::PooledConnection, types::error::ProxyError};
+use crate::connections::PooledConnection;
 
 pub struct ExtendedConnectRequestBody {
     rx: tokio::sync::oneshot::Receiver<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
@@ -15,6 +15,7 @@ pub struct ExtendedConnectRequestBody {
 
 impl ExtendedConnectRequestBody {
     #[inline]
+    #[must_use]
     pub fn new() -> (
         tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
         Self,
@@ -57,24 +58,30 @@ impl hyper::body::Body for ExtendedConnectRequestBody {
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.as_ref().map_or_default(|i| i.size_hint())
+        self.inner
+            .as_ref()
+            .map_or_default(hyper::body::Body::size_hint)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.as_ref().is_some_and(|i| i.is_end_stream())
+        self.inner
+            .as_ref()
+            .is_some_and(hyper::body::Body::is_end_stream)
     }
 }
 
-/// Handle HTTP/2 extended CONNECT (RFC 8441) upgrade. This is similar to `handle_upgrade`
+/// Handle HTTP/2 extended CONNECT (RFC 8441) upgrade. This is similar to `handle_upgrade`.
+///
+/// The tunnel runs in a detached task; failures there are logged, not returned.
 #[inline]
-pub async fn handle_extended_connect(
+pub fn handle_extended_connect(
     upgraded_body_tx: hyper::body::Incoming,
     upgraded_body_rx: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
     req_extensions: http::Extensions,
-    ctx: &mut HttpContext,
+    ctx: &HttpContext,
     mut item: PooledConnection,
     is_unix: bool,
-) -> Result<(), ProxyError> {
+) {
     let mut upgrade_request = http::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
     *upgrade_request.extensions_mut() = req_extensions;
 
@@ -101,7 +108,7 @@ pub async fn handle_extended_connect(
     let upgrade_future = zincio_http::prepare_upgrade(&mut upgrade_request);
     zincio::spawn_detached(async move {
         let _return_info = wrapper
-            .filter(|w| w.multiplexable())
+            .filter(super::super::send_request::SendRequestWrapper::multiplexable)
             .map(|srw| crate::send_request::PoolReturnInfo::from_item(item, srw, is_unix));
         if let Some(upgraded_future) = upgrade_future {
             match upgraded_future.await {
@@ -138,8 +145,7 @@ pub async fn handle_extended_connect(
                             ferron_observability::LogEvent {
                                 level: ferron_observability::LogLevel::Warn,
                                 message: format!(
-                                    "Reverse proxy: HTTP upgrade tunneling failed: {}",
-                                    e
+                                    "Reverse proxy: HTTP upgrade tunneling failed: {e}"
                                 ),
                                 summary: "Reverse proxy: HTTP upgrade tunneling failed".into(),
                                 target: "ferron-http-proxy",
@@ -166,6 +172,4 @@ pub async fn handle_extended_connect(
             }
         }
     });
-
-    Ok(())
 }

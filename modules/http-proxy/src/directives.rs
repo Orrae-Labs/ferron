@@ -1,6 +1,4 @@
-pub(crate) fn register_core_proxy_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
-) {
+pub fn register_core_proxy_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     use ferron_core::directives::DirectiveSubblock;
     register_directive_with_link(registry, "proxy", "proxy <url> | proxy { ... }", "This directive enables reverse proxying with upstream, circuit breaker, retry, affinity, and connection settings.", subblock("http_proxy"), DirectiveSubblock::default());
     register_directive(
@@ -22,9 +20,7 @@ pub(crate) fn register_core_proxy_directives(
 }
 
 #[inline]
-pub(crate) fn register_health_check_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
-) {
+pub fn register_health_check_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     register_directive_with_link(
         registry,
         "active_check",
@@ -99,7 +95,7 @@ pub(crate) fn register_health_check_directives(
 }
 
 #[inline]
-pub(crate) fn register_upstream_connection_directives(
+pub fn register_upstream_connection_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
     register_directive(
@@ -175,7 +171,7 @@ pub(crate) fn register_upstream_connection_directives(
 }
 
 #[inline]
-pub(crate) fn register_circuit_breaker_directives(
+pub fn register_circuit_breaker_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
     register_directive_with_link(registry, "circuit_breaker", "circuit_breaker [bool] | circuit_breaker { ... }", "This directive configures circuit breaker with fail thresholds, window, and slow start settings.", subblock("http_proxy_circuit_breaker"), subblock("http_proxy"));
@@ -238,9 +234,7 @@ pub(crate) fn register_circuit_breaker_directives(
 }
 
 #[inline]
-pub(crate) fn register_retry_budget_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
-) {
+pub fn register_retry_budget_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     register_directive_with_link(registry, "retry_budget", "retry_budget [bool] | retry_budget { ... }", "This directive configures retry budget with max retry rate, token bucket, and refill settings.", subblock("http_proxy_retry_budget"), subblock("http_proxy"));
     register_directive(
         registry,
@@ -287,7 +281,7 @@ pub(crate) fn register_retry_budget_directives(
 }
 
 #[inline]
-pub(crate) fn register_connection_feature_directives(
+pub fn register_connection_feature_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
     register_directive(
@@ -342,9 +336,7 @@ pub(crate) fn register_connection_feature_directives(
 }
 
 #[inline]
-pub(crate) fn register_affinity_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
-) {
+pub fn register_affinity_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     register_directive_with_link(
         registry,
         "affinity",
@@ -406,9 +398,7 @@ pub(crate) fn register_affinity_directives(
 }
 
 #[inline]
-pub(crate) fn register_algorithm_directives(
-    registry: &mut ferron_core::directives::DirectiveRegistry,
-) {
+pub fn register_algorithm_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     register_directive(
         registry,
         "alpha",
@@ -494,6 +484,6 @@ fn register_directive_with_link(
 }
 
 #[inline]
-fn subblock(name: &'static str) -> ferron_core::directives::DirectiveSubblock {
+const fn subblock(name: &'static str) -> ferron_core::directives::DirectiveSubblock {
     ferron_core::directives::DirectiveSubblock::custom(name)
 }

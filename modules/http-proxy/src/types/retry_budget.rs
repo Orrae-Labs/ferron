@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use ferron_core::cast::u64_to_f64;
 use parking_lot::Mutex;
 
 /// Thread-safe token-bucket retry budget.
@@ -17,7 +18,7 @@ use parking_lot::Mutex;
 /// retry capacity: each successful request deposits a token (up to capacity),
 /// each retry consumes one. When the bucket is empty, retries are refused.
 #[derive(Debug)]
-pub struct RetryBudgetState {
+struct RetryBudgetState {
     /// Current token count (fractional for sub-token refill).
     tokens: Mutex<f64>,
     /// Maximum tokens (burst capacity).
@@ -39,9 +40,9 @@ impl RetryBudgetState {
     ///
     /// The bucket starts full (`tokens == capacity`).
     #[inline]
-    pub fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
+    fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
         Self {
-            tokens: Mutex::new(capacity as f64),
+            tokens: Mutex::new(u64_to_f64(capacity)),
             capacity,
             refill_rate,
             max_retry_rate: max_retry_rate.clamp(0.0, 1.0),
@@ -64,7 +65,10 @@ impl RetryBudgetState {
             return true;
         }
         let retries = self.total_retries.load(Ordering::Relaxed);
-        (retries as f64 + 1.0) <= self.max_retry_rate * requests as f64 + f64::EPSILON
+        u64_to_f64(retries) + 1.0
+            <= self
+                .max_retry_rate
+                .mul_add(u64_to_f64(requests), f64::EPSILON)
     }
 
     /// Attempt to consume one retry token.
@@ -72,7 +76,7 @@ impl RetryBudgetState {
     /// Returns `true` if a token was consumed (retry is allowed), `false` if
     /// the bucket is empty or the maximum retry rate has been reached.
     #[inline]
-    pub fn try_consume_retry_token(&self) -> bool {
+    fn try_consume_retry_token(&self) -> bool {
         if !self.retry_rate_allows() {
             return false;
         }
@@ -94,23 +98,23 @@ impl RetryBudgetState {
     /// it was a retry). Deposits a token into the bucket to replenish retry
     /// capacity proportional to steady-state traffic.
     #[inline]
-    pub fn record_request(&self) {
+    fn record_request(&self) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
 
         let mut tokens = self.tokens.lock();
         self.refill(&mut tokens);
-        *tokens = (*tokens + 1.0).min(self.capacity as f64);
+        *tokens = (*tokens + 1.0).min(u64_to_f64(self.capacity));
     }
 
     /// Record that a retry was attempted.
     #[inline]
-    pub fn record_retry(&self) {
+    fn record_retry(&self) {
         self.total_retries.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Get the current number of available tokens (after refill).
     #[inline]
-    pub fn available_tokens(&self) -> f64 {
+    fn available_tokens(&self) -> f64 {
         let mut tokens = self.tokens.lock();
         self.refill(&mut tokens);
         *tokens
@@ -121,13 +125,13 @@ impl RetryBudgetState {
     /// Returns `0.0` when no requests have been observed.
     #[cfg(test)]
     #[inline]
-    pub fn current_retry_rate(&self) -> f64 {
+    fn current_retry_rate(&self) -> f64 {
         let requests = self.total_requests.load(Ordering::Relaxed);
         let retries = self.total_retries.load(Ordering::Relaxed);
         if requests == 0 {
             0.0
         } else {
-            retries as f64 / requests as f64
+            u64_to_f64(retries) / u64_to_f64(requests)
         }
     }
 
@@ -137,9 +141,9 @@ impl RetryBudgetState {
     /// zero (tokens only arrive via `record_request`), returns a conservative
     /// fallback of `5.0` seconds since the arrival rate is unpredictable.
     #[inline]
-    pub fn time_until_available(&self, n: u64) -> f64 {
+    fn time_until_available(&self, n: u64) -> f64 {
         let current = self.available_tokens();
-        let needed = (n as f64) - current;
+        let needed = u64_to_f64(n) - current;
         if needed <= 0.0 {
             0.0
         } else if self.refill_rate > 0.0 {
@@ -157,7 +161,7 @@ impl RetryBudgetState {
         let elapsed = now.duration_since(*last_refill).as_secs_f64();
         if elapsed > 0.0 && self.refill_rate > 0.0 {
             let new_tokens = elapsed * self.refill_rate;
-            *tokens = (*tokens + new_tokens).min(self.capacity as f64);
+            *tokens = (*tokens + new_tokens).min(u64_to_f64(self.capacity));
             *last_refill = now;
         }
     }
@@ -172,6 +176,7 @@ pub struct SharedRetryBudget {
 impl SharedRetryBudget {
     /// Create a new shared retry budget from configuration parameters.
     #[inline]
+    #[must_use]
     pub fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
         Self {
             inner: Arc::new(RetryBudgetState::new(capacity, refill_rate, max_retry_rate)),
@@ -180,6 +185,7 @@ impl SharedRetryBudget {
 
     /// Attempt to consume one retry token. Returns `true` if allowed.
     #[inline]
+    #[must_use]
     pub fn try_consume_retry_token(&self) -> bool {
         self.inner.try_consume_retry_token()
     }
@@ -198,12 +204,14 @@ impl SharedRetryBudget {
 
     /// Get the current number of available tokens (after refill).
     #[inline]
+    #[must_use]
     pub fn available_tokens(&self) -> f64 {
         self.inner.available_tokens()
     }
 
     /// Estimate seconds until `n` tokens are available.
     #[inline]
+    #[must_use]
     pub fn time_until_available(&self, n: u64) -> f64 {
         self.inner.time_until_available(n)
     }
@@ -276,8 +284,8 @@ mod tests {
     fn shared_budget_clone_shares_state() {
         let budget = SharedRetryBudget::new(5, 0.0, 0.1);
         let budget2 = budget.clone();
-        budget.try_consume_retry_token();
-        budget.try_consume_retry_token();
+        assert!(budget.try_consume_retry_token());
+        assert!(budget.try_consume_retry_token());
         assert!((budget2.available_tokens() - 3.0).abs() < 0.1);
     }
 

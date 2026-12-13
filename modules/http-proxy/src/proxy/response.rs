@@ -10,7 +10,7 @@ pub fn remove_headers_rfc7230(parts: &mut http::response::Parts) {
 
     if let Some(connection) = connection_value {
         let connection_str = connection.to_str().unwrap_or("");
-        for header in connection_str.split(',').map(|h| h.trim()) {
+        for header in connection_str.split(',').map(str::trim) {
             if !header.eq_ignore_ascii_case("upgrade") {
                 parts.headers.remove(header);
             }

@@ -31,7 +31,7 @@ fn make_upstream(url: &str) -> Arc<ResolvedUpstream> {
             idle_timeout: std::time::Duration::from_secs(60),
             limit: None,
         },
-        dns_status: Default::default(),
+        dns_status: crate::types::upstream::DnsResolutionStatus::default(),
     })
 }
 
@@ -185,18 +185,25 @@ fn test_try_acquire_delegates_decision_to_is_available() {
         upstream.clone(),
         CircuitBreakerState {
             status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
-            opened_at: Arc::new(RwLock::new(Some(Instant::now() - Duration::from_secs(2)))),
+            opened_at: Arc::new(RwLock::new(Some(
+                Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
+            ))),
             ..Default::default()
         },
     );
     assert!(cb.is_available(&upstream));
     assert!(cb.try_acquire(&upstream).0);
-    let state = circuit_breaker_state.get(&upstream).unwrap();
-    assert_eq!(
-        state.status.load(Ordering::Relaxed),
-        CIRCUIT_BREAKER_STATUS_HALFOPEN
-    );
-    assert!(state.half_open_in_flight.load(Ordering::Relaxed));
+    let (status, half_open_in_flight) = circuit_breaker_state
+        .get(&upstream)
+        .map(|state| {
+            (
+                state.status.load(Ordering::Relaxed),
+                state.half_open_in_flight.load(Ordering::Relaxed),
+            )
+        })
+        .unwrap();
+    assert_eq!(status, CIRCUIT_BREAKER_STATUS_HALFOPEN);
+    assert!(half_open_in_flight);
 }
 
 #[test]
@@ -221,7 +228,9 @@ fn test_circuit_breaker_transitions_to_half_open_and_closes_after_success() {
         upstream.clone(),
         CircuitBreakerState {
             status: Arc::new(AtomicU8::new(CIRCUIT_BREAKER_STATUS_OPEN)),
-            opened_at: Arc::new(RwLock::new(Some(Instant::now() - Duration::from_secs(2)))),
+            opened_at: Arc::new(RwLock::new(Some(
+                Instant::now().checked_sub(Duration::from_secs(2)).unwrap(),
+            ))),
             ..Default::default()
         },
     );

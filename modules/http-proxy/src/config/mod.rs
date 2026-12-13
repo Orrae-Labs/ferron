@@ -2,7 +2,7 @@
 
 mod directives;
 mod resilience;
-mod types;
+pub mod types;
 mod upstream;
 
 use std::error::Error;
@@ -10,10 +10,13 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use dashmap::DashMap;
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 use rustls::pki_types::pem::PemObject;
 
-pub use self::types::{CircuitBreakerConfig, P2cEwmaParams, ProxyConfig, RetryBudgetConfig};
+pub use self::types::P2cEwmaParams;
+pub use self::types::{CircuitBreakerConfig, ProxyConfig, RetryBudgetConfig};
 pub use crate::types::affinity::{AffinityConfig, AffinityType};
 
 use self::directives::{parse_affinity_entry, parse_request_header_entry};
@@ -23,24 +26,98 @@ use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::ProxyHeader;
 
 /// Default keep-alive idle timeout in milliseconds.
-pub(super) const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
+const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// Default connection timeout in milliseconds.
-pub(super) const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
+const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
 /// mTLS file cache
 pub static TLS_FILE_CACHE: LazyLock<DashMap<String, std::sync::Arc<Vec<u8>>>> =
     LazyLock::new(DashMap::new);
 
+/// The first argument of the first entry of a directive.
+fn first_arg(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&ServerConfigurationValue> {
+    entries.first().and_then(|entry| entry.args.first())
+}
+
+/// The first argument of a directive as a plain string.
+fn first_str(entries: &[ServerConfigurationDirectiveEntry]) -> Option<&str> {
+    first_arg(entries).and_then(ServerConfigurationValue::as_str)
+}
+
+/// The first argument of a directive as a string with interpolations applied.
+fn first_string(
+    entries: &[ServerConfigurationDirectiveEntry],
+    ctx: &ferron_http::HttpContext,
+) -> Option<String> {
+    first_arg(entries).and_then(|arg| arg.as_string_with_interpolations(ctx))
+}
+
+/// The first argument of a directive as an integer.
+fn first_number(entries: &[ServerConfigurationDirectiveEntry]) -> Option<i64> {
+    first_arg(entries).and_then(ServerConfigurationValue::as_number)
+}
+
+/// The first argument of a directive as a float (integers are not converted).
+fn first_float(entries: &[ServerConfigurationDirectiveEntry]) -> Option<f64> {
+    first_arg(entries).and_then(ServerConfigurationValue::as_float)
+}
+
+/// The first argument of a directive as a duration.
+fn first_duration(entries: &[ServerConfigurationDirectiveEntry]) -> Option<Duration> {
+    first_arg(entries).and_then(ServerConfigurationValue::as_duration)
+}
+
+/// The first entry of a directive as a flag (a bare directive counts as `true`).
+fn first_flag(entries: &[ServerConfigurationDirectiveEntry]) -> Option<bool> {
+    entries
+        .first()
+        .map(ServerConfigurationDirectiveEntry::get_flag)
+}
+
+/// The first argument of a directive as a count greater than zero.
+fn first_positive_u64(entries: &[ServerConfigurationDirectiveEntry]) -> Option<u64> {
+    first_number(entries)
+        .filter(|number| *number > 0)
+        .and_then(|number| u64::try_from(number).ok())
+}
+
+/// A non-negative configuration integer as `usize`, saturating at `usize::MAX`
+/// on targets where it does not fit. Negative values give `None`.
+fn non_negative_usize(number: i64) -> Option<usize> {
+    if number < 0 {
+        None
+    } else {
+        Some(usize::try_from(number).unwrap_or(usize::MAX))
+    }
+}
+
+/// Loads a PEM certificate chain from `path`. `what` names the file in the error.
+fn load_certificates(
+    path: &str,
+    what: &str,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, Box<dyn Error + Send + Sync>> {
+    let pem = self::upstream::read_tls_data(path)
+        .map_err(|e| format!("Can't read {what} for reverse proxy: {e}"))?;
+    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Can't read {what} for reverse proxy: {e}"))?;
+    Ok(certificates)
+}
+
 /// Parse proxy configuration from a server configuration block.
+///
+/// # Errors
+///
+/// Returns an error when a `proxy` sub-directive has an invalid value (an
+/// unknown algorithm, PROXY header version, affinity type or header name),
+/// or when a CA bundle or mTLS file cannot be read or parsed.
 #[inline]
 pub fn parse_proxy_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<ProxyConfig>, Box<dyn Error + Send + Sync>> {
     let entries = ctx.configuration.get_entries("proxy", false);
-    if entries.is_empty() {
+    let Some(entry) = entries.first() else {
         return Ok(None);
-    }
-
-    let entry = entries[0];
+    };
     let mut cfg = ProxyConfig::default();
 
     let default_timeout = Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS);
@@ -76,21 +153,132 @@ pub fn parse_proxy_config(
         return Ok(None);
     }
 
-    if let Some(conns_entries) = ctx
+    if let Some(conns_entry) = ctx
         .configuration
         .get_entries("proxy_concurrent_conns", false)
         .first()
     {
-        if let Some(val) = conns_entries
+        if let Some(limit) = conns_entry
             .args
             .first()
-            .and_then(|v: &ServerConfigurationValue| v.as_number())
+            .and_then(ServerConfigurationValue::as_number)
+            .and_then(non_negative_usize)
         {
-            cfg.concurrent_conns = Some(val as usize);
+            cfg.concurrent_conns = Some(limit);
         }
     }
 
     Ok(Some(cfg))
+}
+
+/// Parses the `p2c_ewma` algorithm's sub-block. Out-of-range values are ignored.
+fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
+    let mut ewma_params = P2cEwmaParams::default();
+    for (name, entries) in children.directives.iter() {
+        match name.as_str() {
+            "alpha" => {
+                if let Some(alpha) = first_number(entries) {
+                    if (0..=1).contains(&alpha) {
+                        ewma_params.alpha = ferron_core::cast::i64_to_f64(alpha);
+                    }
+                } else if let Some(alpha) = first_float(entries) {
+                    if (0.0..=1.0).contains(&alpha) {
+                        ewma_params.alpha = alpha;
+                    }
+                }
+            }
+            "decay_half_life" => {
+                if let Some(half_life) = first_duration(entries).map(|d| d.as_secs_f64()) {
+                    if half_life > 0.0 {
+                        ewma_params.decay_half_life_secs = half_life;
+                    }
+                }
+            }
+            "connection_penalty" => {
+                if let Some(penalty) = first_number(entries) {
+                    if penalty >= 0 {
+                        ewma_params.connection_penalty = ferron_core::cast::i64_to_f64(penalty);
+                    }
+                } else if let Some(penalty) = first_float(entries) {
+                    if penalty >= 0.0 {
+                        ewma_params.connection_penalty = penalty;
+                    }
+                }
+            }
+            "default_ewma" => {
+                if let Some(default_ewma) = first_duration(entries).map(|d| d.as_secs_f64()) {
+                    // For decayed EWMA, the minimum value is 0
+                    // (for infinite elapsed time and for zero
+                    // elapsed time => zero EWMA)
+                    //
+                    // Infinite time is not really possible
+                    // (integer overflow, or dying universe,
+                    // which at this point cannot run web
+                    // servers), but zero time is (at least below
+                    // time measurement accuracy, Linux uses
+                    // nominal 1ns, with ~20-50ns actual), so
+                    // the value would be at least 0, inclusive.
+                    if default_ewma >= 0.0 {
+                        // FIXME: this writes `decay_half_life_secs`, not
+                        // `default_ewma`, so `default_ewma` cannot be configured
+                        // and overrides `decay_half_life`. Left as is in a lint-only pass.
+                        ewma_params.decay_half_life_secs = default_ewma;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ewma_params
+}
+
+/// Parses the `algorithm` directive. Returns `None` when it has no string argument.
+fn parse_algorithm(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<Option<LoadBalancerAlgorithm>, Box<dyn Error + Send + Sync>> {
+    let Some(algorithm) = entry
+        .args
+        .first()
+        .and_then(ServerConfigurationValue::as_str)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match algorithm {
+        "random" => LoadBalancerAlgorithm::Random,
+        "round_robin" => LoadBalancerAlgorithm::RoundRobin,
+        "least_conn" => LoadBalancerAlgorithm::LeastConnections,
+        "two_random" => LoadBalancerAlgorithm::TwoRandomChoices,
+        "p2c_ewma" => LoadBalancerAlgorithm::P2cEwma(
+            entry
+                .children
+                .as_ref()
+                .map_or_else(P2cEwmaParams::default, parse_p2c_ewma),
+        ),
+        _ => return Err(format!("Unsupported load balancing algorithm: {algorithm}").into()),
+    }))
+}
+
+/// Parses the flag-valued directives of a `proxy` block. Returns `false` if
+/// `name` is not one of them.
+fn parse_proxy_flag(
+    name: &str,
+    entries: &[ServerConfigurationDirectiveEntry],
+    cfg: &mut ProxyConfig,
+) -> bool {
+    let target = match name {
+        "retry_connection" => &mut cfg.retry_connection,
+        "keepalive" => &mut cfg.keepalive,
+        "http2" => &mut cfg.http2,
+        "http2_only" => &mut cfg.http2_only,
+        "intercept_errors" => &mut cfg.intercept_errors,
+        "no_verification" => &mut cfg.no_verification,
+        "metrics_resolved_ip" => &mut cfg.metrics_resolved_ip,
+        _ => return false,
+    };
+    if let Some(flag) = first_flag(entries) {
+        *target = flag;
+    }
+    true
 }
 
 #[inline]
@@ -100,6 +288,9 @@ fn parse_proxy_block(
     ctx: &ferron_http::HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     for (name, entries) in block.directives.iter() {
+        if parse_proxy_flag(name, entries, cfg) {
+            continue;
+        }
         match name.as_str() {
             "upstream" => {
                 for entry in entries {
@@ -112,210 +303,54 @@ fn parse_proxy_block(
                 }
             }
             "algorithm" => {
-                if let Some(entry) = entries.first() {
-                    if let Some(val) = entry.args.first().and_then(|v| v.as_str()) {
-                        cfg.algorithm = match val {
-                            "random" => LoadBalancerAlgorithm::Random,
-                            "round_robin" => LoadBalancerAlgorithm::RoundRobin,
-                            "least_conn" => LoadBalancerAlgorithm::LeastConnections,
-                            "two_random" => LoadBalancerAlgorithm::TwoRandomChoices,
-                            "p2c_ewma" => {
-                                let mut ewma_params = P2cEwmaParams::default();
-                                if let Some(children) = &entry.children {
-                                    for (name, entries) in children.directives.iter() {
-                                        match name.as_str() {
-                                            "alpha" => {
-                                                if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_number())
-                                                {
-                                                    if (0..=1).contains(&val) {
-                                                        ewma_params.alpha = val as f64;
-                                                    }
-                                                } else if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_float())
-                                                {
-                                                    if (0.0..=1.0).contains(&val) {
-                                                        ewma_params.alpha = val;
-                                                    }
-                                                }
-                                            }
-                                            "decay_half_life" => {
-                                                if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_duration())
-                                                    .map(|d| d.as_secs_f64())
-                                                {
-                                                    if val > 0.0 {
-                                                        ewma_params.decay_half_life_secs = val;
-                                                    }
-                                                }
-                                            }
-                                            "connection_penalty" => {
-                                                if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_number())
-                                                {
-                                                    if val >= 0 {
-                                                        ewma_params.connection_penalty = val as f64;
-                                                    }
-                                                } else if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_float())
-                                                {
-                                                    if val >= 0.0 {
-                                                        ewma_params.connection_penalty = val;
-                                                    }
-                                                }
-                                            }
-                                            "default_ewma" => {
-                                                if let Some(val) = entries
-                                                    .first()
-                                                    .and_then(|e| e.args.first())
-                                                    .and_then(|v| v.as_duration())
-                                                    .map(|d| d.as_secs_f64())
-                                                {
-                                                    // For decayed EWMA, the minimum value is 0
-                                                    // (for infinite elapsed time and for zero
-                                                    // elapsed time => zero EWMA)
-                                                    //
-                                                    // Infinite time is not really possible
-                                                    // (integer overflow, or dying universe,
-                                                    // which at this point cannot run web
-                                                    // servers), but zero time is (at least below
-                                                    // time measurement accuracy, Linux uses
-                                                    // nominal 1ns, with ~20-50ns actual), so
-                                                    // the value would be at least 0, inclusive.
-                                                    if val >= 0.0 {
-                                                        ewma_params.decay_half_life_secs = val;
-                                                    }
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                                LoadBalancerAlgorithm::P2cEwma(ewma_params)
-                            }
-                            _ => {
-                                return Err(
-                                    format!("Unsupported load balancing algorithm: {val}").into()
-                                )
-                            }
-                        };
-                    }
+                if let Some(algorithm) = entries.first().map(parse_algorithm).transpose()?.flatten()
+                {
+                    cfg.algorithm = algorithm;
                 }
             }
             "circuit_breaker" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.circuit_breaker.enabled = val;
-                    if val {
+                if let Some(enabled) = first_flag(entries) {
+                    cfg.circuit_breaker.enabled = enabled;
+                    if enabled {
                         if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
-                            parse_circuit_breaker(children, &mut cfg.circuit_breaker)?;
+                            parse_circuit_breaker(children, &mut cfg.circuit_breaker);
                         }
                     }
                 }
             }
-            "retry_connection" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.retry_connection = val;
-                }
-            }
             "max_retries_per_upstream" => {
-                if let Some(val) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v: &ServerConfigurationValue| v.as_number())
-                {
-                    if val >= 0 {
-                        cfg.max_retries_per_upstream = val as u32;
+                if let Some(retries) = first_number(entries) {
+                    if retries >= 0 {
+                        cfg.max_retries_per_upstream = u32::try_from(retries).unwrap_or(u32::MAX);
                     }
                 }
             }
             "retry_interval" => {
-                if let Some(val) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_duration())
-                {
-                    cfg.retry_interval = val;
+                if let Some(interval) = first_duration(entries) {
+                    cfg.retry_interval = interval;
                 }
             }
             "retry_budget" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    if val {
-                        let mut retry_budget = RetryBudgetConfig::default();
-                        if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
-                            parse_retry_budget(children, &mut retry_budget)?;
-                        }
-                        cfg.retry_budget = Some(retry_budget);
+                if first_flag(entries) == Some(true) {
+                    let mut retry_budget = RetryBudgetConfig::default();
+                    if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
+                        parse_retry_budget(children, &mut retry_budget);
                     }
-                }
-            }
-            "keepalive" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.keepalive = val;
-                }
-            }
-            "http2" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.http2 = val;
-                }
-            }
-            "http2_only" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.http2_only = val;
-                }
-            }
-            "intercept_errors" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.intercept_errors = val;
-                }
-            }
-            "no_verification" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.no_verification = val;
+                    cfg.retry_budget = Some(retry_budget);
                 }
             }
             "ca" => {
-                if let Some(val) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_string_with_interpolations(ctx))
-                {
-                    cfg.ca_bundle = Some(std::sync::Arc::new(
-                        rustls::pki_types::CertificateDer::pem_slice_iter(
-                            &self::upstream::read_tls_data(&val).map_err(|e| {
-                                let e: Box<dyn Error + Send + Sync> =
-                                    format!("Can't read CA bundle for reverse proxy: {e}").into();
-                                e
-                            })?,
-                        )
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|e| {
-                            let e: Box<dyn Error + Send + Sync> =
-                                format!("Can't read CA bundle for reverse proxy: {e}").into();
-                            e
-                        })?,
-                    ));
+                if let Some(path) = first_string(entries, ctx) {
+                    cfg.ca_bundle =
+                        Some(std::sync::Arc::new(load_certificates(&path, "CA bundle")?));
                 }
             }
             "proxy_header" => {
-                if let Some(val) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_str())
-                {
-                    cfg.proxy_header = match val {
+                if let Some(version) = first_str(entries) {
+                    cfg.proxy_header = match version {
                         "v1" => Some(ProxyHeader::V1),
                         "v2" => Some(ProxyHeader::V2),
-                        _ => return Err(format!("Invalid PROXY header version: {val}").into()),
+                        _ => return Err(format!("Invalid PROXY header version: {version}").into()),
                     };
                 }
             }
@@ -325,24 +360,19 @@ fn parse_proxy_block(
                 }
             }
             "proxy_concurrent_conns" => {
-                if let Some(val) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v: &ServerConfigurationValue| v.as_number())
-                {
-                    cfg.concurrent_conns = Some(val as usize);
+                if let Some(limit) = first_number(entries).and_then(non_negative_usize) {
+                    cfg.concurrent_conns = Some(limit);
                 }
             }
             "affinity" => {
                 if let Some(entry) = entries.first() {
-                    if let Some(type_val) = entry.args.first().and_then(|v| v.as_str()) {
-                        cfg.affinity = Some(parse_affinity_entry(type_val, entry, ctx)?);
+                    if let Some(affinity_type) = entry
+                        .args
+                        .first()
+                        .and_then(ServerConfigurationValue::as_str)
+                    {
+                        cfg.affinity = Some(parse_affinity_entry(affinity_type, entry)?);
                     }
-                }
-            }
-            "metrics_resolved_ip" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cfg.metrics_resolved_ip = val;
                 }
             }
             _ => {}

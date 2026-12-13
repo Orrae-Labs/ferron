@@ -24,20 +24,21 @@ impl fmt::Display for ProxyError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ProxyError::InvalidUpstreamUrl(u) => write!(f, "Invalid upstream URL: {u}"),
-            ProxyError::ConnectFailed(s) => write!(f, "Connect failed: {s}"),
-            ProxyError::ConnectFailedUnavailable(s) => write!(f, "Connect failed: {s}"),
-            ProxyError::Io(e) => write!(f, "IO error: {e}"),
-            ProxyError::Hyper(e) => write!(f, "Hyper error: {e}"),
-            ProxyError::Http(e) => write!(f, "HTTP error: {e}"),
-            ProxyError::TlsHandshakeFailed(s) => write!(f, "TLS handshake failed: {s}"),
-            ProxyError::ProxyProtocolWriteFailed(s) => {
+            Self::InvalidUpstreamUrl(u) => write!(f, "Invalid upstream URL: {u}"),
+            Self::ConnectFailed(s) | Self::ConnectFailedUnavailable(s) => {
+                write!(f, "Connect failed: {s}")
+            }
+            Self::Io(e) => write!(f, "IO error: {e}"),
+            Self::Hyper(e) => write!(f, "Hyper error: {e}"),
+            Self::Http(e) => write!(f, "HTTP error: {e}"),
+            Self::TlsHandshakeFailed(s) => write!(f, "TLS handshake failed: {s}"),
+            Self::ProxyProtocolWriteFailed(s) => {
                 write!(f, "PROXY protocol write failed: {s}")
             }
-            ProxyError::RequestConstructError(s) => write!(f, "Request construct failed: {s}"),
-            ProxyError::SendRequestError(s) => write!(f, "Send request failed: {s}"),
-            ProxyError::Timeout(s) => write!(f, "Timeout: {s}"),
-            ProxyError::Other(s) => write!(f, "{s}"),
+            Self::RequestConstructError(s) => write!(f, "Request construct failed: {s}"),
+            Self::SendRequestError(s) => write!(f, "Send request failed: {s}"),
+            Self::Timeout(s) => write!(f, "Timeout: {s}"),
+            Self::Other(s) => write!(f, "{s}"),
         }
     }
 }
@@ -46,10 +47,18 @@ impl StdError for ProxyError {
     #[inline]
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            ProxyError::Io(e) => Some(e),
-            ProxyError::Hyper(e) => Some(e),
-            ProxyError::Http(e) => Some(e),
-            _ => None,
+            Self::Io(e) => Some(e),
+            Self::Hyper(e) => Some(e),
+            Self::Http(e) => Some(e),
+            Self::InvalidUpstreamUrl(_)
+            | Self::ConnectFailed(_)
+            | Self::ConnectFailedUnavailable(_)
+            | Self::TlsHandshakeFailed(_)
+            | Self::ProxyProtocolWriteFailed(_)
+            | Self::RequestConstructError(_)
+            | Self::SendRequestError(_)
+            | Self::Timeout(_)
+            | Self::Other(_) => None,
         }
     }
 }
@@ -57,97 +66,96 @@ impl StdError for ProxyError {
 impl From<std::io::Error> for ProxyError {
     #[inline]
     fn from(e: std::io::Error) -> Self {
-        ProxyError::Io(e)
+        Self::Io(e)
     }
 }
 
 impl From<hyper::Error> for ProxyError {
     #[inline]
     fn from(e: hyper::Error) -> Self {
-        ProxyError::Hyper(e)
+        Self::Hyper(e)
     }
 }
 
 impl From<http::Error> for ProxyError {
     #[inline]
     fn from(e: http::Error) -> Self {
-        ProxyError::Http(e)
+        Self::Http(e)
     }
 }
 
 impl From<http::uri::InvalidUri> for ProxyError {
     #[inline]
     fn from(e: http::uri::InvalidUri) -> Self {
-        ProxyError::RequestConstructError(e.to_string())
+        Self::RequestConstructError(e.to_string())
     }
 }
 
 impl From<http::header::InvalidHeaderValue> for ProxyError {
     #[inline]
     fn from(e: http::header::InvalidHeaderValue) -> Self {
-        ProxyError::RequestConstructError(e.to_string())
+        Self::RequestConstructError(e.to_string())
     }
 }
 
 impl From<String> for ProxyError {
     #[inline]
     fn from(s: String) -> Self {
-        ProxyError::Other(s)
+        Self::Other(s)
     }
 }
 
 impl From<&str> for ProxyError {
     #[inline]
     fn from(s: &str) -> Self {
-        ProxyError::Other(s.to_string())
+        Self::Other(s.to_string())
     }
 }
 
 impl From<Box<dyn StdError + Send + Sync>> for ProxyError {
     #[inline]
     fn from(e: Box<dyn StdError + Send + Sync>) -> Self {
-        ProxyError::Other(e.to_string())
+        Self::Other(e.to_string())
     }
 }
 
 impl ProxyError {
     /// Machine-friendly error type identifier.
     #[inline]
-    pub fn error_type(&self) -> &'static str {
+    #[must_use]
+    pub const fn error_type(&self) -> &'static str {
         match self {
-            ProxyError::InvalidUpstreamUrl(_) => "invalid_upstream_url",
-            ProxyError::ConnectFailed(_) => "connect_failed",
-            ProxyError::ConnectFailedUnavailable(_) => "connect_failed",
-            ProxyError::Io(_) => "io_error",
-            ProxyError::Hyper(_) => "hyper_error",
-            ProxyError::Http(_) => "http_error",
-            ProxyError::TlsHandshakeFailed(_) => "tls_handshake_failed",
-            ProxyError::ProxyProtocolWriteFailed(_) => "proxy_protocol_write_failed",
-            ProxyError::RequestConstructError(_) => "request_construct_error",
-            ProxyError::SendRequestError(_) => "send_request_error",
-            ProxyError::Timeout(_) => "timeout",
-            ProxyError::Other(_) => "other",
+            Self::InvalidUpstreamUrl(_) => "invalid_upstream_url",
+            Self::ConnectFailed(_) | Self::ConnectFailedUnavailable(_) => "connect_failed",
+            Self::Io(_) => "io_error",
+            Self::Hyper(_) => "hyper_error",
+            Self::Http(_) => "http_error",
+            Self::TlsHandshakeFailed(_) => "tls_handshake_failed",
+            Self::ProxyProtocolWriteFailed(_) => "proxy_protocol_write_failed",
+            Self::RequestConstructError(_) => "request_construct_error",
+            Self::SendRequestError(_) => "send_request_error",
+            Self::Timeout(_) => "timeout",
+            Self::Other(_) => "other",
         }
     }
 
     /// Short human-readable summary suitable for log.summary.
     #[inline]
-    pub fn summary(&self) -> &'static str {
+    #[must_use]
+    pub const fn summary(&self) -> &'static str {
         match self {
-            ProxyError::InvalidUpstreamUrl(_) => "Reverse proxy: invalid upstream URL",
-            ProxyError::ConnectFailed(_) => "Reverse proxy: connect failed",
-            ProxyError::ConnectFailedUnavailable(_) => {
-                "Reverse proxy: connect failed (unavailable)"
-            }
-            ProxyError::Io(_) => "Reverse proxy: backend I/O error",
-            ProxyError::Hyper(_) => "Reverse proxy: hyper client error",
-            ProxyError::Http(_) => "Reverse proxy: HTTP error",
-            ProxyError::TlsHandshakeFailed(_) => "Reverse proxy: TLS handshake failed",
-            ProxyError::ProxyProtocolWriteFailed(_) => "Reverse proxy: PROXY protocol write failed",
-            ProxyError::RequestConstructError(_) => "Reverse proxy: request construction failed",
-            ProxyError::SendRequestError(_) => "Reverse proxy: sending request failed",
-            ProxyError::Timeout(_) => "Reverse proxy: timeout",
-            ProxyError::Other(_) => "Reverse proxy: other error",
+            Self::InvalidUpstreamUrl(_) => "Reverse proxy: invalid upstream URL",
+            Self::ConnectFailed(_) => "Reverse proxy: connect failed",
+            Self::ConnectFailedUnavailable(_) => "Reverse proxy: connect failed (unavailable)",
+            Self::Io(_) => "Reverse proxy: backend I/O error",
+            Self::Hyper(_) => "Reverse proxy: hyper client error",
+            Self::Http(_) => "Reverse proxy: HTTP error",
+            Self::TlsHandshakeFailed(_) => "Reverse proxy: TLS handshake failed",
+            Self::ProxyProtocolWriteFailed(_) => "Reverse proxy: PROXY protocol write failed",
+            Self::RequestConstructError(_) => "Reverse proxy: request construction failed",
+            Self::SendRequestError(_) => "Reverse proxy: sending request failed",
+            Self::Timeout(_) => "Reverse proxy: timeout",
+            Self::Other(_) => "Reverse proxy: other error",
         }
     }
 
@@ -156,20 +164,34 @@ impl ProxyError {
     /// This is the single mapping from proxy errors to HTTP statuses; the
     /// io-kind classification previously split across helpers lives here.
     #[inline]
+    #[must_use]
     pub fn http_status_hint(&self) -> Option<StatusCode> {
         match self {
-            ProxyError::ConnectFailedUnavailable(_) => Some(StatusCode::SERVICE_UNAVAILABLE),
-            ProxyError::Timeout(_) => Some(StatusCode::GATEWAY_TIMEOUT),
-            ProxyError::Io(io_err) => Some(match io_err.kind() {
+            Self::ConnectFailedUnavailable(_) => Some(StatusCode::SERVICE_UNAVAILABLE),
+            Self::Timeout(_) => Some(StatusCode::GATEWAY_TIMEOUT),
+            Self::Io(io_err) => Some(match io_err.kind() {
                 std::io::ErrorKind::ConnectionRefused
                 | std::io::ErrorKind::NotFound
                 | std::io::ErrorKind::HostUnreachable => StatusCode::SERVICE_UNAVAILABLE,
                 std::io::ErrorKind::TimedOut => StatusCode::GATEWAY_TIMEOUT,
-                _ => StatusCode::BAD_GATEWAY,
+                std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::Other
+                | _ => StatusCode::BAD_GATEWAY,
             }),
-            ProxyError::Other(_) => None,
+            Self::Other(_) => None,
             // 502 Bad Gateway by default
-            _ => Some(StatusCode::BAD_GATEWAY),
+            Self::InvalidUpstreamUrl(_)
+            | Self::ConnectFailed(_)
+            | Self::Hyper(_)
+            | Self::Http(_)
+            | Self::TlsHandshakeFailed(_)
+            | Self::ProxyProtocolWriteFailed(_)
+            | Self::RequestConstructError(_)
+            | Self::SendRequestError(_) => Some(StatusCode::BAD_GATEWAY),
         }
     }
 }

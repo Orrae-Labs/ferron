@@ -24,7 +24,8 @@ pub enum DnsResolutionStatus {
 impl DnsResolutionStatus {
     /// Returns the metric label value for this status.
     #[inline]
-    pub fn as_label(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_label(&self) -> &'static str {
         match self {
             Self::NotApplicable => "static",
             Self::Resolved => "resolved",
@@ -91,9 +92,9 @@ pub struct ResolvedUpstream {
 /// Proxy protocol version to send to backends.
 #[derive(Clone, Copy, Debug)]
 pub enum ProxyHeader {
-    /// HAProxy PROXY protocol v1 (text-based).
+    /// `HAProxy` PROXY protocol v1 (text-based).
     V1,
-    /// HAProxy PROXY protocol v2 (binary).
+    /// `HAProxy` PROXY protocol v2 (binary).
     V2,
 }
 
@@ -106,7 +107,7 @@ pub struct StaticUpstream {
     pub unix_socket: Option<String>,
     /// Active health check configuration for this upstream.
     pub health_check_config: crate::types::health::UpstreamHealthCheckConfig,
-    /// Use logical DNS mode (ToSocketAddrs at connect time, one backend).
+    /// Use logical DNS mode (`ToSocketAddrs` at connect time, one backend).
     ///
     /// When false (default) and the URL contains a hostname, A/AAAA records
     /// are resolved via Hickory and each IP becomes a distinct backend
@@ -152,7 +153,7 @@ impl Upstream {
     #[inline]
     pub async fn resolve(self) -> Vec<Arc<ResolvedUpstream>> {
         match self {
-            Upstream::Static(cfg) => {
+            Self::Static(cfg) => {
                 let needs_dns = !cfg.logical_dns
                     && cfg.unix_socket.is_none()
                     && !is_ip_literal_or_localhost(&cfg.url);
@@ -174,14 +175,15 @@ impl Upstream {
                     })]
                 }
             }
-            Upstream::Srv(srv_data) => super::srv::resolve_srv(srv_data).await,
+            Self::Srv(srv_data) => super::srv::resolve_srv(srv_data).await,
         }
     }
 }
 
 /// Returns true if the URL host is an IP literal (IPv4 or IPv6) or localhost.
 #[inline]
-pub(crate) fn is_ip_literal_or_localhost(url: &str) -> bool {
+#[must_use]
+pub fn is_ip_literal_or_localhost(url: &str) -> bool {
     let host = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))

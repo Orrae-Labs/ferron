@@ -12,7 +12,7 @@ use crossbeam_queue::ArrayQueue;
 /// is currently considered "flapping" (oscillating too rapidly).
 #[derive(Clone, Debug)]
 pub struct FlappingState {
-    /// Recent transition timestamps (ring buffer using ArrayQueue).
+    /// Recent transition timestamps (ring buffer using `ArrayQueue`).
     pub transitions: Option<Arc<ArrayQueue<Instant>>>,
     /// Whether the upstream is currently in a flapping state.
     pub is_flapping: Arc<AtomicBool>,
@@ -28,13 +28,21 @@ impl Default for FlappingState {
     }
 }
 
+/// Number of past transitions to keep for a threshold (`threshold - 1`),
+/// saturating where `threshold` does not fit in `usize`.
+fn history_len(threshold: u64) -> usize {
+    usize::try_from(threshold)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(1)
+}
+
 impl FlappingState {
     /// Create a new `FlappingState` with the given threshold.
     #[inline]
+    #[must_use]
     pub fn with_threshold(threshold: u64) -> Self {
         Self {
-            transitions: (threshold > 1)
-                .then(|| Arc::new(ArrayQueue::new((threshold as usize).saturating_sub(1)))),
+            transitions: (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold)))),
             is_flapping: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -42,26 +50,28 @@ impl FlappingState {
     /// Set the threshold for this `FlappingState`.
     #[inline]
     pub fn set_threshold(&mut self, threshold: u64) {
-        self.transitions = (threshold > 1)
-            .then(|| Arc::new(ArrayQueue::new((threshold as usize).saturating_sub(1))));
+        self.transitions =
+            (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold))));
         self.is_flapping = Arc::new(AtomicBool::new(false));
     }
 
     /// Get the threshold for this `FlappingState`, if applicable.
     #[inline]
+    #[must_use]
     pub fn threshold(&self) -> Option<u64> {
         self.transitions.as_ref().map(|t| t.capacity() as u64 + 1)
     }
 
     /// Check whether the upstream is currently flapping.
     #[inline]
+    #[must_use]
     pub fn is_flapping(&self) -> bool {
         self.is_flapping.load(Ordering::Relaxed)
     }
 
     /// Set the flapping state.
     #[inline]
-    pub fn set_flapping(&self, flapping: bool) {
+    fn set_flapping(&self, flapping: bool) {
         self.is_flapping.store(flapping, Ordering::Relaxed);
     }
 
@@ -71,6 +81,7 @@ impl FlappingState {
     /// `window` are evicted. If the count of recent transitions exceeds
     /// configured threshold, the upstream is marked as flapping.
     #[inline]
+    #[must_use]
     pub fn record_transition(&self, window: std::time::Duration) -> bool {
         let flapping = self.transitions.as_ref().is_none_or(|transitions| {
             let now = Instant::now();

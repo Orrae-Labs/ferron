@@ -11,6 +11,60 @@ use crate::config::ProxyConfig;
 use crate::send_request::ProxyBody;
 use crate::types::error::ProxyError;
 
+/// Build the upstream request target: the upstream base path (without trailing slashes)
+/// joined with the request path, plus the request query string.
+fn build_request_uri(
+    request_path: &str,
+    request_query: Option<&str>,
+    proxy_request_url: &Uri,
+) -> String {
+    // Use Cow to avoid allocation when upstream path is "/" (common case)
+    let path: Cow<str> = if request_path.as_bytes().first() == Some(&b'/') {
+        let proxy_request_path = proxy_request_url.path().trim_end_matches('/');
+        if proxy_request_path == "/" {
+            Cow::Borrowed(request_path)
+        } else {
+            let mut s = String::with_capacity(proxy_request_path.len() + request_path.len());
+            s.push_str(proxy_request_path);
+            s.push_str(request_path);
+            Cow::Owned(s)
+        }
+    } else {
+        Cow::Borrowed(request_path)
+    };
+
+    if let Some(query) = request_query {
+        let mut u = String::with_capacity(path.len() + 1 + query.len());
+        u.push_str(&path);
+        u.push('?');
+        u.push_str(query);
+        u
+    } else {
+        path.into_owned()
+    }
+}
+
+/// Strip hop-by-hop headers per RFC 7230 section 6.1; a proxy must not forward them.
+fn strip_hop_by_hop_headers(headers: &mut http::HeaderMap, extended_connect: bool) {
+    if let Some(c) = headers.remove(http::header::CONNECTION) {
+        // If the connection header contains "upgrade",
+        // preserve it to avoid breaking the upgrade connection.
+        if !extended_connect
+            && str::from_utf8(c.as_bytes()).is_ok_and(|s| s.to_lowercase().contains("upgrade"))
+        {
+            headers.insert(
+                http::header::CONNECTION,
+                HeaderValue::from_static("upgrade"),
+            );
+        }
+    }
+    headers.remove(HeaderName::from_static("keep-alive"));
+    headers.remove(http::header::TE);
+    headers.remove(http::header::TRAILER);
+    headers.remove("proxy-authorization");
+    headers.remove("proxy-authenticate");
+}
+
 /// Construct proxy request with header transformations.
 #[inline]
 pub(super) fn construct_proxy_request(
@@ -23,36 +77,11 @@ pub(super) fn construct_proxy_request(
         "no request in context".to_string(),
     ))?;
 
-    let request_path = req_ref.uri().path().to_owned();
-    let request_query = req_ref.uri().query().map(|q| q.to_owned());
-
-    // Use Cow to avoid allocation when upstream path is "/" (common case)
-    let path: Cow<str> = if request_path.as_bytes().first() == Some(&b'/') {
-        let mut proxy_request_path = proxy_request_url.path();
-        while proxy_request_path.as_bytes().last().copied() == Some(b'/') {
-            proxy_request_path = &proxy_request_path[..(proxy_request_path.len() - 1)];
-        }
-        if proxy_request_path == "/" {
-            Cow::Owned(request_path)
-        } else {
-            let mut s = String::with_capacity(proxy_request_path.len() + request_path.len());
-            s.push_str(proxy_request_path);
-            s.push_str(&request_path);
-            Cow::Owned(s)
-        }
-    } else {
-        Cow::Owned(request_path)
-    };
-
-    let final_uri: Cow<str> = if let Some(query) = &request_query {
-        let mut u = String::with_capacity(path.len() + 1 + query.len());
-        u.push_str(&path);
-        u.push('?');
-        u.push_str(query);
-        Cow::Owned(u)
-    } else {
-        path
-    };
+    let final_uri = build_request_uri(
+        req_ref.uri().path(),
+        req_ref.uri().query(),
+        proxy_request_url,
+    );
 
     let mut replace_values: Vec<(HeaderName, HeaderValue)> =
         Vec::with_capacity(config.headers_to_replace.len());
@@ -74,7 +103,7 @@ pub(super) fn construct_proxy_request(
     ))?;
     let (mut parts, body) = req.into_parts();
 
-    let final_uri_buf = bytes::Bytes::from_owner(final_uri.into_owned());
+    let final_uri_buf = bytes::Bytes::from_owner(final_uri);
     parts.uri = Uri::from_maybe_shared(final_uri_buf)?;
 
     for name in &config.headers_to_remove {
@@ -89,25 +118,7 @@ pub(super) fn construct_proxy_request(
         parts.headers.append(name, hv);
     }
 
-    // Strip hop-by-hop headers per RFC 7230 section 6.1
-    // These must not be forwarded by a proxy.
-    if let Some(c) = parts.headers.remove(http::header::CONNECTION) {
-        // If the connection header contains "upgrade",
-        // preserve it to avoid breaking the upgrade connection.
-        if !extended_connect
-            && str::from_utf8(c.as_bytes()).is_ok_and(|s| s.to_lowercase().contains("upgrade"))
-        {
-            parts.headers.insert(
-                http::header::CONNECTION,
-                HeaderValue::from_static("upgrade"),
-            );
-        }
-    }
-    parts.headers.remove(HeaderName::from_static("keep-alive"));
-    parts.headers.remove(http::header::TE);
-    parts.headers.remove(http::header::TRAILER);
-    parts.headers.remove("proxy-authorization");
-    parts.headers.remove("proxy-authenticate");
+    strip_hop_by_hop_headers(&mut parts.headers, extended_connect);
 
     if extended_connect {
         if let Some(upgraded) = parts
@@ -138,10 +149,12 @@ pub(super) fn construct_proxy_request(
     // are known (not the case for Unix socket listeners).
     if let (Some(client_ip), Some(local_ip)) = (client_ip, local_ip) {
         // Format IP addresses into stack-allocated buffers to avoid heap allocation
+        // 45 bytes fits the longest textual IP address
+        // ("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"), so the writes cannot fail.
         let mut client_ip_buf = ArrayString::<45>::new();
-        let _ = write!(client_ip_buf, "{}", client_ip.to_canonical());
+        let _always_fits = write!(client_ip_buf, "{}", client_ip.to_canonical());
         let mut local_ip_buf = ArrayString::<45>::new();
-        let _ = write!(local_ip_buf, "{}", local_ip.to_canonical());
+        let _always_fits = write!(local_ip_buf, "{}", local_ip.to_canonical());
 
         if client_ip_from_header_enabled {
             append_x_forwarded_for(&mut parts.headers, &client_ip_buf);

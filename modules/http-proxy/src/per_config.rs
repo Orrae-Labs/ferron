@@ -28,6 +28,7 @@ impl<T> Default for PerConfigCache<T> {
 impl<T> PerConfigCache<T> {
     /// Create an empty cache.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: DashMap::with_hasher(FxBuildHasher),
@@ -46,34 +47,10 @@ impl<T> PerConfigCache<T> {
         self.inner.entry(key.to_vec()).or_insert_with(init).clone()
     }
 
-    /// Get a clone of the entry for `key`, if present.
-    #[allow(dead_code)]
-    #[inline]
-    pub fn get(&self, key: &[usize]) -> Option<T>
-    where
-        T: Clone,
-    {
-        self.inner.get(key).map(|entry| entry.clone())
-    }
-
-    /// Insert `value` for `key`.
-    #[allow(dead_code)]
-    #[inline]
-    pub fn insert(&self, key: &[usize], value: T) {
-        self.inner.insert(key.to_vec(), value);
-    }
-
     /// Remove all entries.
     #[inline]
     pub fn clear(&self) {
         self.inner.clear();
-    }
-
-    /// Number of entries.
-    #[allow(dead_code)]
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.inner.len()
     }
 }
 
@@ -96,6 +73,7 @@ impl Default for TaskRegistry {
 impl TaskRegistry {
     /// Create an empty registry.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: DashMap::with_hasher(FxBuildHasher),
@@ -120,6 +98,7 @@ impl TaskRegistry {
 
     /// Whether `key` has a registered task.
     #[inline]
+    #[must_use]
     pub fn contains_key(&self, key: &[usize]) -> bool {
         self.inner.contains_key(key)
     }
@@ -144,7 +123,7 @@ impl TaskRegistry {
     /// Number of registered tasks.
     #[cfg(test)]
     #[inline]
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.inner.len()
     }
 }
