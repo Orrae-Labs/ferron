@@ -219,10 +219,7 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
                     // nominal 1ns, with ~20-50ns actual), so
                     // the value would be at least 0, inclusive.
                     if default_ewma >= 0.0 {
-                        // FIXME: this writes `decay_half_life_secs`, not
-                        // `default_ewma`, so `default_ewma` cannot be configured
-                        // and overrides `decay_half_life`. Left as is in a lint-only pass.
-                        ewma_params.decay_half_life_secs = default_ewma;
+                        ewma_params.default_ewma = default_ewma;
                     }
                 }
             }
@@ -380,4 +377,52 @@ fn parse_proxy_block(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn ewma_block(directives: &[(&str, &str)]) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            (*name).to_owned(),
+                            vec![ServerConfigurationDirectiveEntry {
+                                args: vec![ServerConfigurationValue::String(
+                                    (*value).to_owned(),
+                                    None,
+                                )],
+                                ..ServerConfigurationDirectiveEntry::default()
+                            }],
+                        )
+                    })
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    #[test]
+    fn default_ewma_sets_the_default_and_keeps_the_half_life() {
+        let params = parse_p2c_ewma(&ewma_block(&[
+            ("decay_half_life", "20s"),
+            ("default_ewma", "0.25s"),
+        ]));
+        assert!(
+            (params.default_ewma - 0.25).abs() < 1e-9,
+            "{}",
+            params.default_ewma
+        );
+        assert!(
+            (params.decay_half_life_secs - 20.0).abs() < 1e-9,
+            "{}",
+            params.decay_half_life_secs
+        );
+    }
 }
