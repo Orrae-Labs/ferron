@@ -8,7 +8,7 @@ The Ferron team maintains a repository of runnable example modules. Each crate i
 ## Repository
 
 - GitHub: `https://github.com/ferronweb/ferron3-example-modules`
-- Branch: `3.x`. The examples fetch upstream Ferron from `https://github.com/ferronweb/ferron` branch `3.x`.
+- Branch: `main`. The examples fetch upstream Ferron from `https://github.com/ferronweb/ferron` branch `3.x`.
 - Workspace: `members = ["modules/*"]` and `exclude = ["e2e", "fixture"]`.
 
 Clone and build:
