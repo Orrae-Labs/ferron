@@ -20,6 +20,26 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
+[workspace.lints.rust]
+# `deny`, not `forbid`: each remaining unsafe site carries its own
+# `#[expect(unsafe_code, reason = "...")]`. Crates with no unsafe code
+# set `#![forbid(unsafe_code)]` themselves.
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
 [workspace.lints.clippy]
-unwrap_used = { level = "warn" }
-redundant_clone = { level = "warn" }
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+wildcard_enum_match_arm = "warn"
+mem_forget = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+exit = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+let_underscore_must_use = "warn"
+allow_attributes = "warn"
