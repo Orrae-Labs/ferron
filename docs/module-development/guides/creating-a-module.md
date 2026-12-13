@@ -79,6 +79,8 @@ Ferron calls `ModuleLoader` methods in this order:
 
 Every method has a default no-op implementation. Override only the methods you need.
 
+A loader must be `Send`, because the Windows service moves the loader list to its service thread.
+
 ## 3. Add directives and validators
 
 Register editor metadata and validation:

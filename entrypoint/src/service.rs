@@ -38,10 +38,10 @@ struct ServiceParams {
 
 static PARAMS: OnceLock<ServiceParams> = OnceLock::new();
 
-/// Address of the boxed module loader list handed from `run_service` to the
-/// service thread, or 0 when none is waiting. Stored as an exposed address
-/// because `Box<dyn ModuleLoader>` is not `Send`.
-static MODULE_LOADERS: parking_lot::Mutex<usize> = parking_lot::Mutex::new(0);
+/// Module loaders handed from `run_service` to the service thread, or `None`
+/// when none are waiting.
+static MODULE_LOADERS: parking_lot::Mutex<Option<Vec<Box<dyn ModuleLoader>>>> =
+    parking_lot::Mutex::new(None);
 
 /// Entry point for the Windows service
 #[expect(
@@ -62,7 +62,7 @@ pub(crate) fn run_service(
         config_adapter,
         verbose,
     });
-    *MODULE_LOADERS.lock() = Box::into_raw(Box::new(loaders)).expose_provenance();
+    *MODULE_LOADERS.lock() = Some(loaders);
 
     define_windows_service!(ffi_service_entry, service_main);
 
@@ -139,23 +139,8 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     };
     status_handle.set_service_status(status.clone())?;
 
-    let loaders_addr = std::mem::take(&mut *MODULE_LOADERS.lock());
-    if loaders_addr == 0 {
+    let Some(module_loaders) = MODULE_LOADERS.lock().take() else {
         return Err(anyhow::anyhow!("Windows service module loaders not set").into());
-    }
-    // SAFETY: a non-zero address comes only from `Box::into_raw` in `run_service`, with its
-    // provenance exposed there, and `take` resets the slot, so the box is rebuilt once.
-    // FIXME: the loaders are not `Send`, yet they move from the dispatcher's caller thread
-    // to this service thread; that thread is blocked in `service_dispatcher::start` and
-    // never touches them again.
-    #[expect(
-        unsafe_code,
-        reason = "`Box<dyn ModuleLoader>` is not `Send`, so the list crosses to the service thread as a raw pointer"
-    )]
-    let module_loaders = unsafe {
-        Box::from_raw(std::ptr::with_exposed_provenance_mut::<
-            Vec<Box<dyn ModuleLoader>>,
-        >(loaders_addr))
     };
 
     // Change the current working directory to the program path
@@ -175,7 +160,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         params.config_adapter.clone(),
         params.verbose,
         false,
-        *module_loaders,
+        module_loaders,
     );
 
     if let Err(e) = server_result {

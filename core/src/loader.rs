@@ -85,7 +85,7 @@ use crate::directives::DirectiveRegistry;
 ///     }
 /// }
 /// ```
-pub trait ModuleLoader {
+pub trait ModuleLoader: Send {
     /// Register configuration blocks for specific protocols.
     ///
     /// Maps protocol names (e.g. `"http"`, `"https"`) to their
