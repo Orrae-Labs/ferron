@@ -1,6 +1,10 @@
-pub mod key;
-pub mod persist;
-pub mod purge;
+mod key;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod persist;
+mod purge;
 mod tests;
 mod types;
 
@@ -21,10 +25,23 @@ use crate::store::persist::writer::ZonePersistState;
 use crate::SECONDARY_RUNTIME;
 
 use self::key::build_entry_key;
-pub use self::key::normalize_key_value;
-pub use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
-pub use self::types::{
-    LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, StoredVariant, VaryRule,
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::key::normalize_key_value;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
+use self::types::StoredVariant;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::types::{
+    LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, VaryRule,
 };
 
 /// Maximum number of variants tracked per base key. Bounds the variant map so
@@ -82,7 +99,11 @@ fn build_candidate_keys(
     candidate_keys
 }
 
-pub struct CacheStore {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CacheStore {
     entries: Cache<String, StoredEntry, UnitWeighter, DefaultHashBuilder, StoreLifecycle>,
     base_key_entries: Arc<dashmap::DashMap<String, FxHashSet<String>, FxBuildHasher>>,
     variants_by_base: dashmap::DashMap<String, Arc<Vec<StoredVariant>>, RandomState>,
@@ -146,7 +167,7 @@ impl Lifecycle<String, StoredEntry> for StoreLifecycle {
 impl CacheStore {
     #[inline]
     #[must_use]
-    pub fn new(max_entries: usize) -> Self {
+    pub(crate) fn new(max_entries: usize) -> Self {
         Self::with_persistence(max_entries, None)
     }
 
@@ -180,7 +201,7 @@ impl CacheStore {
     /// Attach a persistence state after creation. Only meaningful before the
     /// store is shared; callers create the store and attach in one step.
     #[inline]
-    pub fn attach_persistence(self: &Arc<Self>, persist: Arc<ZonePersistState>) {
+    pub(crate) fn attach_persistence(self: &Arc<Self>, persist: Arc<ZonePersistState>) {
         // Weak reference so the store can be dropped: the persistence state
         // outlives the store through the manager's zone registry.
         let weak = Arc::downgrade(self);
@@ -215,21 +236,15 @@ impl CacheStore {
     }
 
     #[inline]
-    pub fn set_max_entries(&self, max_entries: usize) {
+    pub(crate) fn set_max_entries(&self, max_entries: usize) {
         self.max_entries.store(max_entries, Ordering::Relaxed);
         self.entries.set_capacity(max_entries as u64);
         self.cached_len.store(self.entries.len(), Ordering::Relaxed);
     }
 
     #[inline]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.cached_len.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     #[inline]
@@ -285,13 +300,13 @@ impl CacheStore {
     /// Return the number of active in-flight upstream fetches currently
     /// being coordinated by the singleflight mechanism.
     #[inline]
-    pub fn active_locks(&self) -> usize {
+    pub(crate) fn active_locks(&self) -> usize {
         self.active_locks.load(Ordering::Relaxed)
     }
 
     /// Try to become the in-flight fetch leader for `cache_key`.
     #[inline]
-    pub fn begin_fetch(&self, cache_key: &str) -> (bool, Arc<Notify>) {
+    pub(crate) fn begin_fetch(&self, cache_key: &str) -> (bool, Arc<Notify>) {
         let mut is_leader = false;
         let notify = Arc::clone(
             &self
@@ -313,7 +328,7 @@ impl CacheStore {
 
     /// Complete an in-flight fetch: remove the entry and wake all waiters.
     #[inline]
-    pub fn complete_fetch(&self, cache_key: &str) {
+    pub(crate) fn complete_fetch(&self, cache_key: &str) {
         if let Some((_, entry)) = self.inflight.remove(cache_key) {
             entry.notify.notify_waiters();
             self.active_locks.fetch_sub(1, Ordering::Relaxed);
@@ -321,7 +336,7 @@ impl CacheStore {
     }
 
     #[inline]
-    pub fn lookup(
+    pub(crate) fn lookup(
         &self,
         base_key: &str,
         headers: &HeaderMap,
@@ -441,7 +456,7 @@ impl CacheStore {
     /// keys on this so that distinct vary variants of the same URL do not
     /// share an in-flight upstream fetch.
     #[inline]
-    pub fn primary_candidate_key(
+    pub(crate) fn primary_candidate_key(
         &self,
         base_key: &str,
         headers: &HeaderMap,
@@ -463,7 +478,7 @@ impl CacheStore {
     }
 
     #[inline]
-    pub fn insert_with_request(
+    pub(crate) fn insert_with_request(
         &self,
         mut entry: StoredEntry,
         private_key: Option<&str>,
@@ -513,7 +528,7 @@ impl CacheStore {
     }
 
     #[inline]
-    pub fn purge(
+    pub(crate) fn purge(
         &self,
         operations: &[PurgeOperation],
         current_private_key: Option<&str>,
@@ -554,7 +569,7 @@ impl CacheStore {
     /// to a plain miss, exactly like a hard purge. Persistence mirrors the
     /// mutation via `Put` records so replay converges.
     #[inline]
-    pub fn purge_stale(
+    pub(crate) fn purge_stale(
         &self,
         operations: &[PurgeOperation],
         current_private_key: Option<&str>,
@@ -636,7 +651,7 @@ impl CacheStore {
 
     /// Update headers on an existing cache entry without replacing the body.
     #[inline]
-    pub fn update_entry_headers_by_key(
+    pub(crate) fn update_entry_headers_by_key(
         &self,
         cache_key: &str,
         new_headers: HeaderMap,
@@ -687,7 +702,7 @@ impl CacheStore {
     /// Replay a restored `Put` record into the store. Returns `false` when
     /// the entry was skipped (persistence disabled by `max_entries 0`, or
     /// the entry is already expired beyond its stale window).
-    pub fn restore_entry(&self, key: String, mut entry: StoredEntry) -> bool {
+    pub(crate) fn restore_entry(&self, key: String, mut entry: StoredEntry) -> bool {
         if self.max_entries.load(Ordering::Relaxed) == 0 {
             return false;
         }
@@ -728,7 +743,7 @@ impl CacheStore {
     }
 
     /// Replay a restored `Delete` tombstone into the store.
-    pub fn restore_delete(&self, key: &str) {
+    pub(crate) fn restore_delete(&self, key: &str) {
         if let Some((_, entry)) = self.remove(key) {
             self.remove_orphaned_base_key(&entry.base_key);
         }
@@ -736,7 +751,7 @@ impl CacheStore {
 
     /// Ensures the cleanup background task is spawned on secondary runtime.
     #[inline]
-    pub fn ensure_cleanup_task(self: &Arc<Self>) {
+    pub(crate) fn ensure_cleanup_task(self: &Arc<Self>) {
         let Some(secondary_handle) = SECONDARY_RUNTIME.get() else {
             // Tokio not yet initialized
             return;
@@ -774,7 +789,11 @@ impl CacheStore {
 /// stored values for the same field names. Field names absent from the 304
 /// keep their stored values. `HeaderMap::extend` appends instead, which would
 /// accumulate duplicate `Cache-Control` (and other) values on every revalidation.
-pub fn merge_revalidation_headers(stored: &mut HeaderMap, update: HeaderMap) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn merge_revalidation_headers(stored: &mut HeaderMap, update: HeaderMap) {
     let names: Vec<http::header::HeaderName> = update.keys().cloned().collect();
     for name in names {
         stored.remove(name);

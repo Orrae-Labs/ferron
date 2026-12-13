@@ -23,7 +23,11 @@ impl CacheScope {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct RequestCachePolicy {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RequestCachePolicy {
     pub allow_lookup: bool,
     pub allow_store: bool,
     /// `max-age` request directive: the stored response must be at most this
@@ -53,7 +57,11 @@ impl ResponseCacheDecision {
 }
 
 #[derive(Clone, Debug)]
-pub struct ResponseCacheDecision {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ResponseCacheDecision {
     pub store: bool,
     pub scope: Option<CacheScope>,
     pub ttl: Option<Duration>,
@@ -98,7 +106,11 @@ struct StandardCacheControl {
     s_maxage_valid: bool,
 }
 
-pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
     let cache_control =
         cache_control::CacheControl::parse_lines(headers.get_all(header::CACHE_CONTROL));
     let directives = cache_control.directives();
@@ -177,7 +189,11 @@ pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
 /// response unless its age is at most `max-age` and at least `min-fresh`
 /// seconds of freshness remain.
 #[must_use]
-pub fn satisfies_freshness_constraints(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn satisfies_freshness_constraints(
     policy: &RequestCachePolicy,
     age: Duration,
     ttl: Duration,
@@ -196,7 +212,11 @@ pub fn satisfies_freshness_constraints(
     true
 }
 
-pub fn evaluate_response_policy(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn evaluate_response_policy(
     status: StatusCode,
     headers: &HeaderMap,
     has_authorization: bool,
@@ -473,6 +493,10 @@ fn choose_ttl(
 /// (RFC 9111 section 3.5). A shared cache must not use a stored response
 /// for such a request unless the response has `must-revalidate`, `public`
 /// or `s-maxage`, the same directives that let it store one.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn permits_authorized_reuse(
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,
@@ -504,7 +528,11 @@ fn shared_cache_authorized(
     }
 }
 
-pub fn recalculate_freshness(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn recalculate_freshness(
     scope: CacheScope,
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,
@@ -533,7 +561,11 @@ pub fn recalculate_freshness(
 
 /// Remove the fields listed in a `no-cache="field-names"` directive from the
 /// stored entry's headers.
-pub fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[String]) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[String]) {
     for field_name in field_names {
         if let Ok(name) = http::header::HeaderName::from_bytes(field_name.as_bytes()) {
             headers.remove(name);

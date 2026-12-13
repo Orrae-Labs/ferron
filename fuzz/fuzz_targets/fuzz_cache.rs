@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use ferron_http_cache::lscache::{
+use ferron_http_cache::fuzz::{
     parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
     parse_litespeed_vary, PurgeSelector, LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY,
 };
-use ferron_http_cache::policy::CacheScope;
+use ferron_http_cache::fuzz::CacheScope;
 use http::{HeaderMap, HeaderValue};
 use libfuzzer_sys::fuzz_target;
 

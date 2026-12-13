@@ -55,7 +55,7 @@ const RECORD_PUT: u8 = 0x04;
 const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 /// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
 /// Decoded, never written.
-pub(crate) const RECORD_PUT_LEGACY: u8 = 0x01;
+pub(in crate::store) const RECORD_PUT_LEGACY: u8 = 0x01;
 const RECORD_DELETE: u8 = 0x02;
 
 /// Hard sanity cap for a single record's total length. Legitimate records
@@ -64,7 +64,11 @@ const RECORD_DELETE: u8 = 0x02;
 const MAX_RECORD_LEN: u32 = 512 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum DecodeError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum DecodeError {
     /// An incomplete frame at the end of the data (truncated tail).
     Eof,
     /// The length field claims more bytes than the file contains or exceeds
@@ -79,10 +83,14 @@ pub enum DecodeError {
 /// A field longer than its length prefix can describe. The record is not
 /// written: a truncated prefix would make every later record undecodable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FieldTooLong;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FieldTooLong;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecodedRecord {
+pub(in crate::store) enum DecodedRecord {
     Put {
         key: String,
         entry: Box<StoredEntry>,
@@ -103,7 +111,10 @@ pub enum DecodedRecord {
 ///
 /// Returns [`FieldTooLong`] when a string, header, list or the body is
 /// longer than the format's length prefix for it.
-pub fn encode_put(key: &str, entry: &StoredEntry) -> Result<Vec<u8>, FieldTooLong> {
+pub(in crate::store) fn encode_put(
+    key: &str,
+    entry: &StoredEntry,
+) -> Result<Vec<u8>, FieldTooLong> {
     let mut payload = Vec::with_capacity(128 + estimate_entry_bytes(entry));
     encode_entry_payload(&mut payload, key, entry)?;
     payload.push(u8::from(entry.answers_authorized));
@@ -116,7 +127,7 @@ pub fn encode_put(key: &str, entry: &StoredEntry) -> Result<Vec<u8>, FieldTooLon
 ///
 /// Returns [`FieldTooLong`] when the key is longer than 65535 bytes; such
 /// a key can never have been written by [`encode_put`] either.
-pub fn encode_delete(key: &str) -> Result<Vec<u8>, FieldTooLong> {
+pub(super) fn encode_delete(key: &str) -> Result<Vec<u8>, FieldTooLong> {
     let mut payload = Vec::with_capacity(2 + key.len());
     put_str(&mut payload, key)?;
     frame(RECORD_DELETE, &payload)
@@ -172,7 +183,10 @@ fn estimate_entry_bytes(entry: &StoredEntry) -> usize {
 /// `pos` past its end), [`DecodeError::BadLength`] for an implausible
 /// length field, [`DecodeError::Crc`] for a checksum mismatch, and
 /// [`DecodeError::Payload`] for a payload that does not match its kind.
-pub fn decode_next(data: &[u8], pos: usize) -> Result<Option<(DecodedRecord, usize)>, DecodeError> {
+pub(in crate::store) fn decode_next(
+    data: &[u8],
+    pos: usize,
+) -> Result<Option<(DecodedRecord, usize)>, DecodeError> {
     let rest = data.get(pos..).ok_or(DecodeError::Eof)?;
     // Shortest valid frame: 4 (len) + 4 (crc) + 1 (kind) + 2 (empty key).
     if rest.len() < 11 {

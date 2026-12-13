@@ -61,7 +61,8 @@ const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Enumerates the live cache entries of a zone. Used by the writer thread to
 /// dump a snapshot without knowing anything about the in-memory store.
-pub type EntrySource = Box<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
+pub(in crate::store) type EntrySource =
+    Box<dyn Fn(&mut dyn FnMut(&str, &StoredEntry)) + Send + Sync>;
 
 /// Per-zone persistence state shared between the request path (producer)
 /// and the writer thread (consumer).
@@ -461,7 +462,11 @@ impl ZonePersistState {
 
 /// How replay of a zone's on-disk state ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RestoreStop {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RestoreStop {
     /// The snapshot file could not be read.
     SnapshotIo,
     /// The snapshot contains a corrupted record; replay stopped there.
@@ -478,7 +483,11 @@ pub enum RestoreStop {
 
 /// Outcome of a zone restore.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct RestoreStats {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RestoreStats {
     /// Records read from snapshot and journal combined.
     pub records: u64,
     /// Entries accepted into the store.
@@ -565,7 +574,11 @@ async fn replay_file(
     clippy::future_not_send,
     reason = "the future is `Send` exactly when the callbacks are; the caller chooses them and awaits in place"
 )]
-pub async fn restore_zone(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn restore_zone(
     dir: &Path,
     mut on_put: impl FnMut(String, StoredEntry) -> bool,
     mut on_delete: impl FnMut(String),
@@ -625,7 +638,11 @@ pub struct CompactionStats {
 /// Replace characters that are unsafe in file names with `_` so the zone
 /// label can be used as a directory name.
 #[must_use]
-pub fn sanitize_zone_label(label: &str) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn sanitize_zone_label(label: &str) -> String {
     label
         .chars()
         .map(|c| {

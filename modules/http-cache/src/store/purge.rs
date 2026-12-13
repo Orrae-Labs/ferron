@@ -5,7 +5,7 @@ use crate::policy::CacheScope;
 
 use super::types::StoredEntry;
 
-pub fn entry_matches_purge(
+pub(super) fn entry_matches_purge(
     entry: &StoredEntry,
     operation: &PurgeOperation,
     current_private_key: Option<&str>,
@@ -67,7 +67,11 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
 /// Remove all hop-by-hop headers from `headers`, including any field named in
 /// the `Connection` header.
 #[inline]
-pub fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
     // `Connection = #connection-option`, `connection-option = token`
     // (RFC 9110 section 7.6.1), read from every line as bytes. A token list
     // holds no quoted strings, so every comma separates options: a stray
@@ -94,7 +98,11 @@ pub fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
 /// leak to whoever matches the entry later. `LSCache` cookie metadata (`LSC-Cookie`)
 /// is stored separately and rehydrated on serve.
 #[inline]
-pub fn strip_store_headers(headers: &mut HeaderMap) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn strip_store_headers(headers: &mut HeaderMap) {
     remove_hop_by_hop_headers(headers);
     headers.remove(header::AGE);
     headers.remove(header::SET_COOKIE);

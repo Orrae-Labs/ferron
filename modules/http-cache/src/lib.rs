@@ -2,12 +2,23 @@
 
 #![forbid(unsafe_code)]
 
-pub mod config;
-pub mod lscache;
-pub mod policy;
+mod config;
+mod lscache;
+mod policy;
 mod stage;
-pub mod store;
+mod store;
 mod validator;
+
+/// Items the fuzz targets in `fuzz/` reach. Built only with the `fuzz` feature; not a stable API.
+#[cfg(feature = "fuzz")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub use crate::lscache::{
+        parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
+        parse_litespeed_vary, PurgeSelector, LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY,
+    };
+    pub use crate::policy::CacheScope;
+}
 
 use std::sync::{Arc, OnceLock};
 

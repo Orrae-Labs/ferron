@@ -5,12 +5,48 @@ use http::{HeaderMap, HeaderValue};
 
 use crate::policy::CacheScope;
 
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const LS_CACHE_CONTROL: HeaderName = HeaderName::from_static("x-litespeed-cache-control");
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const LS_TAG: HeaderName = HeaderName::from_static("x-litespeed-tag");
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const LS_PURGE: HeaderName = HeaderName::from_static("x-litespeed-purge");
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const LS_VARY: HeaderName = HeaderName::from_static("x-litespeed-vary");
-pub const LS_CACHE: HeaderName = HeaderName::from_static("x-litespeed-cache");
-pub const LS_COOKIE: HeaderName = HeaderName::from_static("lsc-cookie");
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const LS_CACHE: HeaderName = HeaderName::from_static("x-litespeed-cache");
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const LS_COOKIE: HeaderName = HeaderName::from_static("lsc-cookie");
 
 /// Request cookie name prefixes that are always part of the cache key.
 ///
@@ -26,7 +62,11 @@ const DEFAULT_VARY_COOKIE_PREFIXES: &[&str] = &["_lscache_vary", "_litespeed_var
 /// literally.
 #[inline]
 #[must_use]
-pub fn is_default_vary_cookie_name(name: &str) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_default_vary_cookie_name(name: &str) -> bool {
     DEFAULT_VARY_COOKIE_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -36,6 +76,13 @@ pub fn is_default_vary_cookie_name(name: &str) -> bool {
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each bool records whether one header directive was present; directives combine freely, so there is no state to model as an enum"
+)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
 )]
 pub struct LiteSpeedCacheControl {
     pub public: bool,
@@ -49,6 +96,13 @@ pub struct LiteSpeedCacheControl {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct LiteSpeedVary {
     pub cookies: Vec<String>,
     /// Request variable named by `X-LiteSpeed-Vary: value=<name>`.
@@ -68,6 +122,13 @@ pub struct ScopedTag {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub enum PurgeSelector {
     All,
     Tag(String),
@@ -76,6 +137,13 @@ pub enum PurgeSelector {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct PurgeOperation {
     pub scope: CacheScope,
     pub selectors: Vec<PurgeSelector>,
@@ -121,6 +189,13 @@ fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
 /// `CacheCtrl::parse`); unlike it, a name must match whole, so
 /// `no-cache-x` is not `no-cache`.
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCacheControl> {
     let mut parsed = LiteSpeedCacheControl::default();
 
@@ -185,6 +260,13 @@ impl LiteSpeedCacheControl {
 }
 
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
     let mut vary = LiteSpeedVary::default();
 
@@ -209,6 +291,13 @@ pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
 }
 
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> Vec<ScopedTag> {
     let mut tags = Vec::new();
 
@@ -237,6 +326,13 @@ pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> 
 }
 
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
     let mut operations = Vec::new();
 
@@ -297,7 +393,11 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
 
 #[inline]
 #[must_use]
-pub fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
     headers.get_all(&LS_COOKIE).iter().cloned().collect()
 }
 

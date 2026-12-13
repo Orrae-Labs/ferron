@@ -33,7 +33,7 @@ fn resolve_vary_value<S: BuildHasher>(
 }
 
 #[must_use]
-pub fn build_entry_key<S: BuildHasher>(
+pub(super) fn build_entry_key<S: BuildHasher>(
     base_key: &str,
     scope: CacheScope,
     private_key: Option<&str>,
@@ -113,7 +113,11 @@ pub fn build_entry_key<S: BuildHasher>(
 /// space, so equivalent representations that differ only in formatting
 /// share a key.
 #[must_use]
-pub fn normalize_key_value(value: &str) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn normalize_key_value(value: &str) -> String {
     let bytes = value.as_bytes();
     let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
         return String::new();

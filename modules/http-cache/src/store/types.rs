@@ -9,7 +9,11 @@ use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
 
 #[derive(Clone, Debug)]
-pub enum LookupHit {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LookupHit {
     Fresh,
     StaleWhileRevalidate,
 }
@@ -27,7 +31,7 @@ pub struct VaryRule {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct StoredVariant {
+pub(super) struct StoredVariant {
     pub scope: CacheScope,
     pub vary: VaryRule,
 }
@@ -59,7 +63,11 @@ pub struct StoredEntry {
 }
 
 #[derive(Clone)]
-pub struct LookupEntry {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LookupEntry {
     pub scope: CacheScope,
     pub status: StatusCode,
     pub headers: Arc<HeaderMap>,
@@ -74,7 +82,11 @@ pub struct LookupEntry {
 }
 
 #[derive(Default, Clone, Copy)]
-pub struct StoreStats {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StoreStats {
     pub size_evictions: usize,
     pub expired_evictions: usize,
     pub purged: usize,
@@ -83,7 +95,11 @@ pub struct StoreStats {
 /// Result of a store lookup: the matched entry, stats, current store size,
 /// and whether variants exist for the base key without anything servable.
 #[derive(Clone)]
-pub struct LookupOutcome {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LookupOutcome {
     pub entry: Option<(LookupEntry, String, LookupHit)>,
     pub stats: StoreStats,
     pub items: usize,

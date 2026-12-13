@@ -12,5 +12,9 @@
 //!     journal         append-only mutation log since the last compaction
 //! ```
 
-pub mod record;
-pub mod writer;
+pub(super) mod record;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod writer;

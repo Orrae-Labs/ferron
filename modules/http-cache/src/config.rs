@@ -8,15 +8,27 @@ use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::parse_duration;
 use ferron_core::config::ServerConfigurationBlock;
 
-pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 1024;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_MAX_CACHE_ENTRIES: usize = 1024;
 const DEFAULT_MAX_CACHE_RESPONSE_SIZE: usize = 2 * 1024 * 1024;
 const DEFAULT_COALESCE_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
-pub const MIN_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MIN_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Identifies which cache store a request belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum CacheZoneId {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum CacheZoneId {
     /// The global zone, used when a global `cache { max_entries = N }` block
     /// exists without explicit `zone` blocks. All hosts share this store.
     Global,
@@ -31,7 +43,7 @@ pub enum CacheZoneId {
 impl CacheZoneId {
     /// Return a stable string label for use in metric attributes.
     #[must_use]
-    pub const fn label(&self) -> &str {
+    pub(crate) const fn label(&self) -> &str {
         match self {
             Self::Global => "global",
             Self::Named(name) => name.as_str(),
@@ -43,7 +55,11 @@ impl CacheZoneId {
 /// Configuration for multi-instance cache purge propagation via an external
 /// control-plane service.
 #[derive(Clone, Default)]
-pub struct PurgePropagationConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PurgePropagationConfig {
     /// URL of the external control-plane endpoint to POST purge events to.
     pub control_plane_url: Option<String>,
     /// Shared secret included as `X-Purge-Secret` header when pushing purge
@@ -60,7 +76,11 @@ pub struct PurgePropagationConfig {
     clippy::struct_excessive_bools,
     reason = "each bool mirrors one independent on/off directive; no combination is invalid, so there is no state to model as an enum"
 )]
-pub struct CacheConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CacheConfig {
     pub enabled: bool,
     pub max_response_size: usize,
     pub litespeed_override_cache_control: bool,
@@ -107,7 +127,11 @@ impl Default for CacheConfig {
 }
 
 #[must_use]
-pub fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
     let enabled = parse_cache_enabled(configuration);
     let max_response_size = get_nested_non_negative_usize(
         configuration,
@@ -158,7 +182,11 @@ pub fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
 
 #[inline]
 #[must_use]
-pub fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
     get_nested_non_negative_usize(configuration, "max_entries", DEFAULT_MAX_CACHE_ENTRIES)
 }
 
@@ -170,7 +198,11 @@ pub fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
 /// both less-specific hosts and global scope, using `get_host_chain_entries`.
 #[inline]
 #[must_use]
-pub fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_host_chain_entries("cache") {
         if let Some(children) = &entry.children {
             if children.directives.contains_key("max_entries") {
@@ -392,7 +424,11 @@ fn parse_zone_name(configuration: &LayeredConfiguration) -> Option<CacheZoneId> 
 /// Looks for `zone "name" { max_entries = N }` inside the global cache block.
 /// Returns `Some(max_entries)` if the zone is defined, `None` otherwise.
 #[must_use]
-pub fn parse_global_zone_max_entries(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_global_zone_max_entries(
     configuration: &LayeredConfiguration,
     zone_name: &str,
 ) -> Option<usize> {
@@ -433,7 +469,11 @@ pub fn parse_global_zone_max_entries(
 /// but does NOT contain any explicit `zone` blocks. In this case, all hosts
 /// without an explicit `zone` directive share the global cache store.
 #[must_use]
-pub fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_entries("cache", true) {
         if let Some(children) = &entry.children {
             let has_max_entries = children.directives.contains_key("max_entries");
@@ -448,7 +488,11 @@ pub fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
 
 /// To-disk persistence settings for a cache zone.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersistConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PersistConfig {
     /// Directory the zone's snapshot and journal live in. `None` disables
     /// to-disk persistence for the zone.
     pub dir: Option<PathBuf>,
@@ -480,7 +524,11 @@ impl Default for PersistConfig {
 ///
 /// Durations below `MIN_PERSIST_INTERVAL` are clamped up to it.
 #[must_use]
-pub fn resolve_persist_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolve_persist_config(
     zone: &CacheZoneId,
     configuration: &LayeredConfiguration,
 ) -> PersistConfig {
