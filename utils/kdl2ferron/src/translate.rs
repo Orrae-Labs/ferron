@@ -977,9 +977,16 @@ fn translate_auto_tls_post_obtain_command(
 }
 
 /// Translates the `tls_cipher_suite`, `tls_ecdh_curve`, `tls_min_version`, `tls_max_version` directives.
+///
+/// Ferron 3 negotiates TLS 1.3 with post-quantum key exchange only, so a
+/// classical curve, a TLS 1.2 cipher suite or `TLSv1.2` is left out with a
+/// warning instead of being written into a configuration that would fail
+/// validation.
 fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
-        nested_directives, ..
+        nested_directives,
+        diagnostics,
+        ..
     } = ctx;
     let value = node
         .entries
@@ -991,6 +998,13 @@ fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
             .strip_prefix("tls_")
             .unwrap_or_else(|| node.name())
             .to_string();
+        if !tls_parameter_allowed(&name, &value) {
+            diagnostics.warn(format!(
+                "Directive '{} {value}' was dropped: Ferron 3 uses TLS 1.3 with post-quantum key exchange only.",
+                node.name()
+            ));
+            return;
+        }
         nested_directives
             .entry("tls".to_string())
             .or_insert_with(|| ferronconf::Block {
@@ -1010,6 +1024,27 @@ fn translate_tls_parameters(node: &kdlite::dom::Node<'static>, ctx: &mut BlockCo
                 block: None,
                 span: ferronconf::Span { line: 0, column: 0 },
             }));
+    }
+}
+
+/// Whether Ferron 3 accepts `value` for the TLS directive `name`
+/// (`cipher_suite`, `ecdh_curve`, `min_version` or `max_version`).
+fn tls_parameter_allowed(name: &str, value: &str) -> bool {
+    match name {
+        "ecdh_curve" => matches!(
+            value,
+            "x25519mlkem768"
+                | "secp256r1mlkem768"
+                | "secp384r1mlkem1024"
+                | "mlkem768"
+                | "mlkem1024"
+        ),
+        "cipher_suite" => matches!(
+            value,
+            "TLS_AES_128_GCM_SHA256" | "TLS_AES_256_GCM_SHA384" | "TLS_CHACHA20_POLY1305_SHA256"
+        ),
+        "min_version" | "max_version" => value == "TLSv1.3",
+        _ => true,
     }
 }
 
@@ -4763,6 +4798,21 @@ mod tests {
         );
         assert!(output.contains("!= \"/admin\""), "{output}");
         assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
+    }
+
+    #[test]
+    fn tls_parameters_keep_only_post_quantum_tls13_values() {
+        let output = translate_source(
+            "example.com {\n  tls_ecdh_curve \"x25519\"\n  tls_ecdh_curve \"x25519mlkem768\"\n  tls_cipher_suite \"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256\"\n  tls_cipher_suite \"TLS_AES_256_GCM_SHA384\"\n  tls_min_version \"TLSv1.2\"\n}\n",
+        );
+        assert!(output.contains("ecdh_curve \"x25519mlkem768\""), "{output}");
+        assert!(
+            output.contains("cipher_suite \"TLS_AES_256_GCM_SHA384\""),
+            "{output}"
+        );
+        assert!(!output.contains("\"x25519\""), "{output}");
+        assert!(!output.contains("ECDHE"), "{output}");
+        assert!(!output.contains("TLSv1.2"), "{output}");
     }
 
     #[test]

@@ -31,6 +31,10 @@
 - **Classical TLS settings are configuration errors**: `ecdh_curve x25519`, `ecdh_curve secp256r1`, `ecdh_curve secp384r1`, TLS 1.2 `cipher_suite` values and `TLSv1.2` now fail configuration validation. Previously, unknown `ecdh_curve` and `cipher_suite` values were ignored without a message.
 - **`secp384r1mlkem1024` key exchange group**: the P-384 + ML-KEM-1024 hybrid is available, along with standalone `mlkem1024` and `secp256r1mlkem768`.
 
+#### Configuration migration
+
+- **Classical TLS settings are dropped with a warning**: `ferron-kdl2ferron` no longer copies a Ferron 2 `tls_ecdh_curve`, `tls_cipher_suite`, `tls_min_version` or `tls_max_version` value that Ferron 3 rejects. It reports each dropped value as a warning.
+
 #### Reverse proxy
 
 - **Extended CONNECT support for HTTP/2 backends**: the reverse proxy now "upgrades" HTTP/2 requests via extended CONNECT, if the request specifies an HTTP upgrade.
