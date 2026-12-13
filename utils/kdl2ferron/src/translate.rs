@@ -1586,7 +1586,8 @@ fn translate_status(
                 code,
                 ferronconf::Span { line: 0, column: 0 },
             )],
-            block: Some(status_block),
+            // A status with no options is written as `status 403`, not `status 403 { }`.
+            block: (!status_block.statements.is_empty()).then_some(status_block),
             span: ferronconf::Span { line: 0, column: 0 },
         }));
     }
@@ -4762,6 +4763,13 @@ mod tests {
         );
         assert!(output.contains("!= \"/admin\""), "{output}");
         assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
+    }
+
+    #[test]
+    fn status_without_options_has_no_block() {
+        let output = translate_source("example.com {\n  status 403\n}\n");
+        assert!(output.contains("status 403\n"), "{output}");
+        assert!(!output.contains("status 403 {"), "{output}");
     }
 
     #[test]

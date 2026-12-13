@@ -121,6 +121,7 @@ The tool handles these conversions automatically:
 - `proxy_request_header`, into `request_header` with `+`/`-` prefix
 - `user` directives, into `basic_auth { users { ... } }`
 - `limit`, into `rate_limit`
+- `status <code>`, into `status <code>`, with a block only when the Ferron 2 directive had `url`, `regex`, `body` or `location` options
 - `block` / `allow`, into preserved as-is
 - `snippet` / `use`, into `snippet` / `use` preserved
 - `include`, into `include` preserved
