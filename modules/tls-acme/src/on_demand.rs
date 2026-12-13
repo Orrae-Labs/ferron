@@ -160,6 +160,7 @@ pub async fn convert_on_demand_config(
     AcmeConfig {
         rustls_client_config: data.rustls_client_config.clone(),
         domains: vec![sni_hostname],
+        port: data.port,
         challenge_type: data.challenge_type.clone(),
         contact: data.contact.clone(),
         directory: data.directory.clone(),

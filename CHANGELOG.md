@@ -107,6 +107,10 @@
 
 - **HTTPS setup failure is an error**: when the OCSP client could not set up HTTPS, Ferron logged it at INFO without the cause and stapling stopped. It is now logged at ERROR with the cause and says that OCSP stapling is disabled.
 
+#### Automatic TLS
+
+- **On-demand certificates on ports other than 443 are ordered once**: hostnames preloaded from the on-demand cache, and eager certificates, were recorded as port 443. On another port, the first request for a preloaded hostname ordered its certificate a second time. Each certificate now records its listener's port.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

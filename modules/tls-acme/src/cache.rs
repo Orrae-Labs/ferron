@@ -279,6 +279,7 @@ mod tests {
             cert_algo_default: true,
             cert_key_size: None,
             domains: vec!["example.com".to_string()],
+            port: 443,
             profile: None,
 
             rustls_client_config: rustls::ClientConfig::builder_with_provider(

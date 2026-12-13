@@ -572,12 +572,13 @@ async fn run_acme_background_task(
 
     preload_cached_on_demand_domains(&on_demand_configs, &shared, &configs, &event_sink).await;
 
-    // Pre-populate with eager configs that have domains
+    // Pre-populate with the eager and preloaded on-demand configs, so an
+    // on-demand request for one of them doesn't order a second certificate.
     {
         let configs_guard = configs.read().await;
         for config in configs_guard.iter() {
             for domain in &config.domains {
-                existing_combinations.insert((domain.clone(), 443));
+                existing_combinations.insert((domain.clone(), config.port));
             }
         }
     }

@@ -120,6 +120,8 @@ pub struct AcmeConfig {
     pub rustls_client_config: ClientConfig,
     /// The domains for which to request certificates.
     pub domains: Vec<String>,
+    /// The port of the TLS listener the certificate is for.
+    pub port: u16,
     /// The type of challenge to use.
     pub challenge_type: ChallengeType,
     /// Contact information for the ACME account.
@@ -747,6 +749,7 @@ pub fn parse_acme_config(
         Ok(AcmeConfigOrOnDemand::Eager(AcmeConfig {
             rustls_client_config: client_config,
             domains: vec![domain.to_string()],
+            port,
             challenge_type,
             contact,
             directory: provider_list.primary.directory.clone(),
