@@ -120,6 +120,10 @@
 - **Challenges are removed after a failed order**: HTTP-01 tokens, TLS-ALPN-01 certificates and DNS-01 TXT records were removed only when the order succeeded. They are now removed after a failed order too.
 - **Failed DNS-01 cleanup is logged**: the DNS-01 TXT record cleanup logged "completed" even when the DNS provider failed to delete the record. A failure is now logged at WARN with the error.
 
+#### Configuration migration
+
+- **`default_https_port` is migrated**: `ferron-kdl2ferron` wrote a Ferron 2 `default_https_port` as `default_http_port`, which replaced the HTTP port and lost the HTTPS one. It now writes `default_https_port`.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

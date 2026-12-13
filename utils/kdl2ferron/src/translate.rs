@@ -3884,11 +3884,11 @@ fn translate_default_http_port(node: &kdlite::dom::Node<'static>, ctx: &mut Bloc
 /// Translates the `default_https_port` directive.
 fn translate_default_https_port(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext { statements, .. } = ctx;
-    let default_http_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
+    let default_https_port = node.entries.first().and_then(|e| kdl_i64(&e.value));
     statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
         trailing_comment: None,
-        name: "default_http_port".to_string(),
-        args: vec![default_http_port.map_or(
+        name: "default_https_port".to_string(),
+        args: vec![default_https_port.map_or(
             ferronconf::Value::Boolean(false, ferronconf::Span { line: 0, column: 0 }),
             |port| ferronconf::Value::Integer(port, ferronconf::Span { line: 0, column: 0 }),
         )],
@@ -4735,6 +4735,14 @@ mod tests {
         assert!(output.contains("unix \"/run/a.sock\""), "{output}");
         assert!(output.contains("limit 5"), "{output}");
         assert!(output.contains("idle_timeout \"60000ms\""), "{output}");
+    }
+
+    #[test]
+    fn default_ports_keep_their_own_names() {
+        let output =
+            translate_source("globals {\n  default_http_port 8080\n  default_https_port 8443\n}\n");
+        assert!(output.contains("default_http_port 8080"), "{output}");
+        assert!(output.contains("default_https_port 8443"), "{output}");
     }
 
     #[test]
