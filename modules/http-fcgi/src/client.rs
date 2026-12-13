@@ -68,7 +68,7 @@ async fn establish_connection(
         Some("tcp") => {
             let Some(host) = scgi_to_url.host() else {
                 return Err(ClientError::Other(
-                    anyhow::anyhow!("The FastCGI URL doesn't include the port")
+                    anyhow::anyhow!("The FastCGI URL doesn't include the host")
                         .into_boxed_dyn_error(),
                 ));
             };

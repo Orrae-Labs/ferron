@@ -90,6 +90,10 @@
 
 - **`max_distinct` with no value no longer crashes validation**: in a Prometheus or StatsD `baggage` key, `max_distinct` without an argument made `ferron validate` and startup panic with an index out of bounds error. It now reports "expected exactly 1 argument".
 
+#### FastCGI
+
+- **FastCGI log target and URL error**: the "FastCGI service unavailable" log used the `ferron-http-scgi` target, so filters on `ferron-http-fcgi` missed it; it now uses `ferron-http-fcgi`. A TCP backend URL without a host reported that the port was missing; it now says the host is missing.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

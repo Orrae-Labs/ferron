@@ -239,7 +239,7 @@ fn respond_service_unavailable(
         level: ferron_observability::LogLevel::Error,
         message: format!("Service unavailable: {err}"),
         summary: "FastCGI service unavailable".into(),
-        target: "ferron-http-scgi",
+        target: "ferron-http-fcgi",
         attributes: vec![(
             "upstream.address",
             LogAttributeValue::String(backend_url.to_string()),
