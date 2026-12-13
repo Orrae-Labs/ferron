@@ -474,7 +474,7 @@ impl TcpListenerHandle {
                                         let client_port = remote_addr.port();
                                         emit_error(
                                             &tls_observability,
-                                            "TLS connection did not negotiate a supported HTTP protocol (client: {client_ip}:{client_port})",
+                                            format!("TLS connection did not negotiate a supported HTTP protocol (client: {client_ip}:{client_port})"),
                                             vec![(
                                                 "error.type",
                                                 LogAttributeValue::String("tcp_tls_protocol_error".into()),
@@ -601,7 +601,7 @@ impl TcpListenerHandle {
                                 let client_port = remote_addr.port();
                                 emit_error(
                                     &ip_observability,
-                                    "Plain TCP listener requires HTTP/1.x or h2c support (client: {client_ip}:{client_port})",
+                                    format!("Plain TCP listener requires HTTP/1.x or h2c support (client: {client_ip}:{client_port})"),
                                     vec![
                                         (
                                             "error.type",

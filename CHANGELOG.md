@@ -78,6 +78,10 @@
 
 - **Standard streams stay open in daemon mode**: when Ferron detached into the background, it pointed stdin, stdout and stderr at `/dev/null` and then closed them by mistake, so the daemon ran with no standard streams and a file it opened later could take descriptor 0, 1 or 2. They now stay open on `/dev/null`.
 
+#### HTTP server
+
+- **Client address in TCP connection errors**: the "TLS connection did not negotiate a supported HTTP protocol" and "Plain TCP listener requires HTTP/1.x or h2c support" errors logged the literal text `{client_ip}:{client_port}` instead of the client's address and port.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
