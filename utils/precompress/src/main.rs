@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod dictionary;
 
 use std::path::{Path, PathBuf};
@@ -239,7 +241,7 @@ fn compress_asset_gzip(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
             .and_then(|ext| ext.to_str())
-            .map_or("gz".to_string(), |ext| format!("{}.gz", ext)),
+            .map_or_else(|| "gz".to_string(), |ext| format!("{ext}.gz")),
     );
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
@@ -254,7 +256,7 @@ fn compress_asset_deflate(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
             .and_then(|ext| ext.to_str())
-            .map_or("deflate".to_string(), |ext| format!("{}.deflate", ext)),
+            .map_or_else(|| "deflate".to_string(), |ext| format!("{ext}.deflate")),
     );
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
@@ -270,7 +272,7 @@ fn compress_asset_brotli(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
             .and_then(|ext| ext.to_str())
-            .map_or("br".to_string(), |ext| format!("{}.br", ext)),
+            .map_or_else(|| "br".to_string(), |ext| format!("{ext}.br")),
     );
     let mut input = std::fs::File::open(path)?;
     let mut output = std::fs::File::create(&compressed_path)?;
@@ -287,7 +289,7 @@ fn compress_asset_zstd(path: &PathBuf) -> Result<(), std::io::Error> {
     let compressed_path = path.with_extension(
         path.extension()
             .and_then(|ext| ext.to_str())
-            .map_or("zst".to_string(), |ext| format!("{}.zst", ext)),
+            .map_or_else(|| "zst".to_string(), |ext| format!("{ext}.zst")),
     );
     let mut input = std::fs::File::open(path)?;
     let output = std::fs::File::create(&compressed_path)?;
@@ -548,73 +550,79 @@ fn run_check(paths: &[(PathBuf, std::sync::Arc<DictionarySources>)]) -> Result<u
     Ok(problem_count)
 }
 
-fn main() {
-    let args = parse_arguments();
+/// The command-line options `main` needs.
+struct Options {
+    assets: Vec<PathBuf>,
+    num_threads: usize,
+    previous: Option<PathBuf>,
+    build_dictionaries: bool,
+    check: bool,
+    max_dictionaries: usize,
+}
 
-    let assets_pathbufs: Vec<PathBuf> = match args.get_many::<PathBuf>("assets") {
-        Some(paths) => paths.cloned().collect(),
-        None => {
-            eprintln!("Cannot obtain the assets paths");
-            std::process::exit(1);
-        }
-    };
-
-    let num_threads = match args.get_one::<usize>("threads") {
-        Some(num) => *num,
-        None => {
-            eprintln!("Cannot obtain the number of threads");
-            std::process::exit(1);
-        }
-    };
-
+fn read_options(args: &ArgMatches) -> Result<Options, &'static str> {
+    let assets = args
+        .get_many::<PathBuf>("assets")
+        .ok_or("Cannot obtain the assets paths")?
+        .cloned()
+        .collect();
+    let num_threads = *args
+        .get_one::<usize>("threads")
+        .ok_or("Cannot obtain the number of threads")?;
     let previous = args.get_one::<PathBuf>("previous").cloned();
-    let build_dictionaries = args.get_flag("dictionaries") || previous.is_some();
-    let check = args.get_flag("check");
-    let Some(&max_dictionaries) = args.get_one::<usize>("max_dictionaries") else {
-        eprintln!("Cannot obtain the maximum number of dictionaries");
-        std::process::exit(1);
-    };
+    let max_dictionaries = *args
+        .get_one::<usize>("max_dictionaries")
+        .ok_or("Cannot obtain the maximum number of dictionaries")?;
+    Ok(Options {
+        assets,
+        num_threads,
+        build_dictionaries: args.get_flag("dictionaries") || previous.is_some(),
+        previous,
+        check: args.get_flag("check"),
+        max_dictionaries,
+    })
+}
 
+/// Every asset under the arguments, each listed once, with the places its
+/// dictionaries come from.
+fn collect_paths(
+    options: &Options,
+) -> Result<Vec<(PathBuf, std::sync::Arc<DictionarySources>)>, String> {
     let mut paths = Vec::new();
 
-    for assets_pathbuf in assets_pathbufs {
-        let root = asset_root(&assets_pathbuf);
+    for assets_pathbuf in &options.assets {
+        let root = asset_root(assets_pathbuf);
         // One copy per argument, shared by every asset it lists.
         let sources = std::sync::Arc::new(DictionarySources {
-            previous_build: previous.clone().map(|previous_root| PreviousBuild {
+            previous_build: options.previous.clone().map(|previous_root| PreviousBuild {
                 current_root: root.clone(),
                 previous_root,
             }),
-            max_dictionaries,
+            max_dictionaries: options.max_dictionaries,
         });
-        paths.extend(match get_paths(&assets_pathbuf) {
-            Ok(paths) => paths
+        let found = get_paths(assets_pathbuf).map_err(|err| {
+            format!(
+                "Error obtaining paths at {}: {}",
+                assets_pathbuf.display(),
+                err
+            )
+        })?;
+        paths.extend(
+            found
                 .into_iter()
                 .map(|path| (path, std::sync::Arc::clone(&sources))),
-            Err(err) => {
-                eprintln!(
-                    "Error obtaining paths at {}: {}",
-                    assets_pathbuf.display(),
-                    err
-                );
-                std::process::exit(1);
-            }
-        });
+        );
     }
 
     // Overlapping arguments list an asset more than once. Two jobs for one
     // asset would truncate and write the same sidecars at the same time.
-    let (paths, conflicts) = match without_duplicates(paths) {
-        Ok(Deduplicated { kept, conflicts }) => (kept, conflicts),
-        Err((path, err)) => {
-            eprintln!(
-                "Error resolving the directory of {}: {}",
-                path.display(),
-                err
-            );
-            std::process::exit(1);
-        }
-    };
+    let Deduplicated { kept, conflicts } = without_duplicates(paths).map_err(|(path, err)| {
+        format!(
+            "Error resolving the directory of {}: {}",
+            path.display(),
+            err
+        )
+    })?;
     for conflict in conflicts {
         eprintln!(
             "Warning: {} is listed under two asset arguments that look up earlier versions in different places; using the first, {}",
@@ -622,6 +630,32 @@ fn main() {
             conflict.kept.display()
         );
     }
+    Ok(kept)
+}
+
+fn main() {
+    let args = parse_arguments();
+
+    let options = match read_options(&args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    };
+    let paths = match collect_paths(&options) {
+        Ok(paths) => paths,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    };
+    let Options {
+        num_threads,
+        build_dictionaries,
+        check,
+        ..
+    } = options;
 
     if check {
         match run_check(&paths) {
@@ -641,7 +675,7 @@ fn main() {
     {
         Ok(pool) => pool,
         Err(err) => {
-            eprintln!("Error initializing thread pool: {}", err);
+            eprintln!("Error initializing thread pool: {err}");
             std::process::exit(1);
         }
     };

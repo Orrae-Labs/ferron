@@ -4,7 +4,11 @@ use ferronconf::{Lexer, TokenKind};
 
 /// Results of analyzing the original source text.
 #[derive(Debug, Clone)]
-pub struct SourceAnalysis {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SourceAnalysis {
     /// Positions `(line, column)` of `StringRaw` token starts (1-indexed).
     raw_positions: HashSet<(usize, usize)>,
     /// Positions `(line, column)` of line-continuation backslashes (1-indexed).
@@ -13,24 +17,28 @@ pub struct SourceAnalysis {
 
 impl SourceAnalysis {
     /// Returns `true` if the token at the given span was a raw string.
-    pub fn is_raw(&self, line: usize, column: usize) -> bool {
+    pub(crate) fn is_raw(&self, line: usize, column: usize) -> bool {
         self.raw_positions.contains(&(line, column))
     }
 
     /// Returns `true` if there was a line continuation at the given position.
-    pub fn has_continuation(&self, line: usize, column: usize) -> bool {
+    pub(crate) fn has_continuation(&self, line: usize, column: usize) -> bool {
         self.continuation_positions.contains(&(line, column))
     }
 
-    /// Returns the set of continuation positions.
-    #[allow(dead_code)]
-    pub fn continuation_positions(&self) -> &HashSet<(usize, usize)> {
+    /// Returns the set of continuation positions. Only the tests read it.
+    #[cfg(test)]
+    const fn continuation_positions(&self) -> &HashSet<(usize, usize)> {
         &self.continuation_positions
     }
 }
 
 /// Analyzes the input text to identify raw string positions and line continuations.
-pub fn analyze_input(input: &str) -> SourceAnalysis {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn analyze_input(input: &str) -> SourceAnalysis {
     let raw_positions = analyze_raw_positions(input);
     let continuation_positions = analyze_continuation_positions(input);
 
@@ -45,18 +53,13 @@ fn analyze_raw_positions(input: &str) -> HashSet<(usize, usize)> {
     let mut positions = HashSet::new();
     let mut lexer = Lexer::new(input);
 
-    loop {
-        match lexer.next_or_error() {
-            Ok(Some(token)) => {
-                if token.kind == TokenKind::StringRaw {
-                    positions.insert((token.span.line, token.span.column));
-                }
-                if token.kind == TokenKind::EOF {
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(_) => break,
+    // A lexer error ends the scan; the parser reports it separately.
+    while let Ok(Some(token)) = lexer.next_or_error() {
+        if token.kind == TokenKind::StringRaw {
+            positions.insert((token.span.line, token.span.column));
+        }
+        if token.kind == TokenKind::EOF {
+            break;
         }
     }
 
@@ -70,15 +73,12 @@ fn analyze_raw_positions(input: &str) -> HashSet<(usize, usize)> {
 fn analyze_continuation_positions(input: &str) -> HashSet<(usize, usize)> {
     let mut positions = HashSet::new();
     let chars: Vec<char> = input.chars().collect();
-    let len = chars.len();
     let mut i = 0;
     let mut line: usize = 1;
     let mut column: usize = 1;
     let mut in_quoted = false;
 
-    while i < len {
-        let c = chars[i];
-
+    while let Some(&c) = chars.get(i) {
         if in_quoted {
             if c == '\\' {
                 // Skip escaped character inside quoted string
@@ -100,12 +100,9 @@ fn analyze_continuation_positions(input: &str) -> HashSet<(usize, usize)> {
         }
 
         if c == '"' {
-            if i > 0 && chars[i - 1] == 'r' {
-                // This is the `"` of a raw string — skip to closing `"`
-                in_quoted = true; // reuse flag to skip content
-            } else {
-                in_quoted = true;
-            }
+            // Plain and raw (`r"..."`) strings are skipped the same way, up to
+            // the closing `"`.
+            in_quoted = true;
             i += 1;
             column += 1;
             continue;
@@ -121,21 +118,24 @@ fn analyze_continuation_positions(input: &str) -> HashSet<(usize, usize)> {
             column += 1;
 
             // Skip whitespace after `\` (but not newlines)
-            while i < len && chars[i].is_whitespace() && chars[i] != '\n' && chars[i] != '\r' {
+            while chars
+                .get(i)
+                .is_some_and(|&ch| ch.is_whitespace() && ch != '\n' && ch != '\r')
+            {
                 i += 1;
                 column += 1;
             }
 
             // Skip optional comment
-            if i < len && chars[i] == '#' {
-                while i < len && chars[i] != '\n' && chars[i] != '\r' {
+            if chars.get(i) == Some(&'#') {
+                while chars.get(i).is_some_and(|&ch| ch != '\n' && ch != '\r') {
                     i += 1;
                     column += 1;
                 }
             }
 
             // If we reached a newline, this is a valid continuation
-            if i < len && (chars[i] == '\n' || chars[i] == '\r') {
+            if matches!(chars.get(i), Some('\n' | '\r')) {
                 positions.insert((saved_line, saved_column));
                 // Don't advance past the newline here — the main loop will handle it
                 continue;

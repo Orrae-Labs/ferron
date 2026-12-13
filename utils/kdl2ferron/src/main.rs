@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod read_kdl;
 mod translate;
 
@@ -37,19 +39,13 @@ fn parse_arguments() -> ArgMatches {
 fn main() {
     let args = parse_arguments();
 
-    let input_pathbuf: PathBuf = match args.get_one::<PathBuf>("input") {
-        Some(arg) => arg.to_owned(),
-        None => {
-            eprintln!("Cannot obtain the input file path");
-            std::process::exit(1);
-        }
+    let Some(input_pathbuf) = args.get_one::<PathBuf>("input").cloned() else {
+        eprintln!("Cannot obtain the input file path");
+        std::process::exit(1);
     };
-    let output_pathbuf: PathBuf = match args.get_one::<PathBuf>("output") {
-        Some(arg) => arg.to_owned(),
-        None => {
-            eprintln!("Cannot obtain the output file path");
-            std::process::exit(1);
-        }
+    let Some(output_pathbuf) = args.get_one::<PathBuf>("output").cloned() else {
+        eprintln!("Cannot obtain the output file path");
+        std::process::exit(1);
     };
 
     let kdl_config = match read_kdl_file(input_pathbuf.as_path()) {
@@ -71,7 +67,9 @@ fn main() {
 
     let mut output_content = String::new();
     for todo in diagnostics.todos {
-        output_content.push_str(&format!("# TODO(ferron-kdl2ferron): {todo}\n"));
+        output_content.push_str("# TODO(ferron-kdl2ferron): ");
+        output_content.push_str(&todo);
+        output_content.push('\n');
     }
     if !output_content.is_empty() {
         output_content.push('\n');

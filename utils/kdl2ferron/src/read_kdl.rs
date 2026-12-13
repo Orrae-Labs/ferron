@@ -10,9 +10,10 @@ fn kdlite_error_near(pos: usize, file_contents: &str) -> String {
                 .map_or(split.1, |split2| split2.0)
         })
         .filter(|&part| !part.is_empty());
-    part.map_or("<end or out of bounds>".to_string(), |p| {
-        format!("\"{}\"", p.escape_default())
-    })
+    part.map_or_else(
+        || "<end or out of bounds>".to_string(),
+        |p| format!("\"{}\"", p.escape_default()),
+    )
 }
 
 fn display_kdlite_error(err: &kdlite::stream::Error, file_contents: &str) -> String {
@@ -103,7 +104,11 @@ fn display_kdlite_error(err: &kdlite::stream::Error, file_contents: &str) -> Str
     }
 }
 
-pub fn read_kdl_file(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn read_kdl_file(
     path: &Path,
 ) -> Result<kdlite::dom::Document<'static>, Box<dyn std::error::Error>> {
     let contents = std::fs::read_to_string(path)?;

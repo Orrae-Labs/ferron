@@ -22,7 +22,7 @@ getrandom = { version = "0.4.3", optional = true }
 winresource = "0.1.19"
 
 [features]
-fips = ["aws-lc-rs", "base64", "getrandom"]
+fips = ["dep:aws-lc-rs", "dep:base64", "dep:getrandom"]
 
 [lints]
 workspace = true

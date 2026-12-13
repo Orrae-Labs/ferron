@@ -1,10 +1,12 @@
+#![forbid(unsafe_code)]
+
 mod config;
 mod formatter;
 mod quoting;
 mod source_analysis;
 
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::str::FromStr;
 
@@ -13,6 +15,10 @@ use clap::Parser as ClapParser;
 use crate::config::{FormatConfig, IndentStyle, QuoteStyle};
 
 #[derive(ClapParser)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line flag parsed by clap; grouping them into enums would change the CLI"
+)]
 #[command(name = "ferron-fmt", about = "A formatter for ferron.conf files")]
 struct Cli {
     /// File to format (reads from stdin if not provided)
@@ -72,28 +78,18 @@ fn main() {
         sort_directives: cli.sort_directives,
     };
 
-    let input = match &cli.file {
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Error reading {}: {}", path.display(), e);
-                process::exit(1);
-            }
-        },
-        None => {
-            let mut buf = String::new();
-            if let Err(e) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("Error reading stdin: {}", e);
-                process::exit(1);
-            }
-            buf
+    let input = match read_input(cli.file.as_deref()) {
+        Ok(input) => input,
+        Err(message) => {
+            eprintln!("{message}");
+            process::exit(1);
         }
     };
 
     let config = match ferronconf::Config::from_str(&input) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Parse error: {}", e);
+            eprintln!("Parse error: {e}");
             process::exit(1);
         }
     };
@@ -105,9 +101,8 @@ fn main() {
     if cli.check {
         if input == formatted {
             process::exit(0);
-        } else {
-            process::exit(1);
         }
+        process::exit(1);
     }
 
     if cli.in_place {
@@ -125,9 +120,26 @@ fn main() {
             eprintln!("Error writing {}: {}", path.display(), e);
             process::exit(1);
         }
-    } else {
-        io::stdout()
-            .write_all(formatted.as_bytes())
-            .expect("failed to write output");
+    } else if let Err(e) = io::stdout().write_all(formatted.as_bytes()) {
+        eprintln!("Error writing output: {e}");
+        process::exit(1);
     }
+}
+
+/// Reads the configuration text from `file`, or from stdin when no file is given.
+///
+/// # Errors
+///
+/// Returns an error message naming the source when the file or stdin cannot
+/// be read as UTF-8 text.
+fn read_input(file: Option<&Path>) -> Result<String, String> {
+    if let Some(path) = file {
+        return std::fs::read_to_string(path)
+            .map_err(|e| format!("Error reading {}: {}", path.display(), e));
+    }
+    let mut buf = String::new();
+    io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("Error reading stdin: {e}"))?;
+    Ok(buf)
 }

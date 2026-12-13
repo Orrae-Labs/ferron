@@ -1,11 +1,11 @@
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "fips")]
 mod password_auth_fips;
 
 use clap::Parser;
-#[cfg(not(feature = "fips"))]
-use password_auth::generate_hash;
 #[cfg(feature = "fips")]
-use password_auth_fips::generate_hash;
+use password_auth_fips::generate_hash as hash_password;
 use rpassword::prompt_password;
 use std::process;
 
@@ -18,11 +18,27 @@ struct Args {
     stdin: bool,
 }
 
+/// Hash `password` with the default (non-FIPS) algorithm.
+#[cfg(not(feature = "fips"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the fallible FIPS `generate_hash`, so `main` handles both builds the same way"
+)]
+fn hash_password(password: String) -> std::io::Result<String> {
+    Ok(password_auth::generate_hash(password))
+}
+
 fn main() {
     let args = Args::parse();
     if args.stdin {
         for password in std::io::stdin().lines() {
-            println!("{}", generate_hash(password.unwrap_or_default()));
+            match hash_password(password.unwrap_or_default()) {
+                Ok(hash) => println!("{hash}"),
+                Err(e) => {
+                    eprintln!("Error hashing password: {e}");
+                    process::exit(1);
+                }
+            }
         }
         return;
     }
@@ -47,10 +63,16 @@ fn main() {
         process::exit(1);
     }
 
-    let password_hash = generate_hash(password);
+    let password_hash = match hash_password(password) {
+        Ok(hash) => hash,
+        Err(e) => {
+            eprintln!("Error hashing password: {e}");
+            process::exit(1);
+        }
+    };
 
     println!("The generated password hash: {password_hash}");
     println!(
     "Refer to the Ferron configuration documentation for information on how to configure the users with passwords"
-  )
+  );
 }

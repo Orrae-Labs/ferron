@@ -1,12 +1,12 @@
 use crate::config::QuoteStyle;
 
 /// Returns true if the given character is valid in a bare string.
-fn is_bare_char(c: char) -> bool {
+const fn is_bare_char(c: char) -> bool {
     !c.is_whitespace() && !matches!(c, '{' | '}' | '"' | '#' | ',' | ';')
 }
 
 /// Returns true if the string is a valid bare string (no quoting needed).
-pub fn is_valid_bare_string(s: &str) -> bool {
+fn is_valid_bare_string(s: &str) -> bool {
     if s.is_empty() {
         return false;
     }
@@ -80,7 +80,7 @@ fn would_parse_as_number(s: &str) -> bool {
 }
 
 /// Determines whether a value should be quoted based on the quote style.
-pub fn should_quote(s: &str, style: QuoteStyle) -> bool {
+fn should_quote(s: &str, style: QuoteStyle) -> bool {
     match style {
         QuoteStyle::AlwaysDouble => true,
         QuoteStyle::Auto => {
@@ -111,7 +111,11 @@ pub fn should_quote(s: &str, style: QuoteStyle) -> bool {
 /// Escapes a string for use in a double-quoted ferron.conf string.
 ///
 /// Handles: `\n`, `\r`, `\t`, `\\`, `\"`
-pub fn escape_quoted_string(s: &str) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn escape_quoted_string(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -126,9 +130,10 @@ pub fn escape_quoted_string(s: &str) -> String {
     result
 }
 
-/// Unescapes a ferron.conf quoted string back to its literal value.
-#[allow(dead_code)]
-pub fn unescape_quoted_string(s: &str) -> String {
+/// Unescapes a ferron.conf quoted string back to its literal value. Only the
+/// round-trip tests use it.
+#[cfg(test)]
+fn unescape_quoted_string(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -137,8 +142,7 @@ pub fn unescape_quoted_string(s: &str) -> String {
                 Some('n') => result.push('\n'),
                 Some('r') => result.push('\r'),
                 Some('t') => result.push('\t'),
-                Some('\\') => result.push('\\'),
-                Some('"') => result.push('"'),
+                Some(other @ ('\\' | '"')) => result.push(other),
                 Some(other) => {
                     result.push('\\');
                     result.push(other);
@@ -155,7 +159,11 @@ pub fn unescape_quoted_string(s: &str) -> String {
 /// Formats a string value according to the quote style.
 ///
 /// Returns the formatted string (with or without quotes).
-pub fn format_string_value(s: &str, style: QuoteStyle) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn format_string_value(s: &str, style: QuoteStyle) -> String {
     if should_quote(s, style) {
         format!("\"{}\"", escape_quoted_string(s))
     } else {
@@ -167,9 +175,13 @@ pub fn format_string_value(s: &str, style: QuoteStyle) -> String {
 ///
 /// Raw strings are output as `r"..."` with no escape processing.
 /// Otherwise, delegates to [`format_string_value`].
-pub fn format_string_value_raw(s: &str, style: QuoteStyle, is_raw: bool) -> String {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn format_string_value_raw(s: &str, style: QuoteStyle, is_raw: bool) -> String {
     if is_raw {
-        format!("r\"{}\"", s)
+        format!("r\"{s}\"")
     } else {
         format_string_value(s, style)
     }
@@ -246,7 +258,7 @@ mod tests {
         for case in cases {
             let escaped = escape_quoted_string(case);
             let unescaped = unescape_quoted_string(&escaped);
-            assert_eq!(unescaped, case, "Roundtrip failed for: {:?}", case);
+            assert_eq!(unescaped, case, "Roundtrip failed for: {case:?}");
         }
     }
 

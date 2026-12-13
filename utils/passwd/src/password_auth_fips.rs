@@ -2,24 +2,36 @@ use std::num::NonZeroU32;
 
 use base64::{engine::general_purpose::STANDARD_NO_PAD as B64, Engine};
 
-pub fn generate_hash(password: impl AsRef<[u8]>) -> String {
-    let mut salt: [u8; 16] = Default::default();
-    getrandom::fill(&mut salt).expect("failed to fill salt with random bytes");
+/// PBKDF2 iteration count, per the OWASP Password Storage Cheat Sheet.
+/// The `expect` runs at compile time, so a zero count fails the build.
+const ITERATIONS: NonZeroU32 =
+    NonZeroU32::new(600_000).expect("PBKDF2 iteration count is non-zero");
+
+/// Hash `password` with PBKDF2-HMAC-SHA256 and a random 16-byte salt.
+///
+/// # Errors
+///
+/// Returns an error if the system random number generator fails.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "binary-crate module: `pub` trips `unreachable_pub`, `pub(crate)` names the real reach"
+)]
+pub(crate) fn generate_hash(password: impl AsRef<[u8]>) -> std::io::Result<String> {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(std::io::Error::other)?;
     let mut derived = [0u8; 32];
-    let iterations = 600000; // OWASP Password Storage Cheat Sheet recommendation
 
     aws_lc_rs::pbkdf2::derive(
         aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
-        NonZeroU32::new(iterations).expect("zero pbkdf2 iterations"),
+        ITERATIONS,
         &salt,
         password.as_ref(),
         &mut derived,
     );
 
-    let hash = format!(
-        "$pbkdf2-sha256${iterations}${}${}",
+    Ok(format!(
+        "$pbkdf2-sha256${ITERATIONS}${}${}",
         B64.encode(salt),
         B64.encode(derived)
-    );
-    hash
+    ))
 }

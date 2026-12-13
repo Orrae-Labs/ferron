@@ -1,4 +1,17 @@
 use std::collections::HashSet;
+/// Returns `true` when the bytes after a `\\` on one source line make it a
+/// line continuation: only optional ASCII whitespace, then an optional
+/// `# comment`, then the end of the line.
+fn ends_line_after_backslash(after_backslash: &[u8]) -> bool {
+    let rest = after_backslash
+        .iter()
+        .position(|&b| !b.is_ascii_whitespace() || b == b'\n' || b == b'\r')
+        .and_then(|start| after_backslash.get(start..))
+        .unwrap_or_default();
+    // A comment runs to the end of the line, so a `#` also ends the line.
+    matches!(rest.first(), None | Some(b'\n' | b'\r' | b'#'))
+}
+
 #[cfg(test)]
 use std::str::FromStr;
 
@@ -15,7 +28,11 @@ use crate::source_analysis::SourceAnalysis;
 ///
 /// If `source` is provided, line continuations from the original input are preserved.
 /// If `source_analysis` is provided, raw strings (`r"..."`) are preserved.
-pub fn format_config_with_analysis(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn format_config_with_analysis(
     config: &Config,
     config_fmt: &FormatConfig,
     source_analysis: Option<&SourceAnalysis>,
@@ -29,7 +46,7 @@ pub fn format_config_with_analysis(
 
 /// Formats a `Config` AST into a formatted string (used in tests).
 #[cfg(test)]
-pub fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
+fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
     format_config_with_analysis(config, config_fmt, None, None)
 }
 
@@ -41,7 +58,7 @@ struct Formatter<'a> {
 }
 
 impl<'a> Formatter<'a> {
-    fn new(
+    const fn new(
         config: &'a FormatConfig,
         source_analysis: Option<&'a SourceAnalysis>,
         source: Option<&'a str>,
@@ -89,7 +106,7 @@ impl<'a> Formatter<'a> {
             Statement::MatchBlock(m) => self.format_match_block(m, output, trailing_comments, idx),
             Statement::GlobalBlock(b) => self.format_global_block(b, output),
             Statement::SnippetBlock(s) => {
-                self.format_snippet_block(s, output, trailing_comments, idx)
+                self.format_snippet_block(s, output, trailing_comments, idx);
             }
             Statement::Comment(text, _) => {
                 output.push_str(&self.indent());
@@ -129,7 +146,7 @@ impl<'a> Formatter<'a> {
             output.push_str(&self.indent());
             output.push('}');
         }
-        self.format_trailing_comment(trailing_comments, idx, output);
+        Self::format_trailing_comment(trailing_comments, idx, output);
         output.push('\n');
     }
 
@@ -150,11 +167,12 @@ impl<'a> Formatter<'a> {
 
         // Find the byte offset of the directive start in the source
         let source_lines: Vec<&str> = source.lines().collect();
-        if start_line == 0 || start_line > source_lines.len() {
+        let Some(directive_line) = start_line
+            .checked_sub(1)
+            .and_then(|line_idx| source_lines.get(line_idx))
+        else {
             return gaps;
-        }
-
-        let directive_line = &source_lines[start_line - 1];
+        };
         if start_col == 0 || start_col > directive_line.len() {
             return gaps;
         }
@@ -167,7 +185,12 @@ impl<'a> Formatter<'a> {
         let mut in_string = false;
 
         while byte_offset < source.len() && current_line <= source_lines.len() {
-            let line = &source_lines[current_line - 1];
+            let Some(line) = current_line
+                .checked_sub(1)
+                .and_then(|line_idx| source_lines.get(line_idx))
+            else {
+                break;
+            };
             let col_offset = if current_line == start_line {
                 start_col - 1
             } else {
@@ -177,9 +200,7 @@ impl<'a> Formatter<'a> {
             let bytes = line.as_bytes();
             let mut i = col_offset;
 
-            while i < bytes.len() {
-                let b = bytes[i];
-
+            while let Some(&b) = bytes.get(i) {
                 if in_string {
                     if b == b'\\' && i + 1 < bytes.len() {
                         i += 2;
@@ -207,23 +228,8 @@ impl<'a> Formatter<'a> {
                         }
                     }
                     b'\\' => {
-                        let mut j = i + 1;
-                        // Skip whitespace after `\`
-                        while j < bytes.len()
-                            && bytes[j].is_ascii_whitespace()
-                            && bytes[j] != b'\n'
-                            && bytes[j] != b'\r'
-                        {
-                            j += 1;
-                        }
-                        // Skip optional comment
-                        if j < bytes.len() && bytes[j] == b'#' {
-                            while j < bytes.len() && bytes[j] != b'\n' && bytes[j] != b'\r' {
-                                j += 1;
-                            }
-                        }
-                        // If we reached end of line, it's a continuation
-                        if j >= bytes.len() || bytes[j] == b'\n' || bytes[j] == b'\r' {
+                        let after_backslash = bytes.get(i + 1..).unwrap_or_default();
+                        if ends_line_after_backslash(after_backslash) {
                             // Found a continuation at (current_line, i + 1)
                             // Map to argument gap by counting tokens before this position
                             let col = i + 1; // 1-indexed
@@ -249,33 +255,37 @@ impl<'a> Formatter<'a> {
     /// Counts how many of the directive's tokens (name + args) appear before
     /// the given (line, column) position in the source.
     fn count_tokens_before(&self, d: &ferronconf::Directive, line: usize, column: usize) -> usize {
-        let source = match self.source {
-            Some(s) => s,
-            None => return 0,
-        };
+        let Some(source) = self.source else { return 0 };
 
         let name_span = d.span;
 
         let source_lines: Vec<&str> = source.lines().collect();
-        if name_span.line == 0 || name_span.line > source_lines.len() {
+        let Some(name_line) = name_span
+            .line
+            .checked_sub(1)
+            .and_then(|line_idx| source_lines.get(line_idx))
+        else {
             return 0;
-        }
-
-        let name_line = &source_lines[name_span.line - 1];
+        };
         if name_span.column == 0 || name_span.column > name_line.len() {
             return 0;
         }
 
         let start_byte = {
-            let line_offset: usize = source_lines[..name_span.line - 1]
+            let line_offset: usize = source_lines
                 .iter()
+                .take(name_span.line - 1)
                 .map(|l| l.len() + 1)
                 .sum();
             line_offset + name_span.column - 1
         };
 
         let end_byte = {
-            let line_offset: usize = source_lines[..line - 1].iter().map(|l| l.len() + 1).sum();
+            let line_offset: usize = source_lines
+                .iter()
+                .take(line - 1)
+                .map(|l| l.len() + 1)
+                .sum();
             line_offset + column - 1
         };
 
@@ -305,16 +315,7 @@ impl<'a> Formatter<'a> {
             if c == '"' {
                 in_string = true;
                 token_count += 1;
-            } else if c.is_whitespace()
-                || c == '\\'
-                || c == '{'
-                || c == '}'
-                || c == ','
-                || c == ';'
-                || c == '#'
-            {
-                continue;
-            } else {
+            } else if !(c.is_whitespace() || matches!(c, '\\' | '{' | '}' | ',' | ';' | '#')) {
                 token_count += 1;
                 while let Some(&next) = chars.peek() {
                     if next.is_whitespace()
@@ -357,7 +358,7 @@ impl<'a> Formatter<'a> {
             if i > 0 {
                 output.push_str(", ");
             }
-            self.format_host_pattern(host, output);
+            Self::format_host_pattern(host, output);
         }
         output.push_str(" {\n");
         self.depth += 1;
@@ -365,7 +366,7 @@ impl<'a> Formatter<'a> {
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
-        self.format_trailing_comment(trailing_comments, idx, output);
+        Self::format_trailing_comment(trailing_comments, idx, output);
         output.push('\n');
     }
 
@@ -393,7 +394,7 @@ impl<'a> Formatter<'a> {
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
-        self.format_trailing_comment(trailing_comments, idx, output);
+        Self::format_trailing_comment(trailing_comments, idx, output);
         output.push('\n');
     }
 
@@ -423,7 +424,7 @@ impl<'a> Formatter<'a> {
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
-        self.format_trailing_comment(trailing_comments, idx, output);
+        Self::format_trailing_comment(trailing_comments, idx, output);
         output.push('\n');
     }
 
@@ -457,16 +458,13 @@ impl<'a> Formatter<'a> {
     fn statement_name(stmt: &Statement) -> &str {
         match stmt {
             Statement::Directive(d) => &d.name,
-            Statement::HostBlock(_) => "",
             Statement::MatchBlock(m) => &m.matcher,
-            Statement::GlobalBlock(_) => "",
             Statement::SnippetBlock(s) => &s.name,
-            Statement::Comment(_, _) => "",
+            Statement::HostBlock(_) | Statement::GlobalBlock(_) | Statement::Comment(_, _) => "",
         }
     }
 
     fn format_trailing_comment(
-        &self,
         trailing_comments: &std::collections::HashMap<usize, String>,
         idx: usize,
         output: &mut String,
@@ -482,8 +480,7 @@ impl<'a> Formatter<'a> {
             Value::String(s, span) => {
                 let is_raw = self
                     .source_analysis
-                    .map(|a| a.is_raw(span.line, span.column))
-                    .unwrap_or(false);
+                    .is_some_and(|a| a.is_raw(span.line, span.column));
                 if is_raw {
                     output.push_str(&format_string_value_raw(s, self.config.quote_style, true));
                 } else if self.config.normalize_quotes {
@@ -523,19 +520,19 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn format_host_pattern(&self, pattern: &HostPattern, output: &mut String) {
+    fn format_host_pattern(pattern: &HostPattern, output: &mut String) {
         if let Some(protocol) = &pattern.protocol {
             output.push_str(protocol);
             output.push(' ');
         }
-        self.format_host_labels(&pattern.labels, output);
+        Self::format_host_labels(&pattern.labels, output);
         if let Some(port) = pattern.port {
             output.push(':');
             output.push_str(&port.to_string());
         }
     }
 
-    fn format_host_labels(&self, labels: &HostLabels, output: &mut String) {
+    fn format_host_labels(labels: &HostLabels, output: &mut String) {
         match labels {
             HostLabels::Hostname(parts) => {
                 output.push_str(&parts.join("."));
@@ -564,8 +561,7 @@ impl<'a> Formatter<'a> {
             Operand::String(s, span) => {
                 let is_raw = self
                     .source_analysis
-                    .map(|a| a.is_raw(span.line, span.column))
-                    .unwrap_or(false);
+                    .is_some_and(|a| a.is_raw(span.line, span.column));
                 if is_raw {
                     output.push_str(&format_string_value_raw(s, self.config.quote_style, true));
                 } else if self.config.normalize_quotes {
@@ -588,18 +584,16 @@ impl<'a> Formatter<'a> {
 
 /// Checks if two configs produce the same formatted output (idempotency test helper).
 #[cfg(test)]
-pub fn format_is_idempotent(input: &str, config_fmt: &FormatConfig) -> bool {
+fn format_is_idempotent(input: &str, config_fmt: &FormatConfig) -> bool {
     let analysis = crate::source_analysis::analyze_input(input);
-    let config1 = match Config::from_str(input) {
-        Ok(c) => c,
-        Err(_) => return false,
+    let Ok(config1) = Config::from_str(input) else {
+        return false;
     };
     let formatted1 =
         format_config_with_analysis(&config1, config_fmt, Some(&analysis), Some(input));
     let analysis2 = crate::source_analysis::analyze_input(&formatted1);
-    let config2 = match Config::from_str(&formatted1) {
-        Ok(c) => c,
-        Err(_) => return false,
+    let Ok(config2) = Config::from_str(&formatted1) else {
+        return false;
     };
     let formatted2 =
         format_config_with_analysis(&config2, config_fmt, Some(&analysis2), Some(&formatted1));
@@ -988,7 +982,7 @@ example.com:443 {
         let analysis = crate::source_analysis::analyze_input(input);
         let output =
             format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
-        assert!(output.contains("\\"));
+        assert!(output.contains('\\'));
     }
 
     #[test]
