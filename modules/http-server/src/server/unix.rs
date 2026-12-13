@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -680,80 +679,36 @@ fn build_unix_listener(
 }
 
 fn apply_ownership(path: &Path, owner: Option<&str>, group: Option<&str>) -> io::Result<()> {
-    let uid = match owner {
-        Some(s) => Some(resolve_uid(s)?),
-        None => None,
-    };
-    let gid = match group {
-        Some(s) => Some(resolve_gid(s)?),
-        None => None,
-    };
+    let uid = owner.map(resolve_uid).transpose()?;
+    let gid = group.map(resolve_gid).transpose()?;
     if uid.is_none() && gid.is_none() {
         return Ok(());
     }
-    let uid_raw = uid.unwrap_or(u32::MAX);
-    let gid_raw = gid.unwrap_or(u32::MAX);
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
-    // SAFETY: `c_path` is a valid NUL-terminated string that lives until the
-    // call returns; `chown` does not keep the pointer.
-    #[expect(
-        unsafe_code,
-        reason = "libc::chown has no safe wrapper among this crate's locked dependencies"
-    )]
-    let ret = unsafe { libc::chown(c_path.as_ptr(), uid_raw, gid_raw) };
-    if ret != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    nix::unistd::chown(path, uid, gid).map_err(io::Error::from)
 }
 
-fn resolve_uid(s: &str) -> io::Result<u32> {
+/// Resolves a user name or numeric ID. The lookup uses `getpwnam_r`, which
+/// is safe to call while other threads look up users.
+fn resolve_uid(s: &str) -> io::Result<nix::unistd::Uid> {
     if let Ok(num) = s.parse::<u32>() {
-        return Ok(num);
+        return Ok(nix::unistd::Uid::from_raw(num));
     }
-    let cname = std::ffi::CString::new(s)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "owner contains NUL"))?;
-    // SAFETY: `cname` is a valid NUL-terminated string. `getpwnam` returns
-    // null or a pointer to a static record, which is read at once, before any
-    // other call could overwrite it. Listeners are set up on one thread.
-    #[expect(
-        unsafe_code,
-        reason = "libc::getpwnam has no safe wrapper among this crate's locked dependencies"
-    )]
-    let uid = unsafe {
-        let pwd = libc::getpwnam(cname.as_ptr());
-        if pwd.is_null() {
-            None
-        } else {
-            Some((*pwd).pw_uid)
-        }
-    };
-    uid.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("user '{s}' not found")))
+    nix::unistd::User::from_name(s)
+        .map_err(io::Error::from)?
+        .map(|user| user.uid)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("user '{s}' not found")))
 }
 
-fn resolve_gid(s: &str) -> io::Result<u32> {
+/// Resolves a group name or numeric ID. The lookup uses `getgrnam_r`, which
+/// is safe to call while other threads look up groups.
+fn resolve_gid(s: &str) -> io::Result<nix::unistd::Gid> {
     if let Ok(num) = s.parse::<u32>() {
-        return Ok(num);
+        return Ok(nix::unistd::Gid::from_raw(num));
     }
-    let cname = std::ffi::CString::new(s)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "group contains NUL"))?;
-    // SAFETY: `cname` is a valid NUL-terminated string. `getgrnam` returns
-    // null or a pointer to a static record, which is read at once, before any
-    // other call could overwrite it. Listeners are set up on one thread.
-    #[expect(
-        unsafe_code,
-        reason = "libc::getgrnam has no safe wrapper among this crate's locked dependencies"
-    )]
-    let gid = unsafe {
-        let grp = libc::getgrnam(cname.as_ptr());
-        if grp.is_null() {
-            None
-        } else {
-            Some((*grp).gr_gid)
-        }
-    };
-    gid.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("group '{s}' not found")))
+    nix::unistd::Group::from_name(s)
+        .map_err(io::Error::from)?
+        .map(|group| group.gid)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("group '{s}' not found")))
 }
 
 #[inline]

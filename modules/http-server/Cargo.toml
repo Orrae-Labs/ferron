@@ -48,7 +48,7 @@ ferron-http = { path = "../../types/http", features = ["util", "mtls"] }
 ferron-tls = { path = "../../types/tls", features = ["observability"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+nix = { version = "0.32", features = ["fs", "user"] }
 
 [features]
 fuzz = []
