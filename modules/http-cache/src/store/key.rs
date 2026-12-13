@@ -1,6 +1,7 @@
 use ahash::AHashMap;
 use http::header::{HeaderMap, HeaderName};
-use rustc_hash::FxHashMap;
+use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 use crate::policy::CacheScope;
 
@@ -11,19 +12,19 @@ use super::types::VaryRule;
 /// Values are operator-controlled `set_var` outputs and must stay
 /// low-entropy labels (device class, country); truncation bounds key growth
 /// the same way private-key cookie values are bounded.
-pub const MAX_VARY_VALUE_LEN: usize = 256;
+const MAX_VARY_VALUE_LEN: usize = 256;
 
 /// Resolve an `X-LiteSpeed-Vary: value=<name>` dimension for a request.
 ///
 /// Returns `None` when the stored variant declares no value dimension, and
 /// `Some(normalized)` otherwise — empty when the variable is unset, so the
 /// default variant still keys distinctly from labeled ones.
-pub fn resolve_vary_value(
+fn resolve_vary_value<S: BuildHasher>(
     vary: &VaryRule,
-    variables: &FxHashMap<String, String>,
+    variables: &HashMap<String, String, S>,
 ) -> Option<String> {
     let name = vary.value.as_ref()?;
-    let raw = variables.get(name).map(String::as_str).unwrap_or("");
+    let raw = variables.get(name).map_or("", String::as_str);
     let mut normalized = normalize_key_value(raw);
     if normalized.len() > MAX_VARY_VALUE_LEN {
         normalized.truncate(normalized.floor_char_boundary(MAX_VARY_VALUE_LEN));
@@ -31,14 +32,15 @@ pub fn resolve_vary_value(
     Some(normalized)
 }
 
-pub fn build_entry_key(
+#[must_use]
+pub fn build_entry_key<S: BuildHasher>(
     base_key: &str,
     scope: CacheScope,
     private_key: Option<&str>,
     vary: &VaryRule,
     headers: &HeaderMap,
     cookies: &AHashMap<String, String>,
-    variables: &FxHashMap<String, String>,
+    variables: &HashMap<String, String, S>,
 ) -> String {
     let mut key = String::with_capacity(base_key.len() + 128);
     key.push_str(base_key);
@@ -105,41 +107,45 @@ pub fn build_entry_key(
     key
 }
 
-/// Normalize a vary header or cookie value for cache-key embedding: trim the
-/// edges and collapse internal runs of whitespace into a single space, so
-/// equivalent representations that differ only in formatting share a key.
+/// Normalize a vary header or cookie value for cache-key embedding.
+///
+/// Trims the edges and collapses internal runs of whitespace into a single
+/// space, so equivalent representations that differ only in formatting
+/// share a key.
+#[must_use]
 pub fn normalize_key_value(value: &str) -> String {
     let bytes = value.as_bytes();
-    if bytes.is_empty() {
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
         return String::new();
-    }
+    };
     // Fast path: already normalized -> avoid Vec allocation.
     // A normalized value has no leading/trailing whitespace, no TAB/CR/LF,
     // and no consecutive spaces.
-    let mut needs_normalize = false;
-    if bytes[0].is_ascii_whitespace() || bytes[bytes.len() - 1].is_ascii_whitespace() {
-        needs_normalize = true;
-    } else {
-        let mut prev_was_space = false;
-        for &b in bytes {
-            if b == b' ' {
-                if prev_was_space {
-                    needs_normalize = true;
-                    break;
-                }
-                prev_was_space = true;
-            } else if b.is_ascii_whitespace() {
-                needs_normalize = true;
-                break;
-            } else {
-                prev_was_space = false;
-            }
-        }
-    }
+    let needs_normalize = first.is_ascii_whitespace()
+        || last.is_ascii_whitespace()
+        || has_irregular_whitespace(bytes);
     if !needs_normalize {
         return value.to_string();
     }
     value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `bytes` has whitespace other than single spaces.
+fn has_irregular_whitespace(bytes: &[u8]) -> bool {
+    let mut prev_was_space = false;
+    for &b in bytes {
+        if b == b' ' {
+            if prev_was_space {
+                return true;
+            }
+            prev_was_space = true;
+        } else if b.is_ascii_whitespace() {
+            return true;
+        } else {
+            prev_was_space = false;
+        }
+    }
+    false
 }
 
 fn header_values(headers: &HeaderMap, name: &HeaderName) -> String {
@@ -195,7 +201,7 @@ mod tests {
             None,
             &vary_on(&[ACCEPT_LANGUAGE]),
             &headers,
-            &Default::default(),
+            &ahash::AHashMap::default(),
             &rustc_hash::FxHashMap::default(),
         );
 
@@ -209,7 +215,7 @@ mod tests {
 
     #[test]
     fn default_vary_cookies_join_key_without_configuration() {
-        let mut cookies: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies.insert("_lscache_vary".to_string(), "logged-in".to_string());
         cookies.insert("tracking".to_string(), "uuid".to_string());
 
@@ -229,9 +235,9 @@ mod tests {
 
     #[test]
     fn default_vary_cookies_distinguish_values_and_absence() {
-        let mut cookies_a: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies_a: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies_a.insert("_lscache_vary".to_string(), "Alabama".to_string());
-        let mut cookies_b: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies_b: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies_b.insert("_lscache_vary".to_string(), "California".to_string());
 
         let key_a = build_entry_key(
@@ -258,7 +264,7 @@ mod tests {
             None,
             &vary_on(&[]),
             &HeaderMap::new(),
-            &Default::default(),
+            &ahash::AHashMap::default(),
             &rustc_hash::FxHashMap::default(),
         );
 
@@ -280,7 +286,7 @@ mod tests {
 
     #[test]
     fn default_vary_cookies_sorted_and_not_duplicated() {
-        let mut cookies: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies.insert("_lscache_vary_z".to_string(), "1".to_string());
         cookies.insert("_lscache_vary_a".to_string(), "2".to_string());
 
@@ -307,7 +313,7 @@ mod tests {
 
     #[test]
     fn default_vary_cookies_suppressed_by_no_vary() {
-        let mut cookies: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies.insert("_lscache_vary".to_string(), "logged-in".to_string());
 
         let mut rule = vary_on(&[]);
@@ -328,7 +334,7 @@ mod tests {
 
     #[test]
     fn cookie_value_is_normalized_in_entry_key() {
-        let mut cookies: ahash::AHashMap<String, String> = Default::default();
+        let mut cookies: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         cookies.insert("session".to_string(), "  abc\tdef  ".to_string());
 
         let mut rule = vary_on(&[]);
@@ -392,7 +398,7 @@ mod tests {
     fn vary_value_partitions_entry_key() {
         let rule = vary_value_on("device_class");
         let headers = HeaderMap::new();
-        let cookies: ahash::AHashMap<String, String> = Default::default();
+        let cookies: ahash::AHashMap<String, String> = ahash::AHashMap::default();
         let mobile = build_entry_key(
             "base",
             CacheScope::Public,

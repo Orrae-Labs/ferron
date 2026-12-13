@@ -1,5 +1,6 @@
+use std::fmt::Write as _;
+
 use ahash::{AHashMap, AHashSet};
-use ferron_core::pipeline::PipelineError;
 use http::header::{HeaderMap, HeaderName};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -30,8 +31,7 @@ pub(super) fn build_base_key(
         .to_ascii_lowercase();
     let path_and_query = uri
         .path_and_query()
-        .map(|value| value.as_str())
-        .unwrap_or("/");
+        .map_or("/", http::uri::PathAndQuery::as_str);
     let mut key = String::with_capacity(scheme.len() + host.len() + path_and_query.len() + 3);
     key.push_str(scheme);
     key.push_str("://");
@@ -127,7 +127,7 @@ pub(super) fn build_vary_rule(
     config: &CacheConfig,
     ls_vary: &crate::lscache::LiteSpeedVary,
     no_vary: bool,
-) -> Result<Option<VaryRule>, PipelineError> {
+) -> Option<VaryRule> {
     let mut header_names: AHashSet<HeaderName> = config.vary_headers.iter().cloned().collect();
     // `Vary = #( "*" / field-name )` (RFC 9110 section 12.5.5), read from
     // every line. `*` means the response varies on more than request
@@ -140,10 +140,10 @@ pub(super) fn build_vary_rule(
         // An element that is not a field name is kept by `elements_of_lines`
         // and rejected here, which refuses to store the response.
         if element == b"*" {
-            return Ok(None);
+            return None;
         }
         let Ok(name) = HeaderName::from_bytes(element) else {
-            return Ok(None);
+            return None;
         };
         header_names.insert(name);
     }
@@ -157,14 +157,14 @@ pub(super) fn build_vary_rule(
     let mut cookie_names: Vec<_> = cookie_names.into_iter().collect();
     cookie_names.sort_unstable();
 
-    Ok(Some(VaryRule {
+    Some(VaryRule {
         header_names,
         cookie_names,
         // `X-LiteSpeed-Vary: value=<name>` names a request variable (populated
         // e.g. via `set_var`) resolved per request in `build_entry_key`.
         value: ls_vary.value.clone(),
         no_vary,
-    }))
+    })
 }
 
 #[inline]
@@ -202,17 +202,17 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
     const MAX_LEN: usize = 48;
     let base_end = key.find('\n').unwrap_or(key.len());
     let query_start = key[..base_end].find('?');
-    let (cleaned, query_tag) = match query_start {
-        Some(query_start) => {
+    let (cleaned, query_tag) = query_start.map_or_else(
+        || (key.to_string(), None),
+        |query_start| {
             let mut cleaned = String::with_capacity(key.len());
             cleaned.push_str(&key[..query_start]);
             cleaned.push_str(&key[base_end..]);
             let query = &key[query_start + 1..base_end];
             let tag = format!("{:016x}", xxh3_64(query.as_bytes()));
             (cleaned, Some(tag))
-        }
-        None => (key.to_string(), None),
-    };
+        },
+    );
     if cleaned.len() <= MAX_LEN {
         match query_tag {
             Some(tag) => format!("{cleaned} q={tag}"),
@@ -225,7 +225,8 @@ pub(super) fn cache_key_fingerprint(key: &str) -> String {
         let head_tag = format!("{:016x}", xxh3_64(cleaned.as_bytes()));
         let mut out = format!("{}... h={head_tag}", &cleaned[..MAX_LEN]);
         if let Some(tag) = query_tag {
-            out.push_str(&format!(" q={tag}"));
+            // Writing to a `String` cannot fail.
+            let _infallible = write!(out, " q={tag}");
         }
         out
     }
@@ -245,14 +246,12 @@ mod tests {
         }
         let config = CacheConfig::default();
         let vary = crate::lscache::LiteSpeedVary::default();
-        build_vary_rule(&headers, &config, &vary, false)
-            .unwrap()
-            .map(|rule| {
-                rule.header_names
-                    .iter()
-                    .map(|name| name.as_str().to_owned())
-                    .collect()
-            })
+        build_vary_rule(&headers, &config, &vary, false).map(|rule| {
+            rule.header_names
+                .iter()
+                .map(|name| name.as_str().to_owned())
+                .collect()
+        })
     }
 
     #[test]
@@ -281,14 +280,10 @@ mod tests {
     fn vary_rule_records_no_vary_opt_out() {
         let config = CacheConfig::default();
         let vary = crate::lscache::LiteSpeedVary::default();
-        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, true)
-            .expect("rule builds")
-            .expect("rule present");
+        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, true).expect("rule present");
         assert!(rule.no_vary);
 
-        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, false)
-            .expect("rule builds")
-            .expect("rule present");
+        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, false).expect("rule present");
         assert!(!rule.no_vary);
     }
 
@@ -303,9 +298,8 @@ mod tests {
             http::header::VARY,
             http::HeaderValue::from_static("Accept-Encoding, Available-Dictionary"),
         );
-        let rule = build_vary_rule(&response_headers, &config, &ls_vary, false)
-            .expect("rule builds")
-            .expect("rule present");
+        let rule =
+            build_vary_rule(&response_headers, &config, &ls_vary, false).expect("rule present");
         let names: Vec<&str> = rule.header_names.iter().map(HeaderName::as_str).collect();
         assert_eq!(names, vec!["accept-encoding", "available-dictionary"]);
     }
@@ -317,9 +311,7 @@ mod tests {
             cookies: Vec::new(),
             value: Some("device_class".to_string()),
         };
-        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, false)
-            .expect("rule builds")
-            .expect("rule present");
+        let rule = build_vary_rule(&HeaderMap::new(), &config, &vary, false).expect("rule present");
         assert_eq!(rule.value.as_deref(), Some("device_class"));
     }
 }

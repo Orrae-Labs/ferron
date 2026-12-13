@@ -16,6 +16,7 @@ use crate::policy::CacheScope;
 
 pub(super) const CACHE_STATUS_HEADER: HeaderName = HeaderName::from_static("cache-status");
 
+#[derive(Clone, Copy)]
 pub(super) enum CacheHeaderState<'a> {
     Hit { scope: CacheScope, age: Duration },
     StaleWhileRevalidate { scope: CacheScope, age: Duration },
@@ -46,67 +47,19 @@ pub(super) fn annotate_response_headers(
 
     match state {
         CacheHeaderState::Hit { scope, age } => {
-            if emit_ls_cache {
-                let ls_value = if scope == CacheScope::Private {
-                    "hit,private"
-                } else {
-                    "hit"
-                };
-                headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
-            }
-            if let Ok(age_value) = HeaderValue::from_str(&age.as_secs().to_string()) {
-                headers.insert(header::AGE, age_value);
-            }
-            let mut value = String::with_capacity(48 + scope.as_str().len());
-            value.push_str("FerronCache; hit; detail=");
-            value.push_str(scope.as_str());
-            value.push_str("; age=");
-            value.push_str(&age.as_secs().to_string());
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
+            annotate_hit(headers, scope, age, "", emit_ls_cache);
         }
         CacheHeaderState::StaleWhileRevalidate { scope, age } => {
-            if emit_ls_cache {
-                let ls_value = if scope == CacheScope::Private {
-                    "hit,private"
-                } else {
-                    "hit"
-                };
-                headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
-            }
-            if let Ok(age_value) = HeaderValue::from_str(&age.as_secs().to_string()) {
-                headers.insert(header::AGE, age_value);
-            }
-            let mut value = String::with_capacity(70 + scope.as_str().len());
-            value.push_str("FerronCache; hit; detail=stale-while-revalidate,");
-            value.push_str(scope.as_str());
-            value.push_str("; age=");
-            value.push_str(&age.as_secs().to_string());
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
+            annotate_hit(
+                headers,
+                scope,
+                age,
+                "stale-while-revalidate,",
+                emit_ls_cache,
+            );
         }
         CacheHeaderState::StaleIfError { scope, age } => {
-            if emit_ls_cache {
-                let ls_value = if scope == CacheScope::Private {
-                    "hit,private"
-                } else {
-                    "hit"
-                };
-                headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
-            }
-            if let Ok(age_value) = HeaderValue::from_str(&age.as_secs().to_string()) {
-                headers.insert(header::AGE, age_value);
-            }
-            let mut value = String::with_capacity(60 + scope.as_str().len());
-            value.push_str("FerronCache; hit; detail=stale-if-error,");
-            value.push_str(scope.as_str());
-            value.push_str("; age=");
-            value.push_str(&age.as_secs().to_string());
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(CACHE_STATUS_HEADER, value);
-            }
+            annotate_hit(headers, scope, age, "stale-if-error,", emit_ls_cache);
         }
         CacheHeaderState::Revalidated => {
             if emit_ls_cache {
@@ -143,6 +96,38 @@ pub(super) fn annotate_response_headers(
     }
 }
 
+/// Sets the headers of a response served from the cache: `Age`,
+/// `Cache-Status` with `detail_prefix` before the scope, and optionally
+/// `X-LiteSpeed-Cache`.
+fn annotate_hit(
+    headers: &mut HeaderMap,
+    scope: CacheScope,
+    age: Duration,
+    detail_prefix: &str,
+    emit_ls_cache: bool,
+) {
+    if emit_ls_cache {
+        let ls_value = if scope == CacheScope::Private {
+            "hit,private"
+        } else {
+            "hit"
+        };
+        headers.insert(&LS_CACHE, HeaderValue::from_static(ls_value));
+    }
+    if let Ok(age_value) = HeaderValue::from_str(&age.as_secs().to_string()) {
+        headers.insert(header::AGE, age_value);
+    }
+    let mut value = String::with_capacity(48 + detail_prefix.len() + scope.as_str().len());
+    value.push_str("FerronCache; hit; detail=");
+    value.push_str(detail_prefix);
+    value.push_str(scope.as_str());
+    value.push_str("; age=");
+    value.push_str(&age.as_secs().to_string());
+    if let Ok(value) = HeaderValue::from_str(&value) {
+        headers.insert(CACHE_STATUS_HEADER, value);
+    }
+}
+
 #[inline]
 pub(super) fn strip_internal_headers(headers: &mut HeaderMap) {
     headers.remove(&LS_CACHE_CONTROL);
@@ -176,8 +161,7 @@ pub(super) async fn collect_body_with_limit(
         .size_hint()
         .upper()
         .and_then(|upper| usize::try_from(upper).ok())
-        .map(|cap| cap.min(max_size))
-        .unwrap_or(0);
+        .map_or(0, |cap| cap.min(max_size));
     let mut buffer = BytesMut::with_capacity(initial_capacity);
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|error| PipelineError::custom(error.to_string()))?;
@@ -205,7 +189,7 @@ pub(super) fn response_from_parts(
     parts: http::response::Parts,
     body: Bytes,
     head_only: bool,
-) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
+) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     let body = if head_only {
         Empty::<Bytes>::new()
             .map_err(|error| match error {})
@@ -215,7 +199,7 @@ pub(super) fn response_from_parts(
             .map_err(|error: std::convert::Infallible| match error {})
             .boxed_unsync()
     };
-    Ok(Response::from_parts(parts, body))
+    Response::from_parts(parts, body)
 }
 
 #[inline]
@@ -223,9 +207,9 @@ pub(super) fn response_from_streaming_parts(
     parts: http::response::Parts,
     prefix: Bytes,
     remainder: UnsyncBoxBody<Bytes, io::Error>,
-) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
+) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     let prefix_stream = stream::once(async move { Ok(Frame::data(prefix)) });
     let chained = prefix_stream.chain(BodyStream::new(remainder));
     let body = StreamBody::new(chained).boxed_unsync();
-    Ok(Response::from_parts(parts, body))
+    Response::from_parts(parts, body)
 }

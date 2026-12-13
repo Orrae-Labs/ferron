@@ -1,23 +1,27 @@
 //! Directory listing generation stage
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Local};
+use ferron_core::cast::u64_to_f64;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::util::anti_xss::anti_xss;
+use ferron_http::HttpRequest;
 use ferron_http::{format_page, HttpFileContext, HttpResponse};
 use ferron_observability::{
     Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
 };
 use http::{header, HeaderValue, Method, Response, StatusCode};
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 
 pub struct DirectoryListingStage;
@@ -44,7 +48,7 @@ impl Default for DirectoryListingStage {
 #[async_trait(?Send)]
 impl Stage<HttpFileContext> for DirectoryListingStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "directory_listing"
     }
 
@@ -89,16 +93,11 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         let method = request.method().clone();
 
         if method == Method::OPTIONS {
-            let res = Response::builder()
+            let response = Response::builder()
                 .status(StatusCode::NO_CONTENT)
                 .header(header::ALLOW, "GET, HEAD, POST, OPTIONS")
-                .body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                .expect("failed to build OPTIONS response");
-            ctx.http.req = Some(request);
-            ctx.http.res = Some(HttpResponse::Custom(res));
-            ctx.get_span_attributes()
-                .insert("http.response.status_code", TraceAttributeValue::I64(204));
-            emit_listing_response_metric(ctx, 204, "options");
+                .body(Empty::new().map_err(|never| match never {}).boxed_unsync());
+            respond_built(ctx, request, response, 204, "options");
             return Ok(false);
         }
 
@@ -108,20 +107,24 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
                 header::ALLOW,
                 HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
             );
-            ctx.http.req = Some(request);
-            ctx.http.res = Some(HttpResponse::BuiltinError(405, Some(allow_headers)));
-            ctx.get_span_attributes()
-                .insert("http.response.status_code", TraceAttributeValue::I64(405));
-            emit_listing_response_metric(ctx, 405, "method_not_allowed");
+            respond(
+                ctx,
+                request,
+                HttpResponse::BuiltinError(405, Some(allow_headers)),
+                405,
+                "method_not_allowed",
+            );
             return Ok(false);
         }
 
         if !ctx.http.configuration.get_flag("directory_listing", false) {
-            ctx.http.req = Some(request);
-            ctx.http.res = Some(HttpResponse::BuiltinError(403, None));
-            ctx.get_span_attributes()
-                .insert("http.response.status_code", TraceAttributeValue::I64(403));
-            emit_listing_response_metric(ctx, 403, "listing_disabled");
+            respond(
+                ctx,
+                request,
+                HttpResponse::BuiltinError(403, None),
+                403,
+                "listing_disabled",
+            );
             return Ok(false);
         }
 
@@ -133,68 +136,107 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         .map_err(|e| PipelineError::custom(format!("failed to spawn blocking task: {e}")))
         .and_then(|r| r.map_err(|e| PipelineError::custom(e.to_string())))?;
 
-        let maindesc_path = ctx.file_path.join(".maindesc");
-        let description = {
-            let maindesc_file = ferron_http::file_descriptor::ReusedFile::open_with_symlink_mode(
-                &maindesc_path,
-                &ctx.file_root,
-                file.symlink_mode(),
-            )
-            .await;
-            if let Ok(description) = maindesc_file {
-                // Custom .read_to_string() loop...
-                let mut buf: Vec<u8> = Vec::new();
-                let mut total_read: u64 = 0;
-                loop {
-                    let temp_buf = vec![0u8; 4096];
-                    let (read, mut read_buf) = description.read_at(temp_buf, total_read).await;
-                    let Ok(read) = read else {
-                        break None;
-                    };
-                    if read == 0 {
-                        break String::from_utf8(buf).ok();
-                    }
-                    read_buf.truncate(read);
-                    buf.extend(read_buf);
-                    total_read += read as u64;
-                }
-            } else {
-                None
-            }
-        };
+        let description = read_description(
+            &ctx.file_path.join(".maindesc"),
+            &ctx.file_root,
+            file.symlink_mode(),
+        )
+        .await;
 
-        let request_path = (ctx.http.original_uri.as_ref().unwrap_or(request.uri())).path();
+        let request_path = ctx
+            .http
+            .original_uri
+            .as_ref()
+            .unwrap_or_else(|| request.uri())
+            .path();
 
         let html = generate_directory_listing(entries, request_path, description);
-
-        let content_length = html.len() as u64;
-        let body_bytes = Bytes::from(html);
 
         let builder = Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "text/html")
-            .header(header::CONTENT_LENGTH, content_length);
+            .header(header::CONTENT_LENGTH, html.len());
 
         let response = if method == Method::HEAD {
-            builder
-                .body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                .expect("failed to build HEAD response")
+            builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
         } else {
-            builder
-                .body(
-                    Full::new(body_bytes)
-                        .map_err(|_| unreachable!())
-                        .boxed_unsync(),
-                )
-                .expect("failed to build directory listing response")
+            builder.body(
+                Full::new(Bytes::from(html))
+                    .map_err(|never| match never {})
+                    .boxed_unsync(),
+            )
         };
 
-        ctx.http.req = Some(request);
-        ctx.http.res = Some(HttpResponse::Custom(response));
-        ctx.get_span_attributes()
-            .insert("http.response.status_code", TraceAttributeValue::I64(200));
-        emit_listing_response_metric(ctx, 200, "listing");
+        respond_built(ctx, request, response, 200, "listing");
         Ok(false)
+    }
+}
+
+/// Stores the response and the request in the context, sets the status
+/// span attribute, and emits the metric.
+fn respond(
+    ctx: &mut HttpFileContext,
+    request: HttpRequest,
+    response: HttpResponse,
+    status_code: u16,
+    outcome: &'static str,
+) {
+    ctx.http.req = Some(request);
+    ctx.http.res = Some(response);
+    ctx.get_span_attributes().insert(
+        "http.response.status_code",
+        TraceAttributeValue::I64(i64::from(status_code)),
+    );
+    emit_listing_response_metric(ctx, status_code, outcome);
+}
+
+/// Like [`respond`], for a built response; a response whose builder
+/// rejected a header becomes a 500.
+fn respond_built(
+    ctx: &mut HttpFileContext,
+    request: HttpRequest,
+    response: http::Result<Response<UnsyncBoxBody<Bytes, io::Error>>>,
+    status_code: u16,
+    outcome: &'static str,
+) {
+    match response {
+        Ok(response) => respond(
+            ctx,
+            request,
+            HttpResponse::Custom(response),
+            status_code,
+            outcome,
+        ),
+        Err(_) => respond(
+            ctx,
+            request,
+            HttpResponse::BuiltinError(500, None),
+            500,
+            "internal_error",
+        ),
+    }
+}
+
+/// Reads the directory's `.maindesc` description, or `None` when it does
+/// not exist, cannot be read, or is not UTF-8.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+)]
+async fn read_description(path: &Path, root: &Path, symlink_mode: SymlinkMode) -> Option<String> {
+    let description = ReusedFile::open_with_symlink_mode(path, root, symlink_mode)
+        .await
+        .ok()?;
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let offset = u64::try_from(buf.len()).ok()?;
+        let (read, mut read_buf) = description.read_at(vec![0_u8; 4096], offset).await;
+        let read = read.ok()?;
+        if read == 0 {
+            return String::from_utf8(buf).ok();
+        }
+        read_buf.truncate(read);
+        buf.extend(read_buf);
     }
 }
 
@@ -204,7 +246,7 @@ fn emit_listing_response_metric(ctx: &HttpFileContext, status_code: u16, outcome
         attributes: vec![
             (
                 "http.response.status_code",
-                MetricAttributeValue::I64(status_code as i64),
+                MetricAttributeValue::I64(i64::from(status_code)),
             ),
             (
                 "ferron.static.outcome",
@@ -226,26 +268,25 @@ fn file_icon(ext: Option<&str>, is_dir: bool) -> &'static str {
     }
     match ext {
         // Images
-        Some("png") | Some("jpg") | Some("jpeg") | Some("gif") | Some("webp") | Some("svg")
-        | Some("ico") | Some("bmp") | Some("tiff") | Some("tif") => "\u{1f5bc}\u{fe0f}",
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "tiff" | "tif") => {
+            "\u{1f5bc}\u{fe0f}"
+        }
         // Audio
-        Some("mp3") | Some("wav") | Some("ogg") | Some("flac") | Some("aac") => "🎵",
+        Some("mp3" | "wav" | "ogg" | "flac" | "aac") => "🎵",
         // Video
-        Some("mp4") | Some("mkv") | Some("avi") | Some("mov") | Some("wmv") | Some("flv")
-        | Some("webm") => "🎥",
+        Some("mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm") => "🎥",
         // Documents
-        Some("pdf") | Some("doc") | Some("docx") | Some("xls") | Some("xlsx") | Some("ppt")
-        | Some("pptx") | Some("txt") => "🧾",
+        Some("pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt") => "🧾",
         // Packages/archives
-        Some("zip") | Some("rar") | Some("tar") | Some("gz") | Some("xz") | Some("bz2")
-        | Some("7z") | Some("iso") | Some("msi") | Some("deb") | Some("rpm") => "📦",
+        Some(
+            "zip" | "rar" | "tar" | "gz" | "xz" | "bz2" | "7z" | "iso" | "msi" | "deb" | "rpm",
+        ) => "📦",
         // Binaries
-        Some("exe") | Some("dll") | Some("jar") | Some("cgi") | Some("com") => "⚙️",
+        Some("exe" | "dll" | "jar" | "cgi" | "com") => "⚙️",
         // Scripts
-        Some("js") | Some("ts") | Some("py") | Some("php") | Some("pl") | Some("sh")
-        | Some("rb") | Some("bat") | Some("ps1") => "📜",
+        Some("js" | "ts" | "py" | "php" | "pl" | "sh" | "rb" | "bat" | "ps1") => "📜",
         // Fonts
-        Some("ttf") | Some("otf") | Some("woff") | Some("woff2") => "🅰️",
+        Some("ttf" | "otf" | "woff" | "woff2") => "🅰️",
         // CSS
         Some("css") => "🎨",
         // Default
@@ -284,7 +325,7 @@ fn generate_directory_listing(
         let filename = entry.filename;
         let Some(metadata) = entry.metadata else {
             let encoded_filename = urlencoding::encode(&filename);
-            let href = format!("{}/{}", path_without_slashes, encoded_filename);
+            let href = format!("{path_without_slashes}/{encoded_filename}");
             let link = format!(
                 "<span class=\"directory-icon\">⚠️</span><a href=\"{}\">{}</a>",
                 anti_xss(&href),
@@ -302,7 +343,7 @@ fn generate_directory_listing(
         let suffix = if is_dir { "/" } else { "" };
 
         let encoded_filename = urlencoding::encode(&filename);
-        let href = format!("{}/{}{}", path_without_slashes, encoded_filename, suffix);
+        let href = format!("{path_without_slashes}/{encoded_filename}{suffix}");
         let link = format!(
             "<span class=\"directory-icon\">{}</span><a href=\"{}\">{}</a>",
             icon,
@@ -310,18 +351,17 @@ fn generate_directory_listing(
             anti_xss(&filename)
         );
 
-        let size = if let Some(size) = metadata.size {
-            anti_xss(&sizify(size, false))
-        } else {
-            "—".to_string()
-        };
+        let size = metadata
+            .size
+            .map_or_else(|| "—".to_string(), |size| anti_xss(&sizify(size, false)));
 
-        let date = if let Some(mtime) = metadata.modified {
-            let dt: DateTime<Local> = mtime.into();
-            anti_xss(&dt.format("%a %b %d %Y").to_string())
-        } else {
-            "—".to_string()
-        };
+        let date = metadata.modified.map_or_else(
+            || "—".to_string(),
+            |mtime| {
+                let dt: DateTime<Local> = mtime.into();
+                anti_xss(&dt.format("%a %b %d %Y").to_string())
+            },
+        );
 
         rows.push(format!(
             "<tr><td class=\"directory-filename\">{link}</td>\
@@ -348,12 +388,10 @@ fn generate_directory_listing(
          <tbody>\n{}\n</tbody>\n</table>{}\n</main>",
         anti_xss(request_path),
         rows.join("\n"),
-        description
-            .map(|d| format!(
-                "\n<pre class=\"directory-description\">{}</pre>",
-                anti_xss(&d)
-            ))
-            .unwrap_or_default()
+        description.map_or_default(|d| format!(
+            "\n<pre class=\"directory-description\">{}</pre>",
+            anti_xss(&d)
+        ))
     );
 
     let css_common = ferron_http::util::CSS_COMMON;
@@ -421,27 +459,35 @@ fn read_directory_entries(dir_path: PathBuf) -> io::Result<Vec<DirectoryListingE
 //
 
 /// Converts the file size into a human-readable one
-pub fn sizify(bytes: u64, add_i: bool) -> String {
+fn sizify(bytes: u64, add_i: bool) -> String {
     if bytes == 0 {
         return "0".to_string();
     }
 
     let prefixes = ["", "K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
-    let prefix_index = (bytes.ilog2() as usize / 10).min(prefixes.len() - 1);
-    let prefix_index_translated = 2_u64.pow(10 * prefix_index as u32);
-    let decimal_points = (2
-        - (bytes / prefix_index_translated)
+    // `ilog2` of a `u64` is at most 63, so the index is at most 6.
+    let prefix_index = usize::try_from(bytes.ilog2() / 10)
+        .unwrap_or(usize::MAX)
+        .min(prefixes.len() - 1);
+    let prefix = prefixes.get(prefix_index).copied().unwrap_or("");
+    let prefix_index_translated = 2_u64.pow(10 * u32::try_from(prefix_index).unwrap_or(0));
+    // The integer part has at most 4 digits, so `ilog10` is at most 3.
+    let integer_digits_less_one = i32::try_from(
+        (bytes / prefix_index_translated)
             .checked_ilog10()
-            .unwrap_or(0) as i32)
-        .max(0);
+            .unwrap_or(0),
+    )
+    .unwrap_or(i32::MAX);
+    let decimal_points = 2_i32.saturating_sub(integer_digits_less_one).max(0);
 
-    let size = ((bytes as f64 / prefix_index_translated as f64) * 10_f64.powi(decimal_points))
-        .ceil()
+    let size = ((u64_to_f64(bytes) / u64_to_f64(prefix_index_translated))
+        * 10_f64.powi(decimal_points))
+    .ceil()
         / 10_f64.powi(decimal_points);
 
     let mut result = String::new();
     result.push_str(&size.to_string()); // Size
-    result.push_str(prefixes[prefix_index]); // Prefix
+    result.push_str(prefix); // Prefix
     if prefix_index > 0 && add_i {
         result.push('i'); // "i" suffix
     }
@@ -466,32 +512,32 @@ mod tests {
 
     #[test]
     fn test_sizify_larger_values() {
-        assert_eq!(sizify(1048576, false), "1M");
-        assert_eq!(sizify(1073741824, false), "1G");
-        assert_eq!(sizify(1099511627776, false), "1T");
-        assert_eq!(sizify(1125899906842624, false), "1P");
-        assert_eq!(sizify(1152921504606846976, false), "1E");
+        assert_eq!(sizify(1_048_576, false), "1M");
+        assert_eq!(sizify(1_073_741_824, false), "1G");
+        assert_eq!(sizify(1_099_511_627_776, false), "1T");
+        assert_eq!(sizify(1_125_899_906_842_624, false), "1P");
+        assert_eq!(sizify(1_152_921_504_606_846_976, false), "1E");
     }
 
     #[test]
     fn test_sizify_add_i_suffix() {
         assert_eq!(sizify(1024, true), "1Ki");
-        assert_eq!(sizify(1048576, true), "1Mi");
-        assert_eq!(sizify(1073741824, true), "1Gi");
+        assert_eq!(sizify(1_048_576, true), "1Mi");
+        assert_eq!(sizify(1_073_741_824, true), "1Gi");
     }
 
     #[test]
     fn test_sizify_no_i_suffix() {
         assert_eq!(sizify(1024, false), "1K");
-        assert_eq!(sizify(1048576, false), "1M");
-        assert_eq!(sizify(1073741824, false), "1G");
+        assert_eq!(sizify(1_048_576, false), "1M");
+        assert_eq!(sizify(1_073_741_824, false), "1G");
     }
 
     #[test]
     fn test_sizify_decimal_points() {
         assert_eq!(sizify(1500, false), "1.47K");
-        assert_eq!(sizify(1500000, false), "1.44M");
-        assert_eq!(sizify(1500000000, false), "1.4G");
+        assert_eq!(sizify(1_500_000, false), "1.44M");
+        assert_eq!(sizify(1_500_000_000, false), "1.4G");
     }
 
     #[test]

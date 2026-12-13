@@ -13,10 +13,11 @@ pub enum CacheScope {
 
 impl CacheScope {
     #[inline]
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            CacheScope::Public => "public",
-            CacheScope::Private => "private",
+            Self::Public => "public",
+            Self::Private => "private",
         }
     }
 }
@@ -35,6 +36,22 @@ pub struct RequestCachePolicy {
     pub reason: &'static str,
 }
 
+impl ResponseCacheDecision {
+    /// A decision not to store the response, for `reason`.
+    pub(crate) const fn reject(reason: &'static str) -> Self {
+        Self {
+            store: false,
+            scope: None,
+            ttl: None,
+            stale_while_revalidate: None,
+            stale_if_error: None,
+            must_revalidate: false,
+            no_cache_field_names: Vec::new(),
+            reason,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ResponseCacheDecision {
     pub store: bool,
@@ -50,7 +67,11 @@ pub struct ResponseCacheDecision {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct StandardCacheControl {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool records whether one Cache-Control directive was present; directives combine freely, so there is no state to model as an enum"
+)]
+struct StandardCacheControl {
     public: bool,
     private: bool,
     no_cache: bool,
@@ -155,6 +176,7 @@ pub fn parse_request_policy(headers: &HeaderMap) -> RequestCachePolicy {
 /// RFC 9111 sections 5.2.1.3 and 5.2.1.7: the cache must not use the stored
 /// response unless its age is at most `max-age` and at least `min-fresh`
 /// seconds of freshness remain.
+#[must_use]
 pub fn satisfies_freshness_constraints(
     policy: &RequestCachePolicy,
     age: Duration,
@@ -191,31 +213,13 @@ pub fn evaluate_response_policy(
     if (!litespeed_overrides_response_policy && standard.no_store)
         || ls_control.is_some_and(|control| control.no_store)
     {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "response-no-store",
-        };
+        return ResponseCacheDecision::reject("response-no-store");
     }
 
     if (!litespeed_overrides_response_policy && standard.no_cache)
         || ls_control.is_some_and(|control| control.no_cache)
     {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "response-no-cache",
-        };
+        return ResponseCacheDecision::reject("response-no-cache");
     }
 
     // LiteSpeed headers drive the scope only when they override the policy.
@@ -233,16 +237,7 @@ pub fn evaluate_response_policy(
     } else if explicit_public || cacheable_by_default(status) {
         CacheScope::Public
     } else {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "not-cacheable",
-        };
+        return ResponseCacheDecision::reject("not-cacheable");
     };
 
     // RFC 9111 section 3.5: a shared cache may store a response to an
@@ -251,29 +246,11 @@ pub fn evaluate_response_policy(
         shared_cache_authorized(&standard, ls_control, litespeed_overrides_response_policy);
 
     if has_authorization && scope == CacheScope::Public && !shared_cache_authorized {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "authorization-public",
-        };
+        return ResponseCacheDecision::reject("authorization-public");
     }
 
     if scope == CacheScope::Public && has_set_cookie {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "public-set-cookie",
-        };
+        return ResponseCacheDecision::reject("public-set-cookie");
     }
 
     let Some(ttl) = choose_ttl(
@@ -283,16 +260,7 @@ pub fn evaluate_response_policy(
         ls_control,
         litespeed_overrides_response_policy,
     ) else {
-        return ResponseCacheDecision {
-            store: false,
-            scope: None,
-            ttl: None,
-            stale_while_revalidate: None,
-            stale_if_error: None,
-            must_revalidate: false,
-            no_cache_field_names: Vec::new(),
-            reason: "zero-ttl",
-        };
+        return ResponseCacheDecision::reject("zero-ttl");
     };
 
     let must_revalidate =
@@ -324,7 +292,7 @@ pub fn evaluate_response_policy(
 ///   (sections 5.2.2.2 and 5.2.2.9), and `s-maxage` takes `delta-seconds`
 ///   (section 5.2.2.10). A malformed one is an
 ///   unrecognized directive for this purpose (section 5.2.3).
-pub(crate) fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
+fn parse_standard_cache_control(headers: &HeaderMap) -> StandardCacheControl {
     let field = cache_control::CacheControl::parse_lines(headers.get_all(header::CACHE_CONTROL));
     let directives = field.directives();
     let mut parsed = StandardCacheControl {
@@ -434,7 +402,7 @@ fn first_delta_seconds(
         .map(Duration::from_secs)
 }
 
-pub(crate) fn choose_ttl(
+fn choose_ttl(
     scope: CacheScope,
     headers: &HeaderMap,
     standard: &StandardCacheControl,
@@ -499,19 +467,12 @@ pub(crate) fn choose_ttl(
 ///
 /// Per RFC 9111 section 4.3.4, the stored response's freshness must be updated
 /// from the 304 response's headers. This function re-parses Cache-Control (and
-/// optionally LiteSpeed Cache-Control) from the merged headers and returns
+/// optionally `LiteSpeed` Cache-Control) from the merged headers and returns
 /// the new TTL, stale-while-revalidate, stale-if-error, and must-revalidate.
 /// Whether a stored response may answer a request with `Authorization`
 /// (RFC 9111 section 3.5). A shared cache must not use a stored response
 /// for such a request unless the response has `must-revalidate`, `public`
 /// or `s-maxage`, the same directives that let it store one.
-#[cfg_attr(
-    not(feature = "fuzz"),
-    expect(
-        clippy::redundant_pub_crate,
-        reason = "`pub` would trip `unreachable_pub`; the store and stage modules call it"
-    )
-)]
 pub(crate) fn permits_authorized_reuse(
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,
@@ -543,7 +504,7 @@ fn shared_cache_authorized(
     }
 }
 
-pub(crate) fn recalculate_freshness(
+pub fn recalculate_freshness(
     scope: CacheScope,
     headers: &HeaderMap,
     ls_control: Option<&LiteSpeedCacheControl>,
@@ -572,7 +533,7 @@ pub(crate) fn recalculate_freshness(
 
 /// Remove the fields listed in a `no-cache="field-names"` directive from the
 /// stored entry's headers.
-pub(crate) fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[String]) {
+pub fn strip_no_cache_fields(headers: &mut HeaderMap, field_names: &[String]) {
     for field_name in field_names {
         if let Ok(name) = http::header::HeaderName::from_bytes(field_name.as_bytes()) {
             headers.remove(name);
@@ -608,13 +569,12 @@ fn last_modified_delta(headers: &HeaderMap) -> Option<Duration> {
 
     Some(
         date.duration_since(httpdate::parse_http_date(last_modified).unwrap_or(date))
-            .map(|delta| delta / 10)
-            .unwrap_or(Duration::ZERO),
+            .map_or(Duration::ZERO, |delta| delta / 10),
     )
 }
 
 #[inline]
-fn cacheable_by_default(status: StatusCode) -> bool {
+const fn cacheable_by_default(status: StatusCode) -> bool {
     matches!(
         status.as_u16(),
         200 | 203 | 204 | 206 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501

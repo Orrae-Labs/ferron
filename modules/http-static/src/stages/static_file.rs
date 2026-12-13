@@ -1,13 +1,17 @@
 //! Static file serving stage with streaming I/O and optional zerocopy.
 
+use std::collections::BTreeSet;
 use std::io;
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
-use ferron_http::file_descriptor::ReusedFile;
+use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
@@ -17,6 +21,7 @@ use ferron_observability::{
 };
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderValue};
+use http::response::Builder;
 use http::{HeaderMap, Method, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -24,7 +29,7 @@ use http_body_util::{BodyExt, Empty, StreamBody};
 
 use crate::util::compression::{
     compress_streaming_brotli, compress_streaming_deflate, compress_streaming_gzip,
-    compress_streaming_zstd, Compression, COMP_SUFFIXES, NON_COMPRESSIBLE_FILE_EXTENSIONS,
+    compress_streaming_zstd, Compression, NON_COMPRESSIBLE_FILE_EXTENSIONS,
     PREFERRED_CONTENT_ENCODING,
 };
 mod dictionary;
@@ -34,12 +39,15 @@ use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 use self::dictionary::{delta_request, open_delta, SelectedDelta, SkipReason};
 use crate::util::etag::{
     build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
-    matches_if_none_match, split_etag_request,
+    not_modified_etag, split_etag_request,
 };
 use crate::util::file_stream::FileStream;
 use crate::util::mime::get_content_type;
 use crate::util::multipart_byterange::MultipartByterangeBody;
 use crate::util::range::{parse_range_header, RangeParseError};
+use crate::util::zerocopy::{install_zerocopy, zerocopy_fd, ZerocopyFd};
+
+type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 
 pub struct StaticFileStage;
 
@@ -56,7 +64,7 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
         attributes: vec![
             (
                 "http.response.status_code",
-                MetricAttributeValue::I64(status_code as i64),
+                MetricAttributeValue::I64(i64::from(status_code)),
             ),
             (
                 "ferron.static.outcome",
@@ -71,62 +79,145 @@ fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome:
     }));
 }
 
-/// Helper: set a builtin error response, emit metrics, and set span attribute.
-#[inline]
-fn respond_with_builtin(
-    ctx: &mut HttpFileContext,
-    request: HttpRequest,
-    status_code: u16,
-    headers: Option<HeaderMap>,
+/// A finished static file response, with the status and outcome that the
+/// metric and the span record.
+struct Reply {
+    response: HttpResponse,
+    status: u16,
     outcome: &'static str,
-) -> Result<bool, PipelineError> {
-    respond_with_httpresponse(
-        ctx,
-        request,
-        HttpResponse::BuiltinError(status_code, headers),
-        status_code,
-        outcome,
-    )
 }
 
-/// Helper: set a pre-constructed HttpResponse (Custom or Builtin), emit metrics, and set span attribute.
+impl Reply {
+    /// A built-in error page with optional extra headers.
+    const fn builtin(status: u16, headers: Option<HeaderMap>, outcome: &'static str) -> Self {
+        Self {
+            response: HttpResponse::BuiltinError(status, headers),
+            status,
+            outcome,
+        }
+    }
+
+    /// The answer for a response whose builder rejected a header.
+    const fn build_failure() -> Self {
+        Self::builtin(500, None, "internal_error")
+    }
+
+    /// Builds a custom response, or the 500 reply if a header is invalid.
+    fn custom(builder: Builder, body: ResponseBody, status: u16, outcome: &'static str) -> Self {
+        builder.body(body).map_or_else(
+            |_| Self::build_failure(),
+            |response| Self {
+                response: HttpResponse::Custom(response),
+                status,
+                outcome,
+            },
+        )
+    }
+}
+
+/// Stores the reply and the request in the context, emits the metric, and
+/// sets the status span attribute.
 #[inline]
-fn respond_with_httpresponse(
-    ctx: &mut HttpFileContext,
-    request: HttpRequest,
-    res: HttpResponse,
-    status_code: u16,
-    outcome: &'static str,
-) -> Result<bool, PipelineError> {
+fn respond(ctx: &mut HttpFileContext, request: HttpRequest, reply: Reply) {
     ctx.http.req = Some(request);
-    ctx.http.res = Some(res);
-    emit_static_response_metric(ctx, status_code, outcome);
+    ctx.http.res = Some(reply.response);
+    emit_static_response_metric(ctx, reply.status, reply.outcome);
     ctx.get_span_attributes().insert(
         "http.response.status_code",
-        TraceAttributeValue::I64(status_code as i64),
+        TraceAttributeValue::I64(i64::from(reply.status)),
     );
-    Ok(false)
 }
 
-/// Answer a request whose static file response could not be built.
-#[inline]
-fn respond_with_build_failure(
-    ctx: &mut HttpFileContext,
-    request: HttpRequest,
-) -> Result<bool, PipelineError> {
-    respond_with_httpresponse(
-        ctx,
-        request,
-        HttpResponse::BuiltinError(500, None),
-        500,
-        "internal_error",
-    )
+/// An empty response body.
+fn empty_body() -> ResponseBody {
+    Empty::new().map_err(|never| match never {}).boxed_unsync()
+}
+
+/// Adds the configured `Cache-Control` value; a value that is not a valid
+/// header is sent empty.
+fn with_cache_control(builder: Builder, cache_control: Option<&str>) -> Builder {
+    match cache_control {
+        Some(text) => builder.header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_str(text).unwrap_or_else(|_| HeaderValue::from_static("")),
+        ),
+        None => builder,
+    }
+}
+
+/// Adds `Last-Modified` when the modification time is known.
+fn with_last_modified(builder: Builder, modified: Option<SystemTime>) -> Builder {
+    match modified {
+        Some(modified) => builder.header(header::LAST_MODIFIED, httpdate::fmt_http_date(modified)),
+        None => builder,
+    }
+}
+
+/// Configuration and file facts that every response branch reads.
+struct Representation {
+    content_type: Option<String>,
+    cache_control: Option<String>,
+    /// The file's opaque `ETag`, when `ETags` are enabled.
+    etag: Option<String>,
+    vary: HeaderValue,
+    modified: Option<SystemTime>,
+    /// The file's length on disk.
+    length: u64,
+    precompressed: bool,
+    dictionaries: bool,
+    compression_possible: bool,
+}
+
+impl Representation {
+    fn read(ctx: &HttpFileContext, length: u64, modified: Option<SystemTime>) -> Self {
+        let config = &ctx.http.configuration;
+
+        let compressed = config
+            .get_value("compressed", false)
+            .and_then(ServerConfigurationValue::as_boolean)
+            .unwrap_or(true);
+        let precompressed = config.get_flag("precompressed", false);
+        let dictionaries = config.get_flag("precompressed_dictionaries", false);
+        let etag_enabled = config
+            .get_value("etag", false)
+            .and_then(ServerConfigurationValue::as_boolean)
+            .unwrap_or(true);
+        let cache_control = config
+            .get_value("file_cache_control", false)
+            .and_then(|value| value.as_str().map(std::string::ToString::to_string));
+
+        let content_type = get_content_type(&ctx.file_path, config);
+
+        let compression_possible = compressed && {
+            let ext = ctx
+                .file_path
+                .extension()
+                .map_or_default(|e| e.to_string_lossy().to_string());
+            length > 256 && !NON_COMPRESSIBLE_FILE_EXTENSIONS.contains(ext.as_str())
+        };
+
+        Self {
+            content_type,
+            cache_control,
+            etag: etag_enabled.then(|| ctx.etag.clone()),
+            vary: HeaderValue::from_static(vary_value(
+                etag_enabled,
+                compression_possible,
+                dictionaries && compression_possible,
+            )),
+            modified,
+            length,
+            precompressed,
+            dictionaries,
+            compression_possible,
+        }
+    }
 }
 
 #[async_trait(?Send)]
 impl Stage<HttpFileContext> for StaticFileStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "static_file"
     }
 
@@ -146,7 +237,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
             return Ok(true);
         };
 
-        let Some(mut file) = ctx.file.take() else {
+        let Some(file) = ctx.file.take() else {
             ctx.http.req = Some(request);
             return Ok(true);
         };
@@ -161,901 +252,779 @@ impl Stage<HttpFileContext> for StaticFileStage {
             return Ok(true);
         }
 
-        let file_path_str = ctx.file_path.to_string_lossy().to_string();
-        ctx.get_span_attributes().insert(
-            "ferron.static.file_path",
-            TraceAttributeValue::String(file_path_str.clone()),
-        );
-        custom_access_log_fields(&mut ctx.http).insert(
-            "ferron.static.file_path".into(),
-            CustomAccessLogField::String(file_path_str),
-        );
+        record_file_path(ctx);
 
-        let method = request.method().clone();
-
-        if method == Method::OPTIONS {
-            let res = Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header(header::ALLOW, "GET, HEAD, POST, OPTIONS")
-                .body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                .expect("failed to build OPTIONS response");
-            ctx.http.req = Some(request);
-            ctx.http.res = Some(HttpResponse::Custom(res));
-            emit_static_response_metric(ctx, 204, "options");
-            ctx.get_span_attributes()
-                .insert("http.response.status_code", TraceAttributeValue::I64(204));
-            return Ok(false);
-        }
-
-        if method != Method::GET && method != Method::HEAD && method != Method::POST {
-            let mut allow_headers = http::HeaderMap::new();
-            allow_headers.insert(
-                header::ALLOW,
-                HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
-            );
-            return respond_with_builtin(
-                ctx,
-                request,
-                405,
-                Some(allow_headers),
-                "method_not_allowed",
-            );
-        }
-
-        let config = &ctx.http.configuration;
-
-        let compressed = config
-            .get_value("compressed", false)
-            .and_then(|v| v.as_boolean())
-            .unwrap_or(true);
-        let precompressed = config.get_flag("precompressed", false);
-        let dictionaries = config.get_flag("precompressed_dictionaries", false);
-        let etag_enabled = config
-            .get_value("etag", false)
-            .and_then(|v| v.as_boolean())
-            .unwrap_or(true);
-        let cache_control = config
-            .get_value("file_cache_control", false)
-            .and_then(|v| v.as_str().map(|s| s.to_string()));
-
-        let content_type = get_content_type(&ctx.file_path, config);
-
-        let compression_possible = compressed && {
-            let file_len = metadata.len();
-            let ext = ctx
-                .file_path
-                .extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default();
-            file_len > 256 && !NON_COMPRESSIBLE_FILE_EXTENSIONS.contains(ext.as_str())
-        };
-
-        let etag_value: Option<String> = etag_enabled.then(|| ctx.etag.clone());
-        let vary_header = HeaderValue::from_static(vary_value(
-            etag_enabled,
-            compression_possible,
-            dictionaries && compression_possible,
-        ));
-
-        let mdate = metadata.modified().ok();
-
-        let mut used_compression = Compression::Identity;
-        let mut precompressed_exts: Vec<&str> = Vec::new();
-        let mut compression_allowed = false;
-
-        if compression_possible {
-            let user_agent = request
-                .headers()
-                .get(header::USER_AGENT)
-                .and_then(|h| h.to_str().ok())
-                .unwrap_or("");
-            let (broken_html, broken_compression) =
-                if let Some(rest) = user_agent.strip_prefix("Mozilla/4.") {
-                    if user_agent.contains(" MSIE ") {
-                        (false, false)
-                    } else {
-                        (
-                            true,
-                            matches!(rest.chars().nth(0), Some('0'))
-                                && matches!(rest.chars().nth(1), Some('6') | Some('7') | Some('8')),
-                        )
-                    }
-                } else {
-                    (false, false)
-                };
-
-            let is_text_html = content_type.as_deref() == Some("text/html");
-            let skip_compression = (is_text_html
-                && (broken_html || user_agent.starts_with("w3m/")))
-                || broken_compression;
-
-            compression_allowed = !skip_compression;
-            if !skip_compression {
-                if let Some(accept_enc) = request
-                    .headers()
-                    .get(header::ACCEPT_ENCODING)
-                    .and_then(|h| h.to_str().ok())
-                {
-                    // Had to use Box<dyn Iterator>, since impl Iterator wouldn't be allowed
-                    // in value bindings...
-                    let encs: Box<dyn Iterator<Item = std::collections::BTreeSet<String>>> =
-                        if accept_enc == "*" {
-                            Box::new(std::iter::once(std::collections::BTreeSet::from_iter(
-                                PREFERRED_CONTENT_ENCODING.iter().map(|s| (*s).to_owned()),
-                            )))
-                        } else {
-                            Box::new(parse_q_value_header_grouped(accept_enc).into_iter())
-                        };
-                    for enc in encs {
-                        let mut compression_found = false;
-                        for penc in PREFERRED_CONTENT_ENCODING {
-                            if enc.contains(*penc) {
-                                let compression = Compression::from_header_value(penc);
-                                if let Some(compression) = compression {
-                                    if !compression_found {
-                                        used_compression = compression;
-                                        compression_found = true;
-                                    }
-                                    if precompressed {
-                                        precompressed_exts
-                                            .push(compression.precompressed_ext().unwrap_or(""));
-                                    } else {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if !precompressed && compression_found {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut delta: Option<SelectedDelta> = None;
-
-        // Chosen before the preconditions, which are evaluated against the
-        // selected representation (RFC 9110 section 13.1). A range request is
-        // served from the file itself, so it never selects a delta.
-        if dictionaries && compression_allowed && !request.headers().contains_key(header::RANGE) {
-            if let Some(offer) = delta_request(request.headers(), ctx.http.encrypted) {
-                let selected = match offer {
-                    Ok(offer) => {
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.dictionary_hash",
-                            offer.hash().to_string(),
-                        );
-                        open_delta(
-                            &ctx.file_path,
-                            &ctx.file_root,
-                            file.symlink_mode(),
-                            mdate,
-                            &offer,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason),
-                };
-                match selected {
-                    Ok(selected) => {
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.dictionary_encoding",
-                            selected.coding.token().to_owned(),
-                        );
-                        log_dictionary_field(
-                            ctx,
-                            "ferron.static.file_path_precompressed",
-                            selected.path.to_string_lossy().to_string(),
-                        );
-                        delta = Some(selected);
-                    }
-                    Err(reason) => log_dictionary_skip(ctx, reason),
-                }
-            }
-        }
-
-        // If-Match -> If-Unmodified-Since -> If-None-Match -> If-Modified-Since
-        // (RFC 7232 compliant order)
-
-        let mut had_if_match = false;
-
-        // Ferron only emits weak ETags, so strong If-Match won't match...
-        if let Some(etag) = &etag_value {
-            if let Some(if_match_value) = request.headers().get(header::IF_MATCH) {
-                had_if_match = true;
-                match if_match_value.to_str() {
-                    Ok(if_match) => {
-                        // "*" means any version is acceptable (RFC 7232 section 3.1)
-                        // Check wildcard first, then method, then specific ETag
-                        if !split_etag_request(if_match)
-                            .into_iter()
-                            .any(|tag| tag == "*")
-                        {
-                            if !matches!(request.method(), &Method::GET | &Method::HEAD) {
-                                // Precondition failed when method is not GET or HEAD
-                                let header_map = build_etag_header_map(
-                                    (!request.headers().contains_key(header::RANGE))
-                                        .then_some(etag),
-                                    Some(vary_header),
-                                    None,
-                                    cache_control.as_deref(),
-                                );
-                                return respond_with_builtin(
-                                    ctx,
-                                    request,
-                                    412,
-                                    Some(header_map),
-                                    "precondition_failed",
-                                );
-                            }
-
-                            // Ferron only emits weak ETags, and strong comparison won't match
-                            // for specific ETags
-                            let header_map = build_etag_header_map(
-                                (!request.headers().contains_key(header::RANGE)).then_some(etag),
-                                Some(vary_header),
-                                None,
-                                cache_control.as_deref(),
-                            );
-                            return respond_with_builtin(
-                                ctx,
-                                request,
-                                412,
-                                Some(header_map),
-                                "precondition_failed",
-                            );
-                        }
-                    }
-                    Err(_) => {
-                        let header_map = build_etag_header_map(
-                            (!request.headers().contains_key(header::RANGE)).then_some(etag),
-                            Some(vary_header),
-                            None,
-                            cache_control.as_deref(),
-                        );
-                        return respond_with_builtin(
-                            ctx,
-                            request,
-                            400,
-                            Some(header_map),
-                            "bad_request",
-                        );
-                    }
-                }
-            }
-        }
-
-        if !had_if_match {
-            if let Some(if_unmodified_since) = request.headers().get(header::IF_UNMODIFIED_SINCE) {
-                match if_unmodified_since
-                    .to_str()
-                    .ok()
-                    .and_then(|ius| httpdate::parse_http_date(ius).ok())
-                {
-                    Some(if_unmodified_since)
-                        if mdate
-                            .as_ref()
-                            .is_some_and(|mdate| mdate > &if_unmodified_since) =>
-                    {
-                        let header_map = build_last_modified_header_map(
-                            mdate.as_ref(),
-                            Some(vary_header),
-                            None,
-                            cache_control.as_deref(),
-                        );
-                        return respond_with_builtin(
-                            ctx,
-                            request,
-                            412,
-                            Some(header_map),
-                            "precondition_failed",
-                        );
-                    }
-                    // RFC 9110 13.1.4: ignore
-                    _ => {}
-                }
-            }
-        }
-
-        let mut had_if_none_match = false;
-        // With a delta selected, the condition is evaluated against the
-        // delta's own ETag only: the plain file's ETag or another coding's
-        // names a different representation.
-        if let (Some(etag), Some(delta)) = (&etag_value, &delta) {
-            if request.headers().contains_key(header::IF_NONE_MATCH) {
-                had_if_none_match = true;
-                let opaque = delta_etag_opaque(etag, delta);
-                if if_none_match_lists(request.headers().get_all(header::IF_NONE_MATCH), &opaque) {
-                    if !matches!(request.method(), &Method::GET | &Method::HEAD) {
-                        let header_map = build_etag_header_map(
-                            Some(&opaque),
-                            Some(vary_header),
-                            None,
-                            cache_control.as_deref(),
-                        );
-                        return respond_with_builtin(
-                            ctx,
-                            request,
-                            412,
-                            Some(header_map),
-                            "precondition_failed",
-                        );
-                    }
-                    let mut builder = Response::builder()
-                        .status(StatusCode::NOT_MODIFIED)
-                        .header(header::ETAG, construct_etag(&opaque, None, true))
-                        .header(header::VARY, vary_header);
-                    if let Some(cache_control_value) = cache_control
-                        .as_deref()
-                        .and_then(|text| HeaderValue::from_str(text).ok())
-                    {
-                        builder = builder.header(header::CACHE_CONTROL, cache_control_value);
-                    }
-                    let Ok(response) =
-                        builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
-                    else {
-                        return respond_with_build_failure(ctx, request);
-                    };
-                    ctx.http.req = Some(request);
-                    ctx.http.res = Some(HttpResponse::Custom(response));
-                    emit_static_response_metric(ctx, 304, "not_modified");
-                    ctx.get_span_attributes()
-                        .insert("http.response.status_code", TraceAttributeValue::I64(304));
-                    return Ok(false);
-                }
-            }
-        } else if let Some(etag) = &etag_value {
-            if let Some(if_none_match) = request.headers().get(header::IF_NONE_MATCH) {
-                had_if_none_match = true;
-                if let Ok(val) = if_none_match.to_str() {
-                    if let Some(suffix_opt) = matches_if_none_match(val, etag) {
-                        if !matches!(request.method(), &Method::GET | &Method::HEAD)
-                            || request.headers().contains_key(header::RANGE)
-                        {
-                            let header_map = build_etag_header_map(
-                                (!request.headers().contains_key(header::RANGE)).then_some(etag),
-                                Some(vary_header),
-                                None,
-                                cache_control.as_deref(),
-                            );
-                            return respond_with_builtin(
-                                ctx,
-                                request,
-                                412,
-                                Some(header_map),
-                                "precondition_failed",
-                            );
-                        }
-                        let suffix = suffix_opt
-                            .and_then(|s| COMP_SUFFIXES.contains(&s.as_str()).then_some(s));
-                        let full_etag = construct_etag(etag, suffix.as_deref(), true);
-                        let mut builder = Response::builder()
-                            .status(StatusCode::NOT_MODIFIED)
-                            .header(header::ETAG, &full_etag)
-                            .header(header::VARY, vary_header);
-                        if let Some(cc) = cache_control.as_deref() {
-                            builder = builder.header(
-                                header::CACHE_CONTROL,
-                                HeaderValue::from_str(cc)
-                                    .unwrap_or_else(|_| HeaderValue::from_static("")),
-                            );
-                        }
-                        let Ok(response) =
-                            builder.body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                        else {
-                            return respond_with_build_failure(ctx, request);
-                        };
-                        ctx.http.req = Some(request);
-                        ctx.http.res = Some(HttpResponse::Custom(response));
-                        emit_static_response_metric(ctx, 304, "not_modified");
-                        ctx.get_span_attributes()
-                            .insert("http.response.status_code", TraceAttributeValue::I64(304));
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-
-        if !had_if_none_match {
-            if let Some(if_modified_since) = request.headers().get(header::IF_MODIFIED_SINCE) {
-                match if_modified_since
-                    .to_str()
-                    .ok()
-                    .and_then(|ims| httpdate::parse_http_date(ims).ok())
-                {
-                    Some(if_modified_since)
-                        if metadata
-                            .modified()
-                            .is_ok_and(|mdate| mdate <= if_modified_since) =>
-                    {
-                        let mut builder = Response::builder()
-                            .status(StatusCode::NOT_MODIFIED)
-                            .header(header::VARY, vary_header);
-                        if let Some(mdate) = &mdate {
-                            builder = builder
-                                .header(header::LAST_MODIFIED, httpdate::fmt_http_date(*mdate));
-                        }
-                        if let Some(cc) = cache_control.as_deref() {
-                            builder = builder.header(
-                                header::CACHE_CONTROL,
-                                HeaderValue::from_str(cc)
-                                    .unwrap_or_else(|_| HeaderValue::from_static("")),
-                            );
-                        }
-                        let Ok(response) =
-                            builder.body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-                        else {
-                            return respond_with_build_failure(ctx, request);
-                        };
-                        ctx.http.req = Some(request);
-                        ctx.http.res = Some(HttpResponse::Custom(response));
-                        emit_static_response_metric(ctx, 304, "not_modified");
-                        ctx.get_span_attributes()
-                            .insert("http.response.status_code", TraceAttributeValue::I64(304));
-                        return Ok(false);
-                    }
-                    // RFC 9110 13.1.3: ignore
-                    _ => {}
-                }
-            }
-        }
-
-        let mut file_path = ctx.file_path.clone();
-        let mut file_length = metadata.len();
-
-        // Handle If-Range (RFC 7233 section 3.2)
-        // If-Range is ignored when If-Match or If-Unmodified-Since is present
-        let if_range_matches = if request.headers().contains_key(header::RANGE) {
-            if let Some(if_range) = request.headers().get(header::IF_RANGE) {
-                if request.headers().contains_key(header::IF_MATCH)
-                    || request.headers().contains_key(header::IF_UNMODIFIED_SINCE)
-                {
-                    true
-                } else if let Ok(if_range_str) = if_range.to_str() {
-                    let is_valid =
-                        if let Ok(if_range_date) = httpdate::parse_http_date(if_range_str) {
-                            mdate.as_ref().is_none_or(|mdate| *mdate == if_range_date)
-                        } else if if_range_str == "*" {
-                            true
-                        } else {
-                            // From https://http.dev/if-range:
-                            // "weak ETags prefixed with W/ are not permitted in If-Range."
-                            //
-                            // Since Ferron's static file serving only emits weak ETags,
-                            // just reject the requests
-                            false
-                        };
-                    is_valid
-                } else {
-                    true
-                }
-            } else {
-                true
-            }
-        } else {
-            true
-        };
-
-        if let Some(range_val) = request.headers().get(header::RANGE) {
-            if let Ok(range_str) = range_val.to_str() {
-                if if_range_matches {
-                    match parse_range_header(range_str, file_length.saturating_sub(1)) {
-                        Ok(ranges) => {
-                            if file_length == 0
-                                || ranges
-                                    .iter()
-                                    .any(|(start, end)| *start >= file_length || *start > *end)
-                            {
-                                let vary = vary_header;
-                                let mut header_map = HeaderMap::new();
-                                header_map.insert(
-                                    header::CONTENT_RANGE,
-                                    HeaderValue::from_str(&format!("bytes */{file_length}"))
-                                        .expect("invalid content range header"),
-                                );
-                                header_map.insert(header::VARY, vary);
-                                return respond_with_builtin(
-                                    ctx,
-                                    request,
-                                    416,
-                                    Some(header_map),
-                                    "range_not_satisfiable",
-                                );
-                            }
-
-                            if ranges.len() > 1 {
-                                let multipart_boundary = hex::encode(rand::random::<[u8; 12]>());
-                                let vary = vary_header;
-
-                                let mut builder = Response::builder()
-                                    .status(StatusCode::PARTIAL_CONTENT)
-                                    .header(
-                                        header::CONTENT_TYPE,
-                                        format!(
-                                            "multipart/byteranges; boundary={multipart_boundary}"
-                                        ),
-                                    );
-
-                                if let Some(ref mdate) = mdate {
-                                    builder = builder.header(
-                                        header::LAST_MODIFIED,
-                                        httpdate::fmt_http_date(*mdate),
-                                    );
-                                }
-
-                                // According to RFC 7233 (HTTP/1.1: Range Requests), weak
-                                // validators cannot be used in a 206 Partial Content response.
-
-                                if let Some(cc) = cache_control.as_deref() {
-                                    builder = builder.header(
-                                        header::CACHE_CONTROL,
-                                        HeaderValue::from_str(cc)
-                                            .unwrap_or_else(|_| HeaderValue::from_static("")),
-                                    );
-                                }
-                                builder = builder.header(header::VARY, vary);
-
-                                if method == Method::HEAD {
-                                    let Ok(response) = builder.body(
-                                        Empty::new().map_err(|_| unreachable!()).boxed_unsync(),
-                                    ) else {
-                                        return respond_with_build_failure(ctx, request);
-                                    };
-                                    return respond_with_httpresponse(
-                                        ctx,
-                                        request,
-                                        HttpResponse::Custom(response),
-                                        206,
-                                        "partial_content",
-                                    );
-                                } else {
-                                    let body = MultipartByterangeBody::new(
-                                        multipart_boundary,
-                                        file_length,
-                                        content_type,
-                                        ranges,
-                                        FileStream::new(file, 0, Some(file_length)),
-                                    )
-                                    .boxed_unsync();
-                                    let Ok(response) = builder.body(body) else {
-                                        return respond_with_build_failure(ctx, request);
-                                    };
-                                    return respond_with_httpresponse(
-                                        ctx,
-                                        request,
-                                        HttpResponse::Custom(response),
-                                        206,
-                                        "partial_content",
-                                    );
-                                }
-                            } else if let Some((start, end)) = ranges.first().map(|(s, e)| (*s, *e))
-                            {
-                                let end = end.min(file_length - 1);
-                                let content_len = end - start + 1;
-                                let vary = vary_header;
-
-                                let mut builder = Response::builder()
-                                    .status(StatusCode::PARTIAL_CONTENT)
-                                    .header(header::CONTENT_LENGTH, content_len)
-                                    .header(
-                                        header::CONTENT_RANGE,
-                                        format!("bytes {start}-{end}/{file_length}"),
-                                    );
-
-                                if let Some(ref mdate) = mdate {
-                                    builder = builder.header(
-                                        header::LAST_MODIFIED,
-                                        httpdate::fmt_http_date(*mdate),
-                                    );
-                                }
-                                if let Some(ref ct) = content_type {
-                                    builder = builder.header(header::CONTENT_TYPE, ct);
-                                }
-                                if let Some(cc) = cache_control.as_deref() {
-                                    builder = builder.header(
-                                        header::CACHE_CONTROL,
-                                        HeaderValue::from_str(cc)
-                                            .unwrap_or_else(|_| HeaderValue::from_static("")),
-                                    );
-                                }
-                                builder = builder.header(header::VARY, vary);
-
-                                if method == Method::HEAD {
-                                    let Ok(response) = builder.body(
-                                        Empty::new().map_err(|_| unreachable!()).boxed_unsync(),
-                                    ) else {
-                                        return respond_with_build_failure(ctx, request);
-                                    };
-                                    return respond_with_httpresponse(
-                                        ctx,
-                                        request,
-                                        HttpResponse::Custom(response),
-                                        206,
-                                        "partial_content",
-                                    );
-                                } else {
-                                    let body = StreamBody::new(
-                                        FileStream::new(file, start, Some(end + 1))
-                                            .map_ok(Frame::data),
-                                    )
-                                    .boxed_unsync();
-                                    let Ok(response) = builder.body(body) else {
-                                        return respond_with_build_failure(ctx, request);
-                                    };
-                                    return respond_with_httpresponse(
-                                        ctx,
-                                        request,
-                                        HttpResponse::Custom(response),
-                                        206,
-                                        "partial_content",
-                                    );
-                                }
-                            } else {
-                                let vary = vary_header;
-                                let mut header_map = HeaderMap::new();
-                                header_map.insert(
-                                    header::CONTENT_RANGE,
-                                    HeaderValue::from_str(&format!("bytes */{file_length}"))
-                                        .expect("invalid content range header"),
-                                );
-                                header_map.insert(header::VARY, vary);
-                                return respond_with_builtin(
-                                    ctx,
-                                    request,
-                                    416,
-                                    Some(header_map),
-                                    "range_not_satisfiable",
-                                );
-                            }
-                        }
-                        Err(RangeParseError::Unsatisfiable) => {
-                            let vary = vary_header;
-                            let mut header_map = HeaderMap::new();
-                            header_map.insert(
-                                header::CONTENT_RANGE,
-                                HeaderValue::from_str(&format!("bytes */{file_length}"))
-                                    .expect("invalid content range header"),
-                            );
-                            header_map.insert(header::VARY, vary);
-                            ctx.http.req = Some(request);
-                            ctx.http.res = Some(HttpResponse::BuiltinError(416, Some(header_map)));
-                            emit_static_response_metric(ctx, 416, "range_not_satisfiable");
-                            ctx.get_span_attributes()
-                                .insert("http.response.status_code", TraceAttributeValue::I64(416));
-                            return Ok(false);
-                        }
-                        Err(RangeParseError::InvalidSyntax) => {
-                            // Syntactically invalid: treat as absent, fall through to 200
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut is_precompressed_file = false;
-        if let Some(selected) = &delta {
-            file_path.clone_from(&selected.path);
-            file_length = selected.len;
-            is_precompressed_file = true;
-        }
-
-        if precompressed && delta.is_none() {
-            for ext in precompressed_exts {
-                if !ext.is_empty() {
-                    let mut precomp_path = ctx.file_path.clone();
-                    if let Some(orig_ext) = ctx.file_path.extension() {
-                        let orig_ext_str = orig_ext.to_string_lossy();
-                        let new_ext = format!("{}.{}", orig_ext_str, ext);
-                        precomp_path.set_extension(new_ext);
-                    } else {
-                        precomp_path.set_extension(ext);
-                    }
-
-                    if let Ok(file) = ReusedFile::open_with_symlink_mode(
-                        &precomp_path,
-                        &ctx.file_root,
-                        file.symlink_mode(),
-                    )
-                    .await
-                    {
-                        if let Ok(meta) = file.metadata() {
-                            if meta.is_file() {
-                                ctx.get_span_attributes().insert(
-                                    "ferron.static.file_path_precompressed",
-                                    TraceAttributeValue::String(
-                                        precomp_path.to_string_lossy().to_string(),
-                                    ),
-                                );
-                                custom_access_log_fields(&mut ctx.http).insert(
-                                    "ferron.static.file_path_precompressed".into(),
-                                    CustomAccessLogField::String(
-                                        precomp_path.to_string_lossy().to_string(),
-                                    ),
-                                );
-                                file_path = precomp_path;
-                                file_length = meta.len();
-                                is_precompressed_file = true;
-                                used_compression = Compression::from_precompressed_ext(ext);
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    used_compression = Compression::Identity;
-                    break;
-                }
-            }
-        }
-
-        ctx.get_span_attributes().insert(
-            "ferron.static.precompressed",
-            TraceAttributeValue::Bool(is_precompressed_file),
-        );
-
-        let mut builder = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-
-        if let Some(ref mdate) = mdate {
-            builder = builder.header(header::LAST_MODIFIED, httpdate::fmt_http_date(*mdate));
-        }
-
-        if let (Some(etag), Some(delta)) = (&etag_value, &delta) {
-            // Distinct per coding and dictionary, so a client holding another
-            // representation does not get a 304 for this body.
-            builder = builder.header(
-                header::ETAG,
-                construct_etag(&delta_etag_opaque(etag, delta), None, true),
-            );
-        } else if let Some(ref etag) = etag_value {
-            let etag_suffix = used_compression.etag_suffix().unwrap_or("");
-            let precompressed_suffix = if is_precompressed_file {
-                "-precompress"
-            } else {
-                ""
-            };
-            let full_etag = format!("W/\"{etag}{precompressed_suffix}{etag_suffix}\"");
-            builder = builder.header(header::ETAG, full_etag);
-        }
-
-        builder = builder.header(header::VARY, vary_header);
-        if let Some(ref ct) = content_type {
-            builder = builder.header(header::CONTENT_TYPE, ct);
-        }
-        if let Some(cc) = cache_control.as_deref() {
-            builder = builder.header(
-                header::CACHE_CONTROL,
-                HeaderValue::from_str(cc).unwrap_or_else(|_| HeaderValue::from_static("")),
-            );
-        }
-
-        if dictionaries && compression_possible && ctx.http.encrypted {
-            let request_path = ctx
-                .http
-                .original_uri
-                .as_ref()
-                .unwrap_or_else(|| request.uri())
-                .path();
-            if let Some(pattern) = MatchPattern::for_request_path(request_path) {
-                builder = builder.header(USE_AS_DICTIONARY, pattern.use_as_dictionary_value());
-            }
-        }
-
-        if let Some(delta) = &delta {
-            builder = builder.header(header::CONTENT_LENGTH, file_length).header(
-                header::CONTENT_ENCODING,
-                HeaderValue::from_static(delta.coding.token()),
-            );
-        } else {
-            match used_compression {
-                Compression::Identity => {
-                    builder = builder.header(header::CONTENT_LENGTH, file_length);
-                }
-                c => {
-                    if is_precompressed_file {
-                        builder = builder.header(header::CONTENT_LENGTH, file_length);
-                    }
-                    if let Some(hv) = c.header_value() {
-                        builder =
-                            builder.header(header::CONTENT_ENCODING, HeaderValue::from_static(hv));
-                    }
-                }
-            }
-        }
-
-        if method == Method::HEAD {
-            let Ok(response) =
-                builder.body(Empty::new().map_err(|_| unreachable!()).boxed_unsync())
-            else {
-                return respond_with_build_failure(ctx, request);
-            };
-            ctx.http.req = Some(request);
-            ctx.http.res = Some(HttpResponse::Custom(response));
-            emit_static_response_metric(ctx, 200, "head");
-            ctx.get_span_attributes()
-                .insert("http.response.status_code", TraceAttributeValue::I64(200));
-            return Ok(false);
-        }
-
-        // Full file response: streaming I/O
-        // Use the file handle from context (already opened during path resolution)
-        // For precompressed files, the file_path may have changed, so we re-open
-        let file = if is_precompressed_file {
-            // SAFETY: this file is discarded after use.
-            unsafe { file.dont_rewind() };
-            if let Some(delta) = delta {
-                delta.file
-            } else {
-                ReusedFile::open_with_symlink_mode(&file_path, &ctx.file_root, file.symlink_mode())
-                    .await
-                    .map_err(|e| PipelineError::custom(format!("failed to open file: {e}")))?
-            }
-        } else {
-            file
-        };
-
-        // Extract raw fd for zerocopy (from the zincio file via its std::fs::File inner)
-        #[cfg(unix)]
-        let raw_fd = {
-            use std::os::fd::AsRawFd;
-            let std_file = file.as_raw_fd();
-            Some(std_file as i64)
-        };
-        #[cfg(windows)]
-        let raw_fd = {
-            use std::os::windows::io::AsRawHandle;
-            let std_file = file.as_raw_handle();
-            Some(std_file as i64)
-        };
-
-        let body: UnsyncBoxBody<Bytes, io::Error> = if is_precompressed_file {
-            StreamBody::new(FileStream::new(file, 0, Some(file_length)).map_ok(Frame::data))
-                .boxed_unsync()
-        } else {
-            match used_compression {
-                Compression::Brotli => compress_streaming_brotli(file, Some(file_length)),
-                Compression::Zstd => compress_streaming_zstd(file, Some(file_length)),
-                Compression::Deflate => compress_streaming_deflate(file, Some(file_length)),
-                Compression::Gzip => compress_streaming_gzip(file, Some(file_length)),
-                Compression::Identity => {
-                    StreamBody::new(FileStream::new(file, 0, Some(file_length)).map_ok(Frame::data))
-                        .boxed_unsync()
-                }
-            }
-        };
-
-        let Ok(mut response) = builder.body(body) else {
-            return respond_with_build_failure(ctx, request);
-        };
-
-        // Enable zerocopy for uncompressed responses on Linux
-        // zincio-http's zerocopy bypasses the body entirely, using sendfile_exact
-        if !is_precompressed_file && used_compression == Compression::Identity {
-            if let Some(handle) = raw_fd {
-                #[cfg(unix)]
-                {
-                    use std::os::fd::RawFd;
-                    unsafe { zincio_http::install_zerocopy(&mut response, handle as RawFd) };
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::io::RawHandle;
-                    unsafe { zincio_http::install_zerocopy(&mut response, handle as RawHandle) };
-                }
-            }
-        }
-
-        ctx.http.req = Some(request);
-        ctx.http.res = Some(HttpResponse::Custom(response));
-        emit_static_response_metric(ctx, 200, "full");
-        ctx.get_span_attributes()
-            .insert("http.response.status_code", TraceAttributeValue::I64(200));
-
+        let reply = serve(
+            ctx,
+            &request,
+            file,
+            metadata.len(),
+            metadata.modified().ok(),
+        )
+        .await?;
+        respond(ctx, request, reply);
         Ok(false)
     }
+}
+
+/// Records the served file's path in the span and the access log.
+fn record_file_path(ctx: &mut HttpFileContext) {
+    let file_path_str = ctx.file_path.to_string_lossy().to_string();
+    ctx.get_span_attributes().insert(
+        "ferron.static.file_path",
+        TraceAttributeValue::String(file_path_str.clone()),
+    );
+    custom_access_log_fields(&mut ctx.http).insert(
+        "ferron.static.file_path".into(),
+        CustomAccessLogField::String(file_path_str),
+    );
+}
+
+/// Answers a request for a regular file.
+///
+/// # Errors
+///
+/// Returns an error when a precompressed variant chosen for the response
+/// cannot be opened again.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn serve(
+    ctx: &mut HttpFileContext,
+    request: &HttpRequest,
+    file: ReusedFile,
+    length: u64,
+    modified: Option<SystemTime>,
+) -> Result<Reply, PipelineError> {
+    let method = request.method();
+    if method == Method::OPTIONS {
+        let builder = Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ALLOW, "GET, HEAD, POST, OPTIONS");
+        return Ok(Reply::custom(builder, empty_body(), 204, "options"));
+    }
+
+    if method != Method::GET && method != Method::HEAD && method != Method::POST {
+        let mut allow_headers = HeaderMap::new();
+        allow_headers.insert(
+            header::ALLOW,
+            HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
+        );
+        return Ok(Reply::builtin(
+            405,
+            Some(allow_headers),
+            "method_not_allowed",
+        ));
+    }
+
+    let rep = Representation::read(ctx, length, modified);
+    let negotiated = negotiate_compression(request.headers(), &rep);
+
+    // Chosen before the preconditions, which are evaluated against the
+    // selected representation (RFC 9110 section 13.1). A range request is
+    // served from the file itself, so it never selects a delta.
+    let delta =
+        if rep.dictionaries && negotiated.allowed && !request.headers().contains_key(header::RANGE)
+        {
+            select_delta(ctx, request.headers(), file.symlink_mode(), modified).await
+        } else {
+            None
+        };
+
+    if let Some(reply) = precondition_reply(request, &rep, delta.as_ref()) {
+        return Ok(reply);
+    }
+
+    let is_head = method == Method::HEAD;
+    if let Some(plan) = plan_range(request.headers(), &rep) {
+        return Ok(range_reply(plan, file, rep, is_head));
+    }
+
+    let variant = if let Some(selected) = delta {
+        Variant::Delta(Box::new(selected))
+    } else if rep.precompressed {
+        find_precompressed(
+            ctx,
+            file.symlink_mode(),
+            &negotiated.precompressed_candidates,
+        )
+        .await
+        .unwrap_or(Variant::Original(negotiated.compression))
+    } else {
+        Variant::Original(negotiated.compression)
+    };
+
+    ctx.get_span_attributes().insert(
+        "ferron.static.precompressed",
+        TraceAttributeValue::Bool(variant.is_precompressed()),
+    );
+
+    let builder = full_response_builder(ctx, request, &rep, &variant);
+
+    if is_head {
+        return Ok(Reply::custom(builder, empty_body(), 200, "head"));
+    }
+
+    full_body_reply(ctx, builder, file, variant, rep.length).await
+}
+
+/// The result of `Accept-Encoding` negotiation.
+struct Negotiated {
+    /// The coding used when the file is compressed on the fly.
+    compression: Compression,
+    /// Codings acceptable to the client, in preference order, for which a
+    /// precompressed variant may exist. Collected only when precompressed
+    /// variants are enabled.
+    precompressed_candidates: Vec<Compression>,
+    /// Whether the client may get any compressed response.
+    allowed: bool,
+}
+
+/// Picks the response coding from `Accept-Encoding`, skipping clients known
+/// to mishandle compressed responses.
+fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiated {
+    let mut negotiated = Negotiated {
+        compression: Compression::Identity,
+        precompressed_candidates: Vec::new(),
+        allowed: false,
+    };
+    if !rep.compression_possible {
+        return negotiated;
+    }
+
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let is_text_html = rep.content_type.as_deref() == Some("text/html");
+    if user_agent_breaks_compression(user_agent, is_text_html) {
+        return negotiated;
+    }
+    negotiated.allowed = true;
+
+    let Some(accept_enc) = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+    else {
+        return negotiated;
+    };
+
+    let groups: Vec<BTreeSet<String>> = if accept_enc == "*" {
+        vec![PREFERRED_CONTENT_ENCODING
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect()]
+    } else {
+        parse_q_value_header_grouped(accept_enc)
+    };
+    for group in groups {
+        let mut compression_found = false;
+        for preferred in PREFERRED_CONTENT_ENCODING {
+            if !group.contains(*preferred) {
+                continue;
+            }
+            let Some(compression) = Compression::from_header_value(preferred) else {
+                continue;
+            };
+            if !compression_found {
+                negotiated.compression = compression;
+                compression_found = true;
+            }
+            if rep.precompressed {
+                negotiated.precompressed_candidates.push(compression);
+            } else {
+                break;
+            }
+        }
+        if !rep.precompressed && compression_found {
+            break;
+        }
+    }
+    negotiated
+}
+
+/// Whether the `User-Agent` names a client that mishandles compressed
+/// responses: Netscape 4 with HTML, Netscape 4.06 to 4.08 with anything,
+/// and w3m with HTML. MSIE also sends `Mozilla/4.` and is not affected.
+fn user_agent_breaks_compression(user_agent: &str, is_text_html: bool) -> bool {
+    let netscape_4 = user_agent
+        .strip_prefix("Mozilla/4.")
+        .filter(|_| !user_agent.contains(" MSIE "));
+    let broken_html = netscape_4.is_some();
+    let broken_compression = netscape_4.is_some_and(|minor| {
+        minor.starts_with("06") || minor.starts_with("07") || minor.starts_with("08")
+    });
+    (is_text_html && (broken_html || user_agent.starts_with("w3m/"))) || broken_compression
+}
+
+/// Looks for a dictionary delta the request offered, logging the choice or
+/// why none was used.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn select_delta(
+    ctx: &mut HttpFileContext,
+    headers: &HeaderMap,
+    symlink_mode: SymlinkMode,
+    modified: Option<SystemTime>,
+) -> Option<SelectedDelta> {
+    let offer = delta_request(headers, ctx.http.encrypted)?;
+    let selected = match offer {
+        Ok(offer) => {
+            log_dictionary_field(
+                ctx,
+                "ferron.static.dictionary_hash",
+                offer.hash().to_string(),
+            );
+            open_delta(
+                &ctx.file_path,
+                &ctx.file_root,
+                symlink_mode,
+                modified,
+                &offer,
+            )
+            .await
+        }
+        Err(reason) => Err(reason),
+    };
+    match selected {
+        Ok(selected) => {
+            log_dictionary_field(
+                ctx,
+                "ferron.static.dictionary_encoding",
+                selected.coding.token().to_owned(),
+            );
+            log_dictionary_field(
+                ctx,
+                "ferron.static.file_path_precompressed",
+                selected.path.to_string_lossy().to_string(),
+            );
+            Some(selected)
+        }
+        Err(reason) => {
+            log_dictionary_skip(ctx, reason);
+            None
+        }
+    }
+}
+
+/// Evaluates the conditional headers in RFC 9110 section 13.2.2 order:
+/// If-Match, If-Unmodified-Since, If-None-Match, If-Modified-Since.
+///
+/// If-Match and If-None-Match count only when `ETags` are enabled; when one
+/// counts, the date condition after it is not evaluated.
+fn precondition_reply(
+    request: &HttpRequest,
+    rep: &Representation,
+    delta: Option<&SelectedDelta>,
+) -> Option<Reply> {
+    let headers = request.headers();
+    let is_get_or_head = matches!(request.method(), &Method::GET | &Method::HEAD);
+
+    if let (Some(etag), Some(if_match)) = (&rep.etag, headers.get(header::IF_MATCH)) {
+        if let Some(reply) = if_match_reply(if_match, etag, headers, rep) {
+            return Some(reply);
+        }
+    } else if let Some(reply) = if_unmodified_since_reply(headers, rep) {
+        return Some(reply);
+    }
+
+    match (&rep.etag, headers.get(header::IF_NONE_MATCH)) {
+        (Some(etag), Some(if_none_match)) => delta.map_or_else(
+            || if_none_match_reply(if_none_match, headers, etag, is_get_or_head, rep),
+            |delta| delta_if_none_match_reply(headers, etag, delta, is_get_or_head, rep),
+        ),
+        _ => if_modified_since_reply(headers, rep),
+    }
+}
+
+/// Evaluates If-Match. Ferron only emits weak `ETags`, and If-Match uses
+/// strong comparison, so only `*` passes (RFC 9110 section 13.1.1).
+fn if_match_reply(
+    if_match: &HeaderValue,
+    etag: &str,
+    headers: &HeaderMap,
+    rep: &Representation,
+) -> Option<Reply> {
+    let header_map = || {
+        build_etag_header_map(
+            (!headers.contains_key(header::RANGE)).then_some(etag),
+            Some(rep.vary.clone()),
+            None,
+            rep.cache_control.as_deref(),
+        )
+    };
+    let Ok(if_match) = if_match.to_str() else {
+        return Some(Reply::builtin(400, Some(header_map()), "bad_request"));
+    };
+    if split_etag_request(if_match)
+        .into_iter()
+        .any(|tag| tag == "*")
+    {
+        return None;
+    }
+    Some(Reply::builtin(
+        412,
+        Some(header_map()),
+        "precondition_failed",
+    ))
+}
+
+/// Evaluates If-Unmodified-Since. A date that does not parse is ignored
+/// (RFC 9110 section 13.1.4).
+fn if_unmodified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<Reply> {
+    let if_unmodified_since = headers
+        .get(header::IF_UNMODIFIED_SINCE)?
+        .to_str()
+        .ok()
+        .and_then(|text| httpdate::parse_http_date(text).ok())?;
+    let modified = rep.modified?;
+    if modified <= if_unmodified_since {
+        return None;
+    }
+    let header_map = build_last_modified_header_map(
+        Some(&modified),
+        Some(rep.vary.clone()),
+        None,
+        rep.cache_control.as_deref(),
+    );
+    Some(Reply::builtin(412, Some(header_map), "precondition_failed"))
+}
+
+/// Evaluates If-None-Match against a selected delta's own `ETag` only: the
+/// plain file's `ETag` or another coding's names a different representation.
+fn delta_if_none_match_reply(
+    headers: &HeaderMap,
+    etag: &str,
+    delta: &SelectedDelta,
+    is_get_or_head: bool,
+    rep: &Representation,
+) -> Option<Reply> {
+    let opaque = delta_etag_opaque(etag, delta);
+    if !if_none_match_lists(headers.get_all(header::IF_NONE_MATCH), &opaque) {
+        return None;
+    }
+    if !is_get_or_head {
+        let header_map = build_etag_header_map(
+            Some(&opaque),
+            Some(rep.vary.clone()),
+            None,
+            rep.cache_control.as_deref(),
+        );
+        return Some(Reply::builtin(412, Some(header_map), "precondition_failed"));
+    }
+    let mut builder = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::ETAG, construct_etag(&opaque, None, true))
+        .header(header::VARY, rep.vary.clone());
+    if let Some(cache_control_value) = rep
+        .cache_control
+        .as_deref()
+        .and_then(|text| HeaderValue::from_str(text).ok())
+    {
+        builder = builder.header(header::CACHE_CONTROL, cache_control_value);
+    }
+    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+}
+
+/// Evaluates If-None-Match against the file's `ETag`.
+fn if_none_match_reply(
+    if_none_match: &HeaderValue,
+    headers: &HeaderMap,
+    etag: &str,
+    is_get_or_head: bool,
+    rep: &Representation,
+) -> Option<Reply> {
+    let full_etag = not_modified_etag(if_none_match.to_str().ok()?, etag)?;
+    let has_range = headers.contains_key(header::RANGE);
+    if !is_get_or_head || has_range {
+        let header_map = build_etag_header_map(
+            (!has_range).then_some(etag),
+            Some(rep.vary.clone()),
+            None,
+            rep.cache_control.as_deref(),
+        );
+        return Some(Reply::builtin(412, Some(header_map), "precondition_failed"));
+    }
+    let builder = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::ETAG, &full_etag)
+        .header(header::VARY, rep.vary.clone());
+    let builder = with_cache_control(builder, rep.cache_control.as_deref());
+    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+}
+
+/// Evaluates If-Modified-Since. A date that does not parse is ignored
+/// (RFC 9110 section 13.1.3).
+fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<Reply> {
+    let if_modified_since = headers
+        .get(header::IF_MODIFIED_SINCE)?
+        .to_str()
+        .ok()
+        .and_then(|text| httpdate::parse_http_date(text).ok())?;
+    if rep
+        .modified
+        .is_none_or(|modified| modified > if_modified_since)
+    {
+        return None;
+    }
+    let builder = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::VARY, rep.vary.clone());
+    let builder = with_last_modified(builder, rep.modified);
+    let builder = with_cache_control(builder, rep.cache_control.as_deref());
+    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+}
+
+/// What a `Range` request gets.
+enum RangePlan {
+    /// A 416 response.
+    Unsatisfiable,
+    /// One part, with inclusive bounds inside the file.
+    Single { start: u64, end: u64 },
+    /// A `multipart/byteranges` response.
+    Multiple(Vec<(u64, u64)>),
+}
+
+/// Plans the response to a `Range` header, or `None` to serve the whole
+/// file: no header, a header that is not text or not valid syntax, or an
+/// If-Range that does not match.
+fn plan_range(headers: &HeaderMap, rep: &Representation) -> Option<RangePlan> {
+    let range = headers.get(header::RANGE)?.to_str().ok()?;
+    if !if_range_matches(headers, rep.modified) {
+        return None;
+    }
+    let file_length = rep.length;
+    match parse_range_header(range, file_length.saturating_sub(1)) {
+        Ok(ranges) => {
+            if file_length == 0
+                || ranges
+                    .iter()
+                    .any(|(start, end)| *start >= file_length || *start > *end)
+            {
+                return Some(RangePlan::Unsatisfiable);
+            }
+            if let [(start, end)] = ranges.as_slice() {
+                return Some(RangePlan::Single {
+                    start: *start,
+                    end: (*end).min(file_length - 1),
+                });
+            }
+            if ranges.is_empty() {
+                return Some(RangePlan::Unsatisfiable);
+            }
+            Some(RangePlan::Multiple(ranges))
+        }
+        Err(RangeParseError::Unsatisfiable) => Some(RangePlan::Unsatisfiable),
+        // Syntactically invalid: treat as absent, fall through to 200
+        Err(RangeParseError::InvalidSyntax) => None,
+    }
+}
+
+/// Whether a `Range` request may be served as a range under If-Range
+/// (RFC 9110 section 13.1.5). If-Range is ignored when If-Match or
+/// If-Unmodified-Since is present.
+fn if_range_matches(headers: &HeaderMap, modified: Option<SystemTime>) -> bool {
+    let Some(if_range) = headers.get(header::IF_RANGE) else {
+        return true;
+    };
+    if headers.contains_key(header::IF_MATCH) || headers.contains_key(header::IF_UNMODIFIED_SINCE) {
+        return true;
+    }
+    let Ok(if_range) = if_range.to_str() else {
+        return true;
+    };
+    // Weak `ETags` are not permitted in If-Range, and Ferron's static file
+    // serving only emits weak `ETags`, so an entity tag never matches.
+    httpdate::parse_http_date(if_range).map_or_else(
+        |_| if_range == "*",
+        |if_range_date| modified.is_none_or(|modified| modified == if_range_date),
+    )
+}
+
+/// Builds the response for a planned range request.
+fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: bool) -> Reply {
+    let file_length = rep.length;
+    match plan {
+        RangePlan::Unsatisfiable => {
+            let mut header_map = HeaderMap::new();
+            if let Ok(content_range) = HeaderValue::from_str(&format!("bytes */{file_length}")) {
+                header_map.insert(header::CONTENT_RANGE, content_range);
+            }
+            header_map.insert(header::VARY, rep.vary);
+            Reply::builtin(416, Some(header_map), "range_not_satisfiable")
+        }
+        RangePlan::Multiple(ranges) => {
+            let multipart_boundary = hex::encode(rand::random::<[u8; 12]>());
+            let builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/byteranges; boundary={multipart_boundary}"),
+                );
+            let builder = with_last_modified(builder, rep.modified);
+            // According to RFC 7233 (HTTP/1.1: Range Requests), weak
+            // validators cannot be used in a 206 Partial Content response.
+            let builder = with_cache_control(builder, rep.cache_control.as_deref())
+                .header(header::VARY, rep.vary);
+            let body = if is_head {
+                empty_body()
+            } else {
+                MultipartByterangeBody::new(
+                    multipart_boundary,
+                    file_length,
+                    rep.content_type,
+                    ranges,
+                    FileStream::new(file, 0, Some(file_length)),
+                )
+                .boxed_unsync()
+            };
+            Reply::custom(builder, body, 206, "partial_content")
+        }
+        RangePlan::Single { start, end } => {
+            let content_len = end - start + 1;
+            let builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_LENGTH, content_len)
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{file_length}"),
+                );
+            let mut builder = with_last_modified(builder, rep.modified);
+            if let Some(content_type) = &rep.content_type {
+                builder = builder.header(header::CONTENT_TYPE, content_type);
+            }
+            let builder = with_cache_control(builder, rep.cache_control.as_deref())
+                .header(header::VARY, rep.vary);
+            let body = if is_head {
+                empty_body()
+            } else {
+                StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
+                    .boxed_unsync()
+            };
+            Reply::custom(builder, body, 206, "partial_content")
+        }
+    }
+}
+
+/// Which file a full response is sent from.
+enum Variant {
+    /// The requested file, compressed on the fly with this coding.
+    Original(Compression),
+    /// A precompressed file next to the requested one.
+    Precompressed {
+        path: PathBuf,
+        length: u64,
+        compression: Compression,
+    },
+    /// A dictionary delta.
+    Delta(Box<SelectedDelta>),
+}
+
+impl Variant {
+    const fn is_precompressed(&self) -> bool {
+        match self {
+            Self::Original(_) => false,
+            Self::Precompressed { .. } | Self::Delta(_) => true,
+        }
+    }
+}
+
+/// Looks for a precompressed variant for the client's acceptable codings,
+/// in order. Returns `None` when no candidate file exists; identity among
+/// the candidates stops the search with an uncompressed response.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn find_precompressed(
+    ctx: &mut HttpFileContext,
+    symlink_mode: SymlinkMode,
+    candidates: &[Compression],
+) -> Option<Variant> {
+    for &compression in candidates {
+        let Some(ext) = compression.precompressed_ext() else {
+            return Some(Variant::Original(Compression::Identity));
+        };
+        let mut precomp_path = ctx.file_path.clone();
+        if let Some(orig_ext) = ctx.file_path.extension() {
+            let orig_ext_str = orig_ext.to_string_lossy();
+            precomp_path.set_extension(format!("{orig_ext_str}.{ext}"));
+        } else {
+            precomp_path.set_extension(ext);
+        }
+
+        let Ok(file) =
+            ReusedFile::open_with_symlink_mode(&precomp_path, &ctx.file_root, symlink_mode).await
+        else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let path_text = precomp_path.to_string_lossy().to_string();
+        ctx.get_span_attributes().insert(
+            "ferron.static.file_path_precompressed",
+            TraceAttributeValue::String(path_text.clone()),
+        );
+        custom_access_log_fields(&mut ctx.http).insert(
+            "ferron.static.file_path_precompressed".into(),
+            CustomAccessLogField::String(path_text),
+        );
+        return Some(Variant::Precompressed {
+            path: precomp_path,
+            length: meta.len(),
+            compression,
+        });
+    }
+    None
+}
+
+/// Builds the head of a 200 response for `variant`.
+fn full_response_builder(
+    ctx: &HttpFileContext,
+    request: &HttpRequest,
+    rep: &Representation,
+    variant: &Variant,
+) -> Builder {
+    let builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    let mut builder = with_last_modified(builder, rep.modified);
+
+    if let Some(etag) = &rep.etag {
+        let full_etag = match variant {
+            // Distinct per coding and dictionary, so a client holding another
+            // representation does not get a 304 for this body.
+            Variant::Delta(delta) => construct_etag(&delta_etag_opaque(etag, delta), None, true),
+            Variant::Original(compression) => {
+                let etag_suffix = compression.etag_suffix().unwrap_or("");
+                format!("W/\"{etag}{etag_suffix}\"")
+            }
+            Variant::Precompressed { compression, .. } => {
+                let etag_suffix = compression.etag_suffix().unwrap_or("");
+                format!("W/\"{etag}-precompress{etag_suffix}\"")
+            }
+        };
+        builder = builder.header(header::ETAG, full_etag);
+    }
+
+    builder = builder.header(header::VARY, rep.vary.clone());
+    if let Some(content_type) = &rep.content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    builder = with_cache_control(builder, rep.cache_control.as_deref());
+
+    if rep.dictionaries && rep.compression_possible && ctx.http.encrypted {
+        let request_path = ctx
+            .http
+            .original_uri
+            .as_ref()
+            .unwrap_or_else(|| request.uri())
+            .path();
+        if let Some(pattern) = MatchPattern::for_request_path(request_path) {
+            builder = builder.header(USE_AS_DICTIONARY, pattern.use_as_dictionary_value());
+        }
+    }
+
+    match variant {
+        Variant::Delta(delta) => builder.header(header::CONTENT_LENGTH, delta.len).header(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(delta.coding.token()),
+        ),
+        Variant::Original(compression) => match compression.header_value() {
+            // Compressed on the fly: the length is not known in advance.
+            Some(coding) => {
+                builder.header(header::CONTENT_ENCODING, HeaderValue::from_static(coding))
+            }
+            None => builder.header(header::CONTENT_LENGTH, rep.length),
+        },
+        Variant::Precompressed {
+            length,
+            compression,
+            ..
+        } => {
+            let builder = builder.header(header::CONTENT_LENGTH, *length);
+            match compression.header_value() {
+                Some(coding) => {
+                    builder.header(header::CONTENT_ENCODING, HeaderValue::from_static(coding))
+                }
+                None => builder,
+            }
+        }
+    }
+}
+
+/// Opens the body for `variant` and builds the 200 response. An
+/// uncompressed original file is also offered to the connection for
+/// zero-copy sending.
+///
+/// # Errors
+///
+/// Returns an error when the precompressed file cannot be opened again.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn full_body_reply(
+    ctx: &HttpFileContext,
+    builder: Builder,
+    mut file: ReusedFile,
+    variant: Variant,
+    original_length: u64,
+) -> Result<Reply, PipelineError> {
+    let (body, send_fd): (ResponseBody, Option<ZerocopyFd>) = match variant {
+        Variant::Original(compression) => match compression {
+            Compression::Brotli => (compress_streaming_brotli(file, Some(original_length)), None),
+            Compression::Zstd => (compress_streaming_zstd(file, Some(original_length)), None),
+            Compression::Deflate => (
+                compress_streaming_deflate(file, Some(original_length)),
+                None,
+            ),
+            Compression::Gzip => (compress_streaming_gzip(file, Some(original_length)), None),
+            Compression::Identity => {
+                let send_fd = zerocopy_fd(&file);
+                (file_body(file, original_length), send_fd)
+            }
+        },
+        Variant::Delta(delta) => {
+            // The handle served the preconditions only; nothing read from it
+            // moved its cursor.
+            file.dont_rewind();
+            (file_body(delta.file, delta.len), None)
+        }
+        Variant::Precompressed { path, length, .. } => {
+            // The handle served the preconditions only; nothing read from it
+            // moved its cursor.
+            file.dont_rewind();
+            let precompressed =
+                ReusedFile::open_with_symlink_mode(&path, &ctx.file_root, file.symlink_mode())
+                    .await
+                    .map_err(|e| PipelineError::custom(format!("failed to open file: {e}")))?;
+            (file_body(precompressed, length), None)
+        }
+    };
+
+    let Ok(mut response) = builder.body(body) else {
+        return Ok(Reply::build_failure());
+    };
+    // zincio-http's zerocopy bypasses the body entirely, using sendfile_exact.
+    install_zerocopy(&mut response, send_fd);
+    Ok(Reply {
+        response: HttpResponse::Custom(response),
+        status: 200,
+        outcome: "full",
+    })
+}
+
+/// A streaming body over the first `length` bytes of `file`.
+fn file_body(file: ReusedFile, length: u64) -> ResponseBody {
+    StreamBody::new(FileStream::new(file, 0, Some(length)).map_ok(Frame::data)).boxed_unsync()
 }
 
 /// The opaque tag of a dictionary delta's entity tag: the asset's tag plus
@@ -1102,7 +1071,67 @@ fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
 
 #[cfg(test)]
 mod tests {
-    use super::vary_value;
+    use super::{if_range_matches, user_agent_breaks_compression, vary_value};
+    use http::header::{self, HeaderValue};
+    use http::HeaderMap;
+    use std::time::{Duration, SystemTime};
+
+    // Requirement: Netscape 4.06 to 4.08 get no compression at all, other
+    // Netscape 4 versions and w3m get none for HTML only, and MSIE (which
+    // also sends `Mozilla/4.`) is not affected.
+    #[test]
+    fn user_agents_that_mishandle_compression_are_skipped() {
+        for (user_agent, html, other) in [
+            ("Mozilla/4.06 [en] (Win98; I)", true, true),
+            ("Mozilla/4.08 [en] (WinNT; U)", true, true),
+            ("Mozilla/4.05 [en] (Win98; I)", true, false),
+            (
+                "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)",
+                false,
+                false,
+            ),
+            ("w3m/0.5.3", true, false),
+            ("Mozilla/5.0 (X11; Linux x86_64)", false, false),
+            ("", false, false),
+        ] {
+            assert_eq!(
+                user_agent_breaks_compression(user_agent, true),
+                html,
+                "{user_agent} html"
+            );
+            assert_eq!(
+                user_agent_breaks_compression(user_agent, false),
+                other,
+                "{user_agent} other"
+            );
+        }
+    }
+
+    // Requirement (RFC 9110 section 13.1.5): a date If-Range matches only
+    // the exact modification time, `*` matches, an entity tag never
+    // matches (only weak tags are emitted), and If-Range is ignored next to
+    // If-Match or If-Unmodified-Since.
+    #[test]
+    fn if_range_matches_dates_exactly_and_never_entity_tags() {
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let date = httpdate::fmt_http_date(modified);
+        let later = httpdate::fmt_http_date(modified + Duration::from_secs(1));
+        let check = |if_range: &str, extra: Option<header::HeaderName>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_RANGE, HeaderValue::from_str(if_range).unwrap());
+            if let Some(name) = extra {
+                headers.insert(name, HeaderValue::from_static("x"));
+            }
+            if_range_matches(&headers, Some(modified))
+        };
+        assert!(if_range_matches(&HeaderMap::new(), Some(modified)));
+        assert!(check(&date, None));
+        assert!(!check(&later, None));
+        assert!(check("*", None));
+        assert!(!check("\"abc\"", None));
+        assert!(check(&later, Some(header::IF_MATCH)));
+        assert!(check(&later, Some(header::IF_UNMODIFIED_SINCE)));
+    }
 
     #[test]
     fn available_dictionary_is_in_vary_only_with_accept_encoding() {

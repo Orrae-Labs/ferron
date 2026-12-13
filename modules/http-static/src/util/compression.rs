@@ -14,15 +14,28 @@ use super::file_stream::FileStream;
 
 const COMPRESSED_STREAM_READER_BUFFER_SIZE: usize = 16384;
 
-/// Known HTTP compression ETag suffixes (without leading dash)
-pub const COMP_SUFFIXES: &[&str] = &["gzip", "br", "deflate", "zstd"];
+/// Known HTTP compression `ETag` suffixes (without leading dash)
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const COMP_SUFFIXES: &[&str] = &["gzip", "br", "deflate", "zstd"];
 
 /// Preferred content encoding order.
-pub static PREFERRED_CONTENT_ENCODING: &[&str] = &["zstd", "br", "gzip", "deflate", "identity"];
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static PREFERRED_CONTENT_ENCODING: &[&str] =
+    &["zstd", "br", "gzip", "deflate", "identity"];
 
 /// Compression algorithm
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Compression {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Compression {
     Gzip,
     Brotli,
     Deflate,
@@ -33,69 +46,61 @@ pub enum Compression {
 impl Compression {
     /// Returns the HTTP `Content-Encoding` header value for this compression.
     #[inline]
-    pub fn header_value(self) -> Option<&'static str> {
+    pub(crate) const fn header_value(self) -> Option<&'static str> {
         match self {
-            Compression::Gzip => Some("gzip"),
-            Compression::Brotli => Some("br"),
-            Compression::Deflate => Some("deflate"),
-            Compression::Zstd => Some("zstd"),
-            Compression::Identity => None,
+            Self::Gzip => Some("gzip"),
+            Self::Brotli => Some("br"),
+            Self::Deflate => Some("deflate"),
+            Self::Zstd => Some("zstd"),
+            Self::Identity => None,
         }
     }
 
     /// Returns the compression from a `Content-Encoding` header value.
     #[inline]
-    pub fn from_header_value(value: &str) -> Option<Self> {
+    pub(crate) fn from_header_value(value: &str) -> Option<Self> {
         match value {
-            "gzip" => Some(Compression::Gzip),
-            "br" => Some(Compression::Brotli),
-            "deflate" => Some(Compression::Deflate),
-            "zstd" => Some(Compression::Zstd),
+            "gzip" => Some(Self::Gzip),
+            "br" => Some(Self::Brotli),
+            "deflate" => Some(Self::Deflate),
+            "zstd" => Some(Self::Zstd),
             // "identity" is for explicitly no compression
-            "identity" => Some(Compression::Identity),
+            "identity" => Some(Self::Identity),
             _ => None,
         }
     }
 
     /// Returns the file extension suffix for precompressed variants.
     #[inline]
-    pub fn precompressed_ext(self) -> Option<&'static str> {
+    pub(crate) const fn precompressed_ext(self) -> Option<&'static str> {
         match self {
-            Compression::Gzip => Some("gz"),
-            Compression::Brotli => Some("br"),
-            Compression::Deflate => Some("deflate"),
-            Compression::Zstd => Some("zst"),
-            Compression::Identity => None,
+            Self::Gzip => Some("gz"),
+            Self::Brotli => Some("br"),
+            Self::Deflate => Some("deflate"),
+            Self::Zstd => Some("zst"),
+            Self::Identity => None,
         }
     }
 
-    /// Returns the compression from a precompressed file extension.
+    /// Returns the `ETag` suffix for this compression.
     #[inline]
-    pub fn from_precompressed_ext(ext: &str) -> Self {
-        match ext {
-            "gz" => Compression::Gzip,
-            "br" => Compression::Brotli,
-            "deflate" => Compression::Deflate,
-            "zst" => Compression::Zstd,
-            _ => Compression::Identity,
-        }
-    }
-
-    /// Returns the ETag suffix for this compression.
-    #[inline]
-    pub fn etag_suffix(self) -> Option<&'static str> {
+    pub(crate) const fn etag_suffix(self) -> Option<&'static str> {
         match self {
-            Compression::Gzip => Some("-gzip"),
-            Compression::Brotli => Some("-br"),
-            Compression::Deflate => Some("-deflate"),
-            Compression::Zstd => Some("-zstd"),
-            Compression::Identity => None,
+            Self::Gzip => Some("-gzip"),
+            Self::Brotli => Some("-br"),
+            Self::Deflate => Some("-deflate"),
+            Self::Zstd => Some("-zstd"),
+            Self::Identity => None,
         }
     }
 }
 
 /// Hard-coded list of non-compressible file extensions
-pub static NON_COMPRESSIBLE_FILE_EXTENSIONS: phf::Set<&'static str> = phf::phf_set! {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static NON_COMPRESSIBLE_FILE_EXTENSIONS: phf::Set<&'static str> = phf::phf_set! {
     "7z",
     "air",
     "amlx",
@@ -223,7 +228,8 @@ pub static NON_COMPRESSIBLE_FILE_EXTENSIONS: phf::Set<&'static str> = phf::phf_s
 
 macro_rules! compress_streaming {
     ($fn_name:ident, $compression:expr) => {
-        pub fn $fn_name(
+        #[expect(clippy::redundant_pub_crate, reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`")]
+        pub(crate) fn $fn_name(
             file: ferron_http::file_descriptor::ReusedFile,
             len: Option<u64>,
         ) -> UnsyncBoxBody<Bytes, std::io::Error> {

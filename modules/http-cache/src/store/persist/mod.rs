@@ -12,5 +12,5 @@
 //!     journal         append-only mutation log since the last compaction
 //! ```
 
-pub(crate) mod record;
-pub(crate) mod writer;
+pub mod record;
+pub mod writer;

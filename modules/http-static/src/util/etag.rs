@@ -1,4 +1,4 @@
-//! ETag construction, parsing, and validation utilities.
+//! `ETag` construction, parsing, and validation utilities.
 
 use std::time::SystemTime;
 
@@ -7,19 +7,22 @@ use http::header::{self, HeaderValue};
 
 use crate::util::compression::COMP_SUFFIXES;
 
-/// Build a header map with ETag and Vary headers.
-pub fn build_etag_header_map(
+/// Build a header map with `ETag` and Vary headers.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_etag_header_map(
     etag: Option<&str>,
     vary: Option<HeaderValue>,
     content_type: Option<&str>,
     cache_control: Option<&str>,
 ) -> http::HeaderMap {
     let mut header_map = http::HeaderMap::new();
-    if let Some(e) = etag {
-        header_map.insert(
-            header::ETAG,
-            HeaderValue::from_str(&construct_etag(e, None, true)).expect("invalid etag header"),
-        );
+    if let Some(etag) =
+        etag.and_then(|e| HeaderValue::from_str(&construct_etag(e, None, true)).ok())
+    {
+        header_map.insert(header::ETAG, etag);
     }
     if let Some(v) = vary {
         header_map.insert(header::VARY, v);
@@ -34,18 +37,22 @@ pub fn build_etag_header_map(
 }
 
 /// Build a header map with Last-Modified and Vary headers.
-pub fn build_last_modified_header_map(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_last_modified_header_map(
     last_modified: Option<&SystemTime>,
     vary: Option<HeaderValue>,
     content_type: Option<&str>,
     cache_control: Option<&str>,
 ) -> http::HeaderMap {
     let mut header_map = http::HeaderMap::new();
-    if let Some(mdate) = last_modified {
-        header_map.insert(
-            header::LAST_MODIFIED,
-            HeaderValue::from_str(&httpdate::fmt_http_date(*mdate)).expect("invalid etag header"),
-        );
+    // An HTTP date is always a valid header value, so `ok()` drops nothing.
+    if let Some(mdate) =
+        last_modified.and_then(|mdate| HeaderValue::from_str(&httpdate::fmt_http_date(*mdate)).ok())
+    {
+        header_map.insert(header::LAST_MODIFIED, mdate);
     }
     if let Some(v) = vary {
         header_map.insert(header::VARY, v);
@@ -59,8 +66,12 @@ pub fn build_last_modified_header_map(
     header_map
 }
 
-/// Split an ETag request header into individual ETags.
-pub fn split_etag_request(etag: &str) -> Vec<String> {
+/// Split an `ETag` request header into individual `ETags`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn split_etag_request(etag: &str) -> Vec<String> {
     let mut is_quote = false;
     let mut result = Vec::new();
     let mut current = String::new();
@@ -90,15 +101,14 @@ pub fn split_etag_request(etag: &str) -> Vec<String> {
     result
 }
 
-/// Extract ETag inner value, optionally handling weak ETags.
+/// Extract `ETag` inner value, optionally handling weak `ETags`.
 ///
 /// Returns `(etag_value, compression_suffix, is_weak)`.
-pub fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<String>, bool)> {
+fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<String>, bool)> {
     let (is_weak, trimmed_raw) = if weak {
-        match input.strip_prefix("W/") {
-            Some(s) => (true, s),
-            None => (false, input),
-        }
+        input
+            .strip_prefix("W/")
+            .map_or((false, input), |s| (true, s))
     } else {
         (false, input)
     };
@@ -109,8 +119,8 @@ pub fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<Str
     }
 
     // Detect compression suffix at the end (e.g. "abc-precompress-br" -> base="abc", suffix="br")
-    for &sfx in COMP_SUFFIXES.iter() {
-        let combined = format!("-{}", sfx);
+    for &sfx in COMP_SUFFIXES {
+        let combined = format!("-{sfx}");
         if trimmed.ends_with(&combined) {
             let mut base = trimmed[..trimmed.len() - combined.len()].to_string();
             // Remove optional "-precompress" marker if present
@@ -129,12 +139,13 @@ pub fn extract_etag_inner(input: &str, weak: bool) -> Option<(String, Option<Str
     Some((trimmed.to_string(), None, is_weak))
 }
 
-/// Construct an ETag string.
-pub fn construct_etag(etag: &str, suffix: Option<&str>, weak: bool) -> String {
-    let inner = match suffix {
-        Some(s) => format!("{etag}-{s}"),
-        None => etag.to_string(),
-    };
+/// Construct an `ETag` string.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn construct_etag(etag: &str, suffix: Option<&str>, weak: bool) -> String {
+    let inner = suffix.map_or_else(|| etag.to_string(), |s| format!("{etag}-{s}"));
     if weak {
         format!("W/\"{inner}\"")
     } else {
@@ -142,13 +153,18 @@ pub fn construct_etag(etag: &str, suffix: Option<&str>, weak: bool) -> String {
     }
 }
 
-/// Check if `If-None-Match` header value matches an ETag.
+/// Check if an `If-None-Match` header value matches an `ETag`.
 ///
-/// The returned value would be `None` if there was no match.
+/// Returns the weak `ETag` a 304 response carries, with the compression
+/// suffix of the matched tag if it had one, or `None` if nothing matches.
 #[inline]
-pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn not_modified_etag(header: &str, etag: &str) -> Option<String> {
     if header == "*" {
-        return Some(None);
+        return Some(construct_etag(etag, None, true));
     }
 
     for tag in split_etag_request(header) {
@@ -158,8 +174,8 @@ pub fn matches_if_none_match(header: &str, etag: &str) -> Option<Option<String>>
                 // for range requests
                 //
                 // And Ferron's static file serving only emits weak ETags...
-
-                return Some(suffix_opt);
+                let suffix = suffix_opt.filter(|suffix| COMP_SUFFIXES.contains(&suffix.as_str()));
+                return Some(construct_etag(etag, suffix.as_deref(), true));
             }
         }
     }
@@ -244,6 +260,20 @@ mod tests {
     }
 
     #[test]
+    fn not_modified_etag_keeps_the_matched_compression_suffix() {
+        assert_eq!(
+            not_modified_etag("W/\"abc-precompress-br\"", "abc").as_deref(),
+            Some("W/\"abc-br\"")
+        );
+        assert_eq!(
+            not_modified_etag("\"x\", W/\"abc\"", "abc").as_deref(),
+            Some("W/\"abc\"")
+        );
+        assert_eq!(not_modified_etag("*", "abc").as_deref(), Some("W/\"abc\""));
+        assert_eq!(not_modified_etag("W/\"abd\"", "abc"), None);
+    }
+
+    #[test]
     fn split_etag_multiple() {
         let tags = split_etag_request("\"abc\", \"def\", \"ghi\"");
         assert_eq!(tags, vec!["abc", "def", "ghi"]);
@@ -265,7 +295,7 @@ mod tests {
     #[test]
     fn split_etag_empty() {
         let tags = split_etag_request("");
-        assert!(tags.is_empty());
+        assert_eq!(tags, [] as [String; 0]);
     }
 
     #[test]

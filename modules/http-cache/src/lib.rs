@@ -1,21 +1,12 @@
 //! HTTP response cache with LSCache-compatible response header controls.
 
-#![cfg_attr(feature = "fuzz", allow(private_interfaces))]
+#![forbid(unsafe_code)]
 
-mod config;
-#[cfg(feature = "fuzz")]
+pub mod config;
 pub mod lscache;
-#[cfg(not(feature = "fuzz"))]
-mod lscache;
-#[cfg(feature = "fuzz")]
 pub mod policy;
-#[cfg(not(feature = "fuzz"))]
-mod policy;
 mod stage;
-#[cfg(feature = "fuzz")]
 pub mod store;
-#[cfg(not(feature = "fuzz"))]
-mod store;
 mod validator;
 
 use std::sync::{Arc, OnceLock};
@@ -341,7 +332,7 @@ pub struct HttpCacheModule {
 
 impl ferron_core::Module for HttpCacheModule {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-cache"
     }
 
@@ -356,7 +347,8 @@ impl ferron_core::Module for HttpCacheModule {
         runtime: &mut ferron_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let persist = self.persist.clone();
-        let _ = SECONDARY_RUNTIME.set(runtime.block_on(async move {
+        // A second start keeps the handle from the first one.
+        let _runtime_already_set = SECONDARY_RUNTIME.set(runtime.block_on(async move {
             // `start` grabs the current tokio handle, which is the secondary
             // runtime while running inside `block_on`.
             persist.start();

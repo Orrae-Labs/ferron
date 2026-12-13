@@ -6,11 +6,6 @@ edition = "2021"
 [dependencies]
 async-trait = "0.1"
 zincio = { version = "0.2.22", default-features = false, features = ["fs"] }
-zincio-http = { version = "0.4.2", default-features = false, features = [
-    "h1",
-    "h2",
-    "h1-zerocopy",
-] }
 ferron-core = { path = "../../core" }
 ferron-compression-dictionary = { path = "../../types/compression-dictionary" }
 ferron-http = { path = "../../types/http", features = ["util"] }
@@ -40,6 +35,14 @@ hex = "0.4.3"
 pin-project-lite = "0.2.17"
 httpdate = "1.0.3"
 
+
+[target.'cfg(unix)'.dependencies]
+# Only the unix zero-copy hookup (`util/zerocopy.rs`) uses it.
+zincio-http = { version = "0.4.2", default-features = false, features = [
+    "h1",
+    "h2",
+    "h1-zerocopy",
+] }
 [dev-dependencies]
 tempfile = "3.27.0"
 

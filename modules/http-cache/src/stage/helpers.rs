@@ -78,19 +78,22 @@ pub(super) fn client_conditionals_indicate_not_modified(
 
 /// Resolve the cache zone ID for a request.
 pub(super) fn resolve_zone_id(
-    hostname: &Option<String>,
+    hostname: Option<&str>,
     config: &CacheConfig,
     configuration: &ferron_core::config::layer::LayeredConfiguration,
 ) -> CacheZoneId {
-    if let Some(ref zone) = config.zone {
-        zone.clone()
-    } else if has_host_max_entries(configuration) {
-        CacheZoneId::Host(hostname.clone().unwrap_or_else(|| "_default".to_string()))
-    } else if crate::config::has_global_zone(configuration) {
-        CacheZoneId::Global
-    } else {
-        CacheZoneId::Host(hostname.clone().unwrap_or_else(|| "_default".to_string()))
-    }
+    config.zone.as_ref().map_or_else(
+        || {
+            if has_host_max_entries(configuration) {
+                CacheZoneId::Host(hostname.unwrap_or("_default").to_string())
+            } else if crate::config::has_global_zone(configuration) {
+                CacheZoneId::Global
+            } else {
+                CacheZoneId::Host(hostname.unwrap_or("_default").to_string())
+            }
+        },
+        std::clone::Clone::clone,
+    )
 }
 
 /// Whether a `X-Purge-Source: propagation` purge proves knowledge of the

@@ -171,7 +171,7 @@ async fn concurrent_misses_coalesce_to_single_upstream_fetch() {
             .entries
             .get(&format!("{base_key}\nscope=public"))
             .expect("expected entry");
-        entry.created_at = Instant::now() - Duration::from_secs(10);
+        entry.created_at = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
         entry.ttl = Duration::from_secs(1);
         store
             .entries
@@ -199,17 +199,7 @@ async fn concurrent_misses_coalesce_to_single_upstream_fetch() {
         handles.push(tokio::spawn(async move {
             let (is_leader, notify) = store.begin_fetch(&base_key);
 
-            #[allow(clippy::needless_return)]
-            if !is_leader {
-                // Follower: wait for leader to complete
-                notify.notified().await;
-                // Re-check cache
-                let LookupOutcome { entry: lookup, .. } =
-                    store.lookup(&base_key, &headers, &cookies, None, &FxHashMap::default());
-                if lookup.is_some() {
-                    return;
-                }
-            } else {
+            if is_leader {
                 // Leader: simulate upstream fetch
                 fetch_count.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -228,6 +218,12 @@ async fn concurrent_misses_coalesce_to_single_upstream_fetch() {
                     &FxHashMap::default(),
                 );
                 store.complete_fetch(&base_key);
+            } else {
+                // Follower: wait for leader to complete
+                notify.notified().await;
+                // Re-check cache
+                let LookupOutcome { entry: _lookup, .. } =
+                    store.lookup(&base_key, &headers, &cookies, None, &FxHashMap::default());
             }
         }));
     }
@@ -273,7 +269,7 @@ async fn follower_gets_cached_response_after_leader_stores() {
             .entries
             .get(&format!("{base_key}\nscope=public"))
             .expect("expected entry");
-        entry.created_at = Instant::now() - Duration::from_secs(10);
+        entry.created_at = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
         entry.ttl = Duration::from_secs(1);
         store
             .entries
@@ -348,7 +344,7 @@ async fn leader_non_cacheable_wakes_followers_without_cached_entry() {
             .entries
             .get(&format!("{base_key}\nscope=public"))
             .expect("expected entry");
-        entry.created_at = Instant::now() - Duration::from_secs(10);
+        entry.created_at = Instant::now().checked_sub(Duration::from_secs(10)).unwrap();
         entry.ttl = Duration::from_secs(1);
         store
             .entries

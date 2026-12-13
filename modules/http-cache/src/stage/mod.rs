@@ -33,13 +33,13 @@ use crate::store::{CacheStore, LookupEntry, StoreStats};
 
 use self::helpers::active_config_generation;
 
-pub(super) struct RequestStateKey;
+struct RequestStateKey;
 
 impl TypeMapKey for RequestStateKey {
     type Value = RequestState;
 }
 
-pub(super) struct RequestState {
+struct RequestState {
     config: Arc<CacheConfig>,
     zone_id: CacheZoneId,
     base_key: String,
@@ -57,8 +57,7 @@ pub(super) struct RequestState {
     _inflight_guard: Option<InflightGuard>,
 }
 
-#[allow(dead_code)]
-pub(super) enum LookupResult {
+enum LookupResult {
     Hit,
     StaleWhileRevalidate {
         entry: Box<LookupEntry>,
@@ -82,7 +81,7 @@ pub(super) enum LookupResult {
 }
 
 /// RAII guard that calls `complete_fetch` when dropped, notifying coalesced waiters.
-pub(super) struct InflightGuard {
+struct InflightGuard {
     store: Arc<CacheStore>,
     cache_key: String,
 }
@@ -152,16 +151,20 @@ impl HttpCacheStage {
 
     /// Get or create a `CacheStore` for the given zone, updating `max_entries`
     /// only when the configuration generation changes (not on every request).
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
     async fn get_or_create_zone(
         &self,
         zone_id: &CacheZoneId,
         configuration: &ferron_core::config::layer::LayeredConfiguration,
     ) -> Arc<CacheStore> {
-        let store_ent = if let Some(e) = self.zones.get(zone_id) {
-            e
+        let store = if let Some(e) = self.zones.get(zone_id) {
+            Arc::clone(&e)
         } else {
             match self.zones.entry(zone_id.clone()) {
-                dashmap::Entry::Occupied(oe) => oe.into_ref().downgrade(),
+                dashmap::Entry::Occupied(oe) => Arc::clone(oe.get()),
                 dashmap::Entry::Vacant(ve) => {
                     let persist_config = resolve_persist_config(zone_id, configuration);
                     let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
@@ -180,13 +183,12 @@ impl HttpCacheStage {
                         );
                         store.attach_persistence(persist);
                     }
-                    let inserted = ve.insert(store);
+                    let inserted = Arc::clone(&ve.insert(store));
                     inserted.ensure_cleanup_task();
-                    inserted.downgrade()
+                    inserted
                 }
             }
         };
-        let store = store_ent.clone();
         if !store.is_cleanup_active() {
             store.ensure_cleanup_task();
         }
@@ -204,8 +206,7 @@ impl HttpCacheStage {
                     crate::config::parse_global_zone_max_entries(configuration, name)
                         .unwrap_or(crate::config::DEFAULT_MAX_CACHE_ENTRIES)
                 }
-                CacheZoneId::Global => parse_max_entries(configuration),
-                CacheZoneId::Host(_) => parse_max_entries(configuration),
+                CacheZoneId::Global | CacheZoneId::Host(_) => parse_max_entries(configuration),
             };
             store.set_max_entries(new_max);
             self.zone_generations
@@ -221,6 +222,10 @@ impl HttpCacheStage {
     }
 
     /// Replay a zone's snapshot and journal into a freshly created store.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
     async fn restore_zone_from_disk(&self, store: &Arc<CacheStore>, label: &str, zone_dir: &Path) {
         let stats = restore_zone(
             zone_dir,
@@ -307,7 +312,7 @@ impl Default for HttpCacheStage {
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpCacheStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "cache"
     }
 

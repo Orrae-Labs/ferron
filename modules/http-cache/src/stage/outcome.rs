@@ -45,27 +45,53 @@ pub(super) struct CacheOutcome<'a> {
     pub(super) metric_result: Option<&'static str>,
 }
 
+impl<'a> CacheOutcome<'a> {
+    /// An outcome with only its result, zone, and key; every other field is
+    /// unset.
+    pub(super) const fn new(result: &'static str, zone_id: &'a CacheZoneId, key: &'a str) -> Self {
+        Self {
+            result,
+            zone_id,
+            key,
+            scope: None,
+            items: None,
+            stored: None,
+            evictions: None,
+            detail: None,
+            key_uri: None,
+            key_method: None,
+            bypass_reason: None,
+            evaluated_cookies: None,
+            coalesced_wait_ms: None,
+            mark_uncoalesced: false,
+            metric_result: None,
+        }
+    }
+}
+
 /// Report a cache outcome: metrics first, then span attributes, then
 /// access-log fields.
 #[inline]
-pub(super) fn report(ctx: &mut HttpContext, outcome: CacheOutcome<'_>) {
+pub(super) fn report(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
+    emit_outcome_metrics(ctx, outcome);
+    record_outcome_span_attributes(ctx, outcome);
+    record_outcome_access_log_fields(ctx, outcome);
+}
+
+/// Emits the eviction, store, and request metrics for an outcome.
+fn emit_outcome_metrics(ctx: &HttpContext, outcome: &CacheOutcome<'_>) {
     let CacheOutcome {
         result,
         zone_id,
-        key,
         scope,
         items,
         stored,
         evictions,
         detail,
-        key_uri,
-        key_method,
         bypass_reason,
-        evaluated_cookies,
-        coalesced_wait_ms,
-        mark_uncoalesced,
         metric_result,
-    } = outcome;
+        ..
+    } = *outcome;
 
     let metric_result = metric_result.unwrap_or(result);
 
@@ -90,6 +116,21 @@ pub(super) fn report(ctx: &mut HttpContext, outcome: CacheOutcome<'_>) {
         };
         emit_request_metric(ctx, zone_id, metric_result, scope, items, metric_reason);
     }
+}
+
+/// Records an outcome in the request span.
+fn record_outcome_span_attributes(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
+    let CacheOutcome {
+        result,
+        zone_id,
+        scope,
+        detail,
+        key_uri,
+        key_method,
+        bypass_reason,
+        evaluated_cookies,
+        ..
+    } = *outcome;
 
     let sa = ctx.get_span_attributes();
     sa.insert(
@@ -136,6 +177,20 @@ pub(super) fn report(ctx: &mut HttpContext, outcome: CacheOutcome<'_>) {
             TraceAttributeValue::String(cookies.join(";")),
         );
     }
+}
+
+/// Records an outcome in the access log fields.
+fn record_outcome_access_log_fields(ctx: &mut HttpContext, outcome: &CacheOutcome<'_>) {
+    let CacheOutcome {
+        result,
+        zone_id,
+        key,
+        detail,
+        bypass_reason,
+        coalesced_wait_ms,
+        mark_uncoalesced,
+        ..
+    } = *outcome;
 
     let log_fields = custom_access_log_fields(ctx);
     log_fields.insert(
@@ -263,7 +318,7 @@ pub(super) fn emit_store_metric(
             ),
             (
                 "http.response.status_code",
-                MetricAttributeValue::I64(status_code as i64),
+                MetricAttributeValue::I64(i64::from(status_code)),
             ),
         ],
         ty: MetricType::Counter,
@@ -339,7 +394,9 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                 ),
                 (
                     "eviction.count",
-                    LogAttributeValue::I64(stats.expired_evictions as i64),
+                    LogAttributeValue::I64(
+                        i64::try_from(stats.expired_evictions).unwrap_or(i64::MAX),
+                    ),
                 ),
                 (
                     "ferron.cache.zone",
@@ -384,7 +441,7 @@ pub(super) fn emit_eviction_metrics(ctx: &HttpContext, zone_id: &CacheZoneId, st
                 ),
                 (
                     "eviction.count",
-                    LogAttributeValue::I64(stats.size_evictions as i64),
+                    LogAttributeValue::I64(i64::try_from(stats.size_evictions).unwrap_or(i64::MAX)),
                 ),
                 (
                     "ferron.cache.zone",

@@ -20,7 +20,7 @@ pub struct VaryRule {
     pub cookie_names: Vec<String>,
     pub value: Option<String>,
     /// When true (set from `X-LiteSpeed-Cache-Control: no-vary`), request
-    /// cookies starting with a [`crate::lscache::DEFAULT_VARY_COOKIE_PREFIXES`]
+    /// cookies starting with a `DEFAULT_VARY_COOKIE_PREFIXES`
     /// prefix are not part of the cache key. Defaults to false so that the
     /// automatic vary cookies apply.
     pub no_vary: bool,
@@ -32,7 +32,7 @@ pub struct StoredVariant {
     pub vary: VaryRule,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredEntry {
     pub scope: CacheScope,
     pub base_key: String,

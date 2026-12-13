@@ -9,9 +9,9 @@ use ferron_core::config::parse_duration;
 use ferron_core::config::ServerConfigurationBlock;
 
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 1024;
-pub const DEFAULT_MAX_CACHE_RESPONSE_SIZE: usize = 2 * 1024 * 1024;
-pub const DEFAULT_COALESCE_TIMEOUT_SECS: u64 = 5;
-pub const DEFAULT_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_MAX_CACHE_RESPONSE_SIZE: usize = 2 * 1024 * 1024;
+const DEFAULT_COALESCE_TIMEOUT_SECS: u64 = 5;
+const DEFAULT_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
 pub const MIN_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Identifies which cache store a request belongs to.
@@ -30,11 +30,12 @@ pub enum CacheZoneId {
 
 impl CacheZoneId {
     /// Return a stable string label for use in metric attributes.
-    pub fn label(&self) -> &str {
+    #[must_use]
+    pub const fn label(&self) -> &str {
         match self {
-            CacheZoneId::Global => "global",
-            CacheZoneId::Named(name) => name.as_str(),
-            CacheZoneId::Host(host) => host.as_str(),
+            Self::Global => "global",
+            Self::Named(name) => name.as_str(),
+            Self::Host(host) => host.as_str(),
         }
     }
 }
@@ -55,6 +56,10 @@ pub struct PurgePropagationConfig {
 }
 
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent on/off directive; no combination is invalid, so there is no state to model as an enum"
+)]
 pub struct CacheConfig {
     pub enabled: bool,
     pub max_response_size: usize,
@@ -101,6 +106,7 @@ impl Default for CacheConfig {
     }
 }
 
+#[must_use]
 pub fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
     let enabled = parse_cache_enabled(configuration);
     let max_response_size = get_nested_non_negative_usize(
@@ -117,11 +123,11 @@ pub fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
     let enable_stale_while_revalidate =
         get_nested_bool(configuration, "enable_stale_while_revalidate", true);
     let enable_stale_if_error = get_nested_bool(configuration, "enable_stale_if_error", true);
-    let coalesce_timeout = std::time::Duration::from_secs(get_nested_non_negative_usize(
+    let coalesce_timeout = std::time::Duration::from_secs(get_nested_non_negative_u64(
         configuration,
         "coalesce_timeout",
-        DEFAULT_COALESCE_TIMEOUT_SECS as usize,
-    ) as u64);
+        DEFAULT_COALESCE_TIMEOUT_SECS,
+    ));
 
     let vary_headers = collect_header_names(configuration, "vary");
     let vary_cookies = collect_string_values(configuration, "vary_cookies");
@@ -151,6 +157,7 @@ pub fn parse_cache_config(configuration: &LayeredConfiguration) -> CacheConfig {
 }
 
 #[inline]
+#[must_use]
 pub fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
     get_nested_non_negative_usize(configuration, "max_entries", DEFAULT_MAX_CACHE_ENTRIES)
 }
@@ -162,6 +169,7 @@ pub fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
 /// chain (the matched host plus nested `location`/`if` layers), excluding
 /// both less-specific hosts and global scope, using `get_host_chain_entries`.
 #[inline]
+#[must_use]
 pub fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_host_chain_entries("cache") {
         if let Some(children) = &entry.children {
@@ -175,7 +183,11 @@ pub fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool {
 
 fn parse_cache_enabled(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_entries("cache", true) {
-        if let Some(value) = entry.args.first().and_then(|value| value.as_boolean()) {
+        if let Some(value) = entry
+            .args
+            .first()
+            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+        {
             return value;
         }
 
@@ -199,9 +211,28 @@ fn get_nested_non_negative_usize(
     default: usize,
 ) -> usize {
     find_nested_value(configuration, directive)
-        .and_then(|value| value.as_number())
-        .map(|value| value.max(0) as usize)
-        .unwrap_or(default)
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .map_or(default, non_negative_usize)
+}
+
+fn get_nested_non_negative_u64(
+    configuration: &LayeredConfiguration,
+    directive: &str,
+    default: u64,
+) -> u64 {
+    find_nested_value(configuration, directive)
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .map_or(default, |value| u64::try_from(value).unwrap_or(0))
+}
+
+/// A configured count as `usize`: negative values become 0, and values
+/// too large for the target saturate.
+fn non_negative_usize(value: i64) -> usize {
+    if value < 0 {
+        0
+    } else {
+        usize::try_from(value).unwrap_or(usize::MAX)
+    }
 }
 
 fn get_nested_bool(configuration: &LayeredConfiguration, directive: &str, default: bool) -> bool {
@@ -213,7 +244,7 @@ fn get_nested_bool(configuration: &LayeredConfiguration, directive: &str, defaul
                     entry
                         .args
                         .first()
-                        .and_then(|value| value.as_boolean())
+                        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
                         .unwrap_or(true)
                 })
             })
@@ -314,7 +345,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let shared_secret = block
         .directives
@@ -322,7 +353,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let node_id = block
         .directives
@@ -330,7 +361,7 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
         .and_then(|entries| entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|value| value.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     PurgePropagationConfig {
         control_plane_url,
@@ -360,6 +391,7 @@ fn parse_zone_name(configuration: &LayeredConfiguration) -> Option<CacheZoneId> 
 ///
 /// Looks for `zone "name" { max_entries = N }` inside the global cache block.
 /// Returns `Some(max_entries)` if the zone is defined, `None` otherwise.
+#[must_use]
 pub fn parse_global_zone_max_entries(
     configuration: &LayeredConfiguration,
     zone_name: &str,
@@ -381,7 +413,7 @@ pub fn parse_global_zone_max_entries(
                                 if let Some(entry) = max_entries_entries.first() {
                                     if let Some(value) = entry.args.first() {
                                         if let Some(n) = value.as_number() {
-                                            return Some(n.max(0) as usize);
+                                            return Some(non_negative_usize(n));
                                         }
                                     }
                                 }
@@ -400,6 +432,7 @@ pub fn parse_global_zone_max_entries(
 /// A global zone exists when the global `cache` block contains `max_entries`
 /// but does NOT contain any explicit `zone` blocks. In this case, all hosts
 /// without an explicit `zone` directive share the global cache store.
+#[must_use]
 pub fn has_global_zone(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_entries("cache", true) {
         if let Some(children) = &entry.children {
@@ -446,6 +479,7 @@ impl Default for PersistConfig {
 /// 3. The global `cache` block.
 ///
 /// Durations below `MIN_PERSIST_INTERVAL` are clamped up to it.
+#[must_use]
 pub fn resolve_persist_config(
     zone: &CacheZoneId,
     configuration: &LayeredConfiguration,
@@ -506,9 +540,9 @@ pub fn resolve_persist_config(
 }
 
 /// The `cache` blocks declared by a single configuration layer.
-fn cache_block_children<'a>(
-    layer: &'a ServerConfigurationBlock,
-) -> impl Iterator<Item = &'a ServerConfigurationBlock> + 'a {
+fn cache_block_children(
+    layer: &ServerConfigurationBlock,
+) -> impl Iterator<Item = &ServerConfigurationBlock> + '_ {
     layer
         .directives
         .get("cache")
@@ -572,6 +606,6 @@ fn block_persist_private(block: &ServerConfigurationBlock) -> Option<bool> {
         .first()?
         .args
         .first()
-        .and_then(|value| value.as_boolean())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
         .or(Some(true))
 }

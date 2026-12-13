@@ -204,7 +204,7 @@ fn client_conditionals_if_modified_since() {
 
 #[test]
 fn report_emits_exactly_one_request_metric_per_outcome() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     use ferron_observability::{Event, EventSink, MetricAttributeValue, MetricEvent};
 
@@ -212,7 +212,7 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
     struct CapturingSink(Mutex<Vec<Event>>);
     impl EventSink for CapturingSink {
         fn emit(&self, event: Event) {
-            self.0.lock().unwrap().push(event);
+            self.0.lock().push(event);
         }
     }
 
@@ -225,31 +225,22 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
 
         report(
             &mut ctx,
-            CacheOutcome {
-                result,
-                zone_id: &zone,
-                key: "https://example.com/metric",
-                scope: None,
+            &CacheOutcome {
                 items: Some(7),
-                stored: None,
-                evictions: None,
-                detail: None,
-                key_uri: None,
-                key_method: None,
-                bypass_reason: None,
-                evaluated_cookies: None,
-                coalesced_wait_ms: None,
                 mark_uncoalesced: true,
-                metric_result: None,
+                ..CacheOutcome::new(result, &zone, "https://example.com/metric")
             },
         );
 
-        let events = sink.0.lock().unwrap();
+        let events = std::mem::take(&mut *sink.0.lock());
         let request_metrics: Vec<&MetricEvent> = events
             .iter()
-            .filter_map(|event| match event {
-                Event::Metric(metric) if metric.name == "ferron.cache.requests" => Some(metric),
-                _ => None,
+            .filter_map(|event| {
+                if let Event::Metric(metric) = event {
+                    (metric.name == "ferron.cache.requests").then_some(metric)
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(
@@ -270,7 +261,7 @@ fn report_emits_exactly_one_request_metric_per_outcome() {
 
 #[test]
 fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     use ferron_observability::{Event, EventSink, MetricAttributeValue};
 
@@ -278,7 +269,7 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
     struct CapturingSink(Mutex<Vec<Event>>);
     impl EventSink for CapturingSink {
         fn emit(&self, event: Event) {
-            self.0.lock().unwrap().push(event);
+            self.0.lock().push(event);
         }
     }
 
@@ -291,30 +282,22 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
         ctx.events.add_sink(sink.clone());
         report(
             &mut ctx,
-            CacheOutcome {
-                result: "miss",
-                zone_id: &zone,
-                key: "https://example.com/metric-reason-miss",
-                scope: None,
+            &CacheOutcome {
                 items: Some(1),
-                stored: None,
-                evictions: None,
                 detail: Some("not-cacheable"),
-                key_uri: None,
-                key_method: None,
-                bypass_reason: None,
-                evaluated_cookies: None,
-                coalesced_wait_ms: None,
                 mark_uncoalesced: true,
-                metric_result: None,
+                ..CacheOutcome::new("miss", &zone, "https://example.com/metric-reason-miss")
             },
         );
-        let events = sink.0.lock().unwrap();
+        let events = std::mem::take(&mut *sink.0.lock());
         let metric = events
             .iter()
-            .find_map(|event| match event {
-                Event::Metric(metric) if metric.name == "ferron.cache.requests" => Some(metric),
-                _ => None,
+            .find_map(|event| {
+                if let Event::Metric(metric) = event {
+                    (metric.name == "ferron.cache.requests").then_some(metric)
+                } else {
+                    None
+                }
             })
             .expect("request metric must be emitted");
         let has_reason = metric.attributes.iter().any(|(key, value)| {
@@ -331,30 +314,21 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
         ctx.events.add_sink(sink.clone());
         report(
             &mut ctx,
-            CacheOutcome {
-                result: "hit",
-                zone_id: &zone,
-                key: "https://example.com/metric-reason-hit",
-                scope: None,
+            &CacheOutcome {
                 items: Some(1),
-                stored: None,
-                evictions: None,
-                detail: None,
-                key_uri: None,
-                key_method: None,
-                bypass_reason: None,
-                evaluated_cookies: None,
-                coalesced_wait_ms: None,
                 mark_uncoalesced: true,
-                metric_result: None,
+                ..CacheOutcome::new("hit", &zone, "https://example.com/metric-reason-hit")
             },
         );
-        let events = sink.0.lock().unwrap();
+        let events = std::mem::take(&mut *sink.0.lock());
         let metric = events
             .iter()
-            .find_map(|event| match event {
-                Event::Metric(metric) if metric.name == "ferron.cache.requests" => Some(metric),
-                _ => None,
+            .find_map(|event| {
+                if let Event::Metric(metric) = event {
+                    (metric.name == "ferron.cache.requests").then_some(metric)
+                } else {
+                    None
+                }
             })
             .expect("request metric must be emitted");
         let has_reason = metric
@@ -374,22 +348,12 @@ fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
 
     report(
         &mut ctx,
-        CacheOutcome {
-            result: "miss",
-            zone_id: &zone,
-            key: "https://example.com/reason",
-            scope: None,
+        &CacheOutcome {
             items: Some(3),
-            stored: None,
-            evictions: None,
             detail: Some("not-cacheable"),
-            key_uri: None,
-            key_method: None,
             bypass_reason: Some("request-only-if-cached"),
-            evaluated_cookies: None,
-            coalesced_wait_ms: None,
             mark_uncoalesced: true,
-            metric_result: None,
+            ..CacheOutcome::new("miss", &zone, "https://example.com/reason")
         },
     );
 
@@ -415,22 +379,10 @@ fn report_omits_detail_and_bypass_reason_fields_when_absent() {
 
     report(
         &mut ctx,
-        CacheOutcome {
-            result: "hit",
-            zone_id: &zone,
-            key: "https://example.com/no-reason",
-            scope: None,
+        &CacheOutcome {
             items: Some(3),
-            stored: None,
-            evictions: None,
-            detail: None,
-            key_uri: None,
-            key_method: None,
-            bypass_reason: None,
-            evaluated_cookies: None,
-            coalesced_wait_ms: None,
             mark_uncoalesced: true,
-            metric_result: None,
+            ..CacheOutcome::new("hit", &zone, "https://example.com/no-reason")
         },
     );
 
@@ -552,7 +504,7 @@ fn cache_key_fingerprint_does_not_leak_query_string() {
     let key = format!(
         "https://example.com/very/long/path/{}/search?token=super-secret&page={}",
         "x".repeat(80),
-        123456789,
+        123_456_789,
     );
     let fingerprint = cache_key_fingerprint(&key);
     assert!(
@@ -624,7 +576,7 @@ fn purge_reports_purged_and_remaining_entry_counts() {
     use crate::policy::CacheScope;
     use crate::store::{CacheStore, StoredEntry};
 
-    let mut ctx = test_context("/purge/me");
+    let ctx = test_context("/purge/me");
     let store = CacheStore::new(100);
 
     let entry = StoredEntry {
@@ -658,8 +610,8 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         entry.clone(),
         None,
         &http::HeaderMap::new(),
-        &Default::default(),
-        &Default::default(),
+        &AHashMap::default(),
+        &rustc_hash::FxHashMap::default(),
     );
 
     let second = StoredEntry {
@@ -671,8 +623,8 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         second,
         None,
         &http::HeaderMap::new(),
-        &Default::default(),
-        &Default::default(),
+        &AHashMap::default(),
+        &rustc_hash::FxHashMap::default(),
     );
 
     let operations = vec![PurgeOperation {
@@ -681,14 +633,13 @@ fn purge_reports_purged_and_remaining_entry_counts() {
         stale: false,
     }];
     let stats = super::purge::purge(
-        &mut ctx,
+        &ctx,
         &CacheZoneId::Host("example.com".to_string()),
         &store,
         &operations,
         None,
         Some("example.com"),
-        false,
-        &crate::config::PurgePropagationConfig::default(),
+        None,
     );
 
     assert_eq!(stats.purged, 1);
@@ -798,7 +749,10 @@ fn coalesce_timeout_defaults_and_parses() {
             inner_directives.insert(
                 "coalesce_timeout".to_string(),
                 vec![ServerConfigurationDirectiveEntry {
-                    args: vec![ServerConfigurationValue::Number(secs as i64, None)],
+                    args: vec![ServerConfigurationValue::Number(
+                        i64::try_from(secs).unwrap(),
+                        None,
+                    )],
                     children: None,
                     span: None,
                 }],
@@ -857,7 +811,7 @@ fn config_cache_is_keyed_per_host_and_cleared_on_reload() {
     fn layered_config(max_response_size: u64) -> LayeredConfiguration {
         let entry = ServerConfigurationDirectiveEntry {
             args: vec![ServerConfigurationValue::Number(
-                max_response_size as i64,
+                i64::try_from(max_response_size).unwrap(),
                 None,
             )],
             children: None,

@@ -14,17 +14,18 @@ pub const LS_COOKIE: HeaderName = HeaderName::from_static("lsc-cookie");
 
 /// Request cookie name prefixes that are always part of the cache key.
 ///
-/// LiteSpeed servers recognize any cookie starting with `_lscache_vary` as a
+/// `LiteSpeed` servers recognize any cookie starting with `_lscache_vary` as a
 /// vary cookie without explicit configuration. The `_litespeed_vary` prefix is
 /// accepted as an alias for the same behavior.
-pub const DEFAULT_VARY_COOKIE_PREFIXES: &[&str] = &["_lscache_vary", "_litespeed_vary"];
+const DEFAULT_VARY_COOKIE_PREFIXES: &[&str] = &["_lscache_vary", "_litespeed_vary"];
 
 /// Whether a request cookie name is an automatic vary cookie.
 ///
 /// Matching is case-sensitive: cookie names are case-sensitive per RFC 6265
-/// section 4.1.2, and LiteSpeed matches the documented `_lscache_vary` prefix
+/// section 4.1.2, and `LiteSpeed` matches the documented `_lscache_vary` prefix
 /// literally.
 #[inline]
+#[must_use]
 pub fn is_default_vary_cookie_name(name: &str) -> bool {
     DEFAULT_VARY_COOKIE_PREFIXES
         .iter()
@@ -32,6 +33,10 @@ pub fn is_default_vary_cookie_name(name: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool records whether one header directive was present; directives combine freely, so there is no state to model as an enum"
+)]
 pub struct LiteSpeedCacheControl {
     pub public: bool,
     pub private: bool,
@@ -48,7 +53,7 @@ pub struct LiteSpeedVary {
     pub cookies: Vec<String>,
     /// Request variable named by `X-LiteSpeed-Vary: value=<name>`.
     ///
-    /// Like LiteSpeed's vary environment value, this is a single dimension
+    /// Like `LiteSpeed`'s vary environment value, this is a single dimension
     /// (last `value=` wins) resolved per request from `set_var` variables:
     /// the request's cache key embeds the variable's current value (empty
     /// when unset), so e.g. `value=device_class` partitions mobile and
@@ -110,10 +115,12 @@ fn litespeed_seconds(value: &[u8]) -> Option<Duration> {
     ferron_http::cache_control::delta_seconds(value).map(Duration::from_secs)
 }
 
-/// Parses `X-LiteSpeed-Cache-Control`. Directive names are case-insensitive,
-/// as in `LiteSpeed`'s own parser (`strncasecmp` in `OpenLiteSpeed`'s
+/// Parses `X-LiteSpeed-Cache-Control`.
+///
+/// Directive names are case-insensitive, as in `LiteSpeed`'s own parser (`strncasecmp` in `OpenLiteSpeed`'s
 /// `CacheCtrl::parse`); unlike it, a name must match whole, so
 /// `no-cache-x` is not `no-cache`.
+#[must_use]
 pub fn parse_litespeed_cache_control(headers: &HeaderMap) -> Option<LiteSpeedCacheControl> {
     let mut parsed = LiteSpeedCacheControl::default();
 
@@ -177,6 +184,7 @@ impl LiteSpeedCacheControl {
     }
 }
 
+#[must_use]
 pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
     let mut vary = LiteSpeedVary::default();
 
@@ -200,16 +208,17 @@ pub fn parse_litespeed_vary(headers: &HeaderMap) -> LiteSpeedVary {
     vary
 }
 
+#[must_use]
 pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> Vec<ScopedTag> {
     let mut tags = Vec::new();
 
     for value in headers.get_all(&LS_TAG) {
         for token in litespeed_text_elements(value.as_bytes(), b',') {
-            let (scope, name) = if let Some(name) = token.strip_prefix("public:") {
-                (CacheScope::Public, name.trim())
-            } else {
-                (response_scope, token)
-            };
+            let (scope, name) = token
+                .strip_prefix("public:")
+                .map_or((response_scope, token), |name| {
+                    (CacheScope::Public, name.trim())
+                });
 
             if !name.is_empty()
                 && !tags
@@ -227,6 +236,7 @@ pub fn parse_litespeed_tags(headers: &HeaderMap, response_scope: CacheScope) -> 
     tags
 }
 
+#[must_use]
 pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
     let mut operations = Vec::new();
 
@@ -247,13 +257,15 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
                         let (token, stale_postfix) = token
                             .strip_suffix("~s")
                             .map_or((token, false), |t| (t, true));
-                        let selector = if let Some(tag) = token.strip_prefix("tag=") {
-                            PurgeSelector::Tag(tag.trim().to_string())
-                        } else if let Some(url) = token.strip_prefix("url=") {
-                            PurgeSelector::Url(url.trim().to_string())
-                        } else {
-                            PurgeSelector::Tag(token.to_string())
-                        };
+                        let selector = token.strip_prefix("tag=").map_or_else(
+                            || {
+                                token.strip_prefix("url=").map_or_else(
+                                    || PurgeSelector::Tag(token.to_string()),
+                                    |url| PurgeSelector::Url(url.trim().to_string()),
+                                )
+                            },
+                            |tag| PurgeSelector::Tag(tag.trim().to_string()),
+                        );
                         if stale_postfix {
                             stale_selectors.push(selector);
                         } else {
@@ -284,6 +296,7 @@ pub fn parse_litespeed_purge(headers: &HeaderMap) -> Vec<PurgeOperation> {
 }
 
 #[inline]
+#[must_use]
 pub fn collect_lsc_cookies(headers: &HeaderMap) -> Vec<HeaderValue> {
     headers.get_all(&LS_COOKIE).iter().cloned().collect()
 }
@@ -465,7 +478,9 @@ mod tests {
         assert_eq!(purge[0].selectors.len(), 1);
         match &purge[0].selectors[0] {
             PurgeSelector::Tag(t) => assert_eq!(t, "some-unknown-token"),
-            _ => panic!("expected Tag selector for bare token"),
+            PurgeSelector::All | PurgeSelector::Url(_) | PurgeSelector::UrlPath(_) => {
+                panic!("expected Tag selector for bare token")
+            }
         }
     }
 
@@ -518,7 +533,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(&LS_VARY, HeaderValue::from_static("cookie="));
         let vary = parse_litespeed_vary(&headers);
-        assert!(vary.cookies.is_empty());
+        assert_eq!(vary.cookies, [] as [String; 0]);
     }
 
     #[test]

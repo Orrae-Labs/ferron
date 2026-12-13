@@ -38,7 +38,7 @@ impl TempDir {
             DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&path).unwrap();
-        TempDir(path)
+        Self(path)
     }
 
     fn path(&self) -> &PathBuf {
@@ -48,7 +48,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _removal = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -75,6 +75,10 @@ fn attached_store(max_entries: usize, dir: PathBuf) -> (Arc<CacheStore>, Arc<Zon
     (store, persist)
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the restore future is `Send` exactly when its callbacks are; this test helper awaits it in place"
+)]
 async fn restore_into(store: &Arc<CacheStore>, dir: &Path) {
     let stats = restore_zone(
         dir,
@@ -128,7 +132,7 @@ fn round_trip_restores_inserted_entries() {
 /// Re-frame a current `Put` with the legacy kind byte, as a release before
 /// the policy fixes wrote it: without the trailing `Authorization` byte.
 fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
-    let mut blob = encode_put(key, entry);
+    let mut blob = encode_put(key, entry).unwrap();
     blob.truncate(blob.len() - 1);
     let total_len = u32::try_from(blob.len() - 4).unwrap();
     blob[0..4].copy_from_slice(&total_len.to_be_bytes());
@@ -180,7 +184,7 @@ fn entries_from_an_older_cache_policy_are_not_restored() {
                 if key.contains("/old") {
                     snapshot.extend(legacy_put(&key, &entry));
                 } else {
-                    snapshot.extend(encode_put(&key, &entry));
+                    snapshot.extend(encode_put(&key, &entry).unwrap());
                     if key.contains("/replaced") {
                         journal.extend(legacy_put(&key, &entry));
                     }
@@ -265,7 +269,7 @@ fn purge_persists_tombstone() {
                 lookup.is_none(),
                 "tombstone must suppress the restored entry"
             );
-        })
+        });
 }
 
 #[test]
@@ -318,7 +322,7 @@ fn eviction_at_capacity_records_delete() {
                 &FxHashMap::default(),
             );
             assert!(b.is_some(), "live entry must be restored");
-        })
+        });
 }
 
 #[test]
@@ -330,7 +334,9 @@ fn restore_entry_drops_expired() {
         "stale",
         VaryRule::default(),
     );
-    entry.created_at = Instant::now() - Duration::from_secs(120);
+    entry.created_at = Instant::now()
+        .checked_sub(Duration::from_secs(120))
+        .unwrap();
     entry.ttl = Duration::from_secs(60);
     entry.stale_while_revalidate = None;
 
@@ -495,7 +501,7 @@ fn public_entry() -> StoredEntry {
     StoredEntry {
         scope: CacheScope::Public,
         base_key: "https://example.com/page".to_string(),
-        vary: Default::default(),
+        vary: VaryRule::default(),
         status: http::StatusCode::OK,
         headers: std::sync::Arc::new(headers),
         body: Some(Bytes::from_static(b"body")),
@@ -550,15 +556,15 @@ fn journal_roundtrip_in_order() {
 
     let records = decode_file(&zone.journal_path());
     assert_eq!(records.len(), 3);
-    match &records[0] {
-        DecodedRecord::Put { key, .. } => assert_eq!(key, "k1"),
-        _ => panic!("expected Put"),
-    }
+    let DecodedRecord::Put { key, .. } = &records[0] else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k1");
     assert_eq!(records[1], DecodedRecord::Delete { key: "k2".into() });
-    match &records[2] {
-        DecodedRecord::Put { key, .. } => assert_eq!(key, "k3"),
-        _ => panic!("expected Put"),
-    }
+    let DecodedRecord::Put { key, .. } = &records[2] else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k3");
 }
 
 #[test]
@@ -588,14 +594,14 @@ fn append_across_reopen() {
 
     let records = decode_file(&zone.journal_path());
     assert_eq!(records.len(), 2);
-    match &records[0] {
-        DecodedRecord::Put { key, .. } => assert_eq!(key, "k1"),
-        _ => panic!("expected Put"),
-    }
-    match &records[1] {
-        DecodedRecord::Put { key, .. } => assert_eq!(key, "k2"),
-        _ => panic!("expected Put"),
-    }
+    let DecodedRecord::Put { key, .. } = &records[0] else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k1");
+    let DecodedRecord::Put { key, .. } = &records[1] else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k2");
 }
 
 #[test]
@@ -640,16 +646,15 @@ fn private_entries_filtered() {
     zone.record_put("k2", &entry);
     zone.flush_all_sync().unwrap();
     let records = decode_file(&zone.journal_path());
-    match records.last().unwrap() {
-        DecodedRecord::Put {
-            key,
-            entry: decoded,
-        } => {
-            assert_eq!(key, "k2");
-            assert_eq!(decoded.scope, CacheScope::Private);
-        }
-        _ => panic!("expected Put"),
-    }
+    let DecodedRecord::Put {
+        key,
+        entry: decoded,
+    } = records.last().unwrap()
+    else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k2");
+    assert_eq!(decoded.scope, CacheScope::Private);
 }
 
 #[test]
@@ -830,17 +835,17 @@ fn compact_writes_snapshot_and_truncates_journal() {
         .collect();
     snapshot_keys.sort();
     assert_eq!(snapshot_keys, vec!["k1", "k2"]);
-    assert!(decode_file(&zone.journal_path()).is_empty());
+    assert_eq!(decode_file(&zone.journal_path()), [] as [DecodedRecord; 0]);
 
     // Appends continue in the truncated journal.
     zone.record_put("k4", &public_entry());
     zone.flush_all_sync().unwrap();
     let journal = decode_file(&zone.journal_path());
     assert_eq!(journal.len(), 1);
-    match &journal[0] {
-        DecodedRecord::Put { key, .. } => assert_eq!(key, "k4"),
-        _ => panic!("expected Put"),
-    }
+    let DecodedRecord::Put { key, .. } = &journal[0] else {
+        panic!("expected Put");
+    };
+    assert_eq!(key, "k4");
 }
 
 #[test]
@@ -865,16 +870,16 @@ fn compact_without_source_is_noop() {
 #[test]
 fn maybe_compact_respects_interval() {
     let dir = TempDir::new();
-    let zone = ZonePersistState::with_compact_interval(
+    let zone = ZonePersistState::new(
         "zone".to_string(),
         dir.path().clone(),
         false,
         Duration::from_secs(1),
-        Duration::from_millis(10),
         8,
         wake_pair(),
         None,
-    );
+    )
+    .with_compact_interval(Duration::from_millis(10));
     zone.register_entry_source(Box::new(|visit| {
         let _ = visit;
     }));

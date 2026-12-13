@@ -218,8 +218,7 @@ fn variant_map_per_base_is_bounded_and_evicts_oldest() {
     let variants = store
         .variants_by_base
         .get(base_key)
-        .map(|variants| variants.len())
-        .unwrap_or(0);
+        .map_or(0, |variants| variants.len());
     assert_eq!(variants, super::MAX_VARIANTS_PER_BASE);
 
     // The oldest variants were evicted, so their entries are unreachable.

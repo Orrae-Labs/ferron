@@ -55,12 +55,8 @@ const RECORD_PUT: u8 = 0x04;
 const RECORD_PUT_WITHOUT_AUTHORIZED: u8 = 0x03;
 /// `Put` admitted under the policy before the RFC 9111 section 3.5 fix.
 /// Decoded, never written.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub` would trip `unreachable_pub`; the store tests frame legacy records with it"
-)]
 pub(crate) const RECORD_PUT_LEGACY: u8 = 0x01;
-pub const RECORD_DELETE: u8 = 0x02;
+const RECORD_DELETE: u8 = 0x02;
 
 /// Hard sanity cap for a single record's total length. Legitimate records
 /// are bounded by the configured `max_response_size` (default 2 MiB); this
@@ -72,7 +68,7 @@ pub enum DecodeError {
     /// An incomplete frame at the end of the data (truncated tail).
     Eof,
     /// The length field claims more bytes than the file contains or exceeds
-    /// the [`MAX_RECORD_LEN`] sanity cap.
+    /// the `MAX_RECORD_LEN` sanity cap.
     BadLength,
     /// The recorded CRC32 does not match the payload.
     Crc,
@@ -80,7 +76,12 @@ pub enum DecodeError {
     Payload,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// A field longer than its length prefix can describe. The record is not
+/// written: a truncated prefix would make every later record undecodable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldTooLong;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodedRecord {
     Put {
         key: String,
@@ -97,23 +98,33 @@ pub enum DecodedRecord {
 }
 
 /// Serialize a `Put` record for `entry` under cache key `key`.
-pub fn encode_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
+///
+/// # Errors
+///
+/// Returns [`FieldTooLong`] when a string, header, list or the body is
+/// longer than the format's length prefix for it.
+pub fn encode_put(key: &str, entry: &StoredEntry) -> Result<Vec<u8>, FieldTooLong> {
     let mut payload = Vec::with_capacity(128 + estimate_entry_bytes(entry));
-    encode_entry_payload(&mut payload, key, entry);
+    encode_entry_payload(&mut payload, key, entry)?;
     payload.push(u8::from(entry.answers_authorized));
     frame(RECORD_PUT, &payload)
 }
 
 /// Serialize a `Delete` record for cache key `key`.
-pub fn encode_delete(key: &str) -> Vec<u8> {
+///
+/// # Errors
+///
+/// Returns [`FieldTooLong`] when the key is longer than 65535 bytes; such
+/// a key can never have been written by [`encode_put`] either.
+pub fn encode_delete(key: &str) -> Result<Vec<u8>, FieldTooLong> {
     let mut payload = Vec::with_capacity(2 + key.len());
-    put_str(&mut payload, key);
+    put_str(&mut payload, key)?;
     frame(RECORD_DELETE, &payload)
 }
 
 /// Approximate serialized size of a `Put` record for `entry`. Used to bound
 /// the in-memory mutation queue rather than the true serialized length.
-pub fn estimate_entry_bytes(entry: &StoredEntry) -> usize {
+fn estimate_entry_bytes(entry: &StoredEntry) -> usize {
     let mut size = 2 + entry.base_key.len() + 256;
     for (name, value) in &*entry.headers {
         size += 1 + name.as_str().len() + 2 + value.len();
@@ -154,41 +165,39 @@ pub fn estimate_entry_bytes(entry: &StoredEntry) -> usize {
 ///
 /// Returns `Ok(None)` at a clean end of stream, `Ok(Some((record, next_pos)))`
 /// after a full record, or an error that describes why decoding must stop.
+///
+/// # Errors
+///
+/// [`DecodeError::Eof`] for an incomplete frame at the end of `data` (or a
+/// `pos` past its end), [`DecodeError::BadLength`] for an implausible
+/// length field, [`DecodeError::Crc`] for a checksum mismatch, and
+/// [`DecodeError::Payload`] for a payload that does not match its kind.
 pub fn decode_next(data: &[u8], pos: usize) -> Result<Option<(DecodedRecord, usize)>, DecodeError> {
-    let remaining = data.len() - pos;
+    let rest = data.get(pos..).ok_or(DecodeError::Eof)?;
     // Shortest valid frame: 4 (len) + 4 (crc) + 1 (kind) + 2 (empty key).
-    if remaining < 11 {
-        return if remaining == 0 {
+    if rest.len() < 11 {
+        return if rest.is_empty() {
             Ok(None)
         } else {
             Err(DecodeError::Eof)
         };
     }
 
-    let total_len = u32::from_be_bytes(
-        data[pos..pos + 4]
-            .try_into()
-            .map_err(|_| DecodeError::Eof)?,
-    ) as usize;
+    let (len_field, after_len) = rest.split_first_chunk::<4>().ok_or(DecodeError::Eof)?;
+    let total_len = u32::from_be_bytes(*len_field);
     // Field must cover at least crc(4) + kind(1) + key prefix(2).
-    if total_len < 7 || total_len > MAX_RECORD_LEN as usize {
+    if !(7..=MAX_RECORD_LEN).contains(&total_len) {
         return Err(DecodeError::BadLength);
     }
-    let end = pos
-        .checked_add(total_len + 4)
-        .filter(|end| *end <= data.len())
-        .ok_or(DecodeError::Eof)?;
+    let total_len = usize::try_from(total_len).map_err(|_| DecodeError::BadLength)?;
+    // `crc + kind + payload`.
+    let framed = after_len.get(..total_len).ok_or(DecodeError::Eof)?;
+    let end = pos.checked_add(4 + total_len).ok_or(DecodeError::Eof)?;
 
-    let crc_start = pos + 4;
-    let payload_start = pos + 8;
-    let expected_crc = u32::from_be_bytes(
-        data[crc_start..payload_start]
-            .try_into()
-            .map_err(|_| DecodeError::Eof)?,
-    );
-    let kind = data[payload_start];
-    let payload = &data[payload_start + 1..end];
-    if crc32fast::hash(&data[payload_start..end]) != expected_crc {
+    let (crc_field, checked) = framed.split_first_chunk::<4>().ok_or(DecodeError::Eof)?;
+    let expected_crc = u32::from_be_bytes(*crc_field);
+    let (&kind, payload) = checked.split_first().ok_or(DecodeError::Eof)?;
+    if crc32fast::hash(checked) != expected_crc {
         return Err(DecodeError::Crc);
     }
 
@@ -237,10 +246,10 @@ pub fn decode_next(data: &[u8], pos: usize) -> Result<Option<(DecodedRecord, usi
 }
 
 /// Wrap `payload` in a framed record.
-fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let total_len = 4 + 1 + payload.len();
+fn frame(kind: u8, payload: &[u8]) -> Result<Vec<u8>, FieldTooLong> {
+    let total_len = u32::try_from(4 + 1 + payload.len()).map_err(|_| FieldTooLong)?;
     let mut buf = Vec::with_capacity(8 + payload.len());
-    buf.extend_from_slice(&(total_len as u32).to_be_bytes());
+    buf.extend_from_slice(&total_len.to_be_bytes());
     let crc = crc32fast::hash(&{
         let mut body = Vec::with_capacity(1 + payload.len());
         body.push(kind);
@@ -250,25 +259,29 @@ fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     buf.extend_from_slice(&crc.to_be_bytes());
     buf.push(kind);
     buf.extend_from_slice(payload);
-    buf
+    Ok(buf)
 }
 
-fn encode_entry_payload(out: &mut Vec<u8>, key: &str, entry: &StoredEntry) {
-    put_str(out, key);
-    put_str(out, &entry.base_key);
+fn encode_entry_payload(
+    out: &mut Vec<u8>,
+    key: &str,
+    entry: &StoredEntry,
+) -> Result<(), FieldTooLong> {
+    put_str(out, key)?;
+    put_str(out, &entry.base_key)?;
     out.push(match entry.scope {
         CacheScope::Public => 0,
         CacheScope::Private => 1,
     });
     put_u16(out, entry.status.as_u16());
-    put_u16(out, entry.headers.len() as u16);
+    put_u16(out, len_u16(entry.headers.len())?);
     for (name, value) in &*entry.headers {
-        put_name(out, name);
-        put_bytes(out, value.as_bytes());
+        put_name(out, name)?;
+        put_bytes(out, value.as_bytes())?;
     }
     match &entry.body {
         Some(body) => {
-            put_u32(out, body.len() as u32);
+            put_u32(out, u32::try_from(body.len()).map_err(|_| FieldTooLong)?);
             out.extend_from_slice(body);
         }
         None => put_u32(out, 0),
@@ -277,22 +290,22 @@ fn encode_entry_payload(out: &mut Vec<u8>, key: &str, entry: &StoredEntry) {
     put_u64(out, millis(entry.ttl));
     put_opt_duration(out, entry.stale_while_revalidate);
     put_opt_duration(out, entry.stale_if_error);
-    out.push(entry.must_revalidate as u8);
+    out.push(u8::from(entry.must_revalidate));
     put_u64(out, entry.access_at);
-    put_opt_str(out, entry.private_key.as_deref());
-    put_u16(out, entry.tags.len() as u16);
+    put_opt_str(out, entry.private_key.as_deref())?;
+    put_u16(out, len_u16(entry.tags.len())?);
     for tag in &entry.tags {
         out.push(match tag.scope {
             CacheScope::Public => 0,
             CacheScope::Private => 1,
         });
-        put_str(out, &tag.name);
+        put_str(out, &tag.name)?;
     }
-    put_str(out, &entry.purge_url);
-    put_str(out, &entry.purge_host);
-    put_opt_bytes(out, entry.etag.as_ref().map(HeaderValue::as_bytes));
-    put_opt_bytes(out, entry.last_modified.as_ref().map(HeaderValue::as_bytes));
-    encode_vary(out, &entry.vary);
+    put_str(out, &entry.purge_url)?;
+    put_str(out, &entry.purge_host)?;
+    put_opt_bytes(out, entry.etag.as_ref().map(HeaderValue::as_bytes))?;
+    put_opt_bytes(out, entry.last_modified.as_ref().map(HeaderValue::as_bytes))?;
+    encode_vary(out, &entry.vary)
 }
 
 fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
@@ -323,6 +336,12 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
     let ttl = Duration::from_millis(dec.u64()?);
     let stale_while_revalidate = take_opt_duration(dec);
     let stale_if_error = take_opt_duration(dec);
+    // An entry created before the earliest `Instant` this platform can
+    // represent is long expired: restore it with no lifetime left.
+    let (created_at, ttl, stale_while_revalidate, stale_if_error) = created_at.map_or_else(
+        || (Instant::now(), Duration::ZERO, None, None),
+        |created_at| (created_at, ttl, stale_while_revalidate, stale_if_error),
+    );
     let must_revalidate = dec.u8()? != 0;
     let access_at = dec.u64()?;
     let private_key = take_opt_str(dec)?;
@@ -373,17 +392,21 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
 
 /// `lsc_cookies` are never written to disk: they are session-scoped `Set-Cookie`
 /// rehydration metadata and cannot survive a process restart meaningfully.
-fn encode_vary(out: &mut Vec<u8>, vary: &VaryRule) {
-    put_u8(out, vary.header_names.len() as u8);
+fn encode_vary(out: &mut Vec<u8>, vary: &VaryRule) -> Result<(), FieldTooLong> {
+    put_u8(
+        out,
+        u8::try_from(vary.header_names.len()).map_err(|_| FieldTooLong)?,
+    );
     for name in &vary.header_names {
-        put_name(out, name);
+        put_name(out, name)?;
     }
-    put_u16(out, vary.cookie_names.len() as u16);
+    put_u16(out, len_u16(vary.cookie_names.len())?);
     for cookie in &vary.cookie_names {
-        put_str(out, cookie);
+        put_str(out, cookie)?;
     }
-    put_opt_str(out, vary.value.as_deref());
-    out.push(vary.no_vary as u8);
+    put_opt_str(out, vary.value.as_deref())?;
+    out.push(u8::from(vary.no_vary));
+    Ok(())
 }
 
 fn decode_vary(dec: &mut Decoder<'_>) -> Result<VaryRule, DecodeError> {
@@ -411,25 +434,30 @@ fn decode_vary(dec: &mut Decoder<'_>) -> Result<VaryRule, DecodeError> {
     })
 }
 
-fn created_at_epoch_ms(created_at: Instant) -> i64 {
-    let now = SystemTime::now()
+/// Milliseconds since the Unix epoch, as a signed count.
+fn epoch_ms_now() -> i64 {
+    let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as i64;
-    now.saturating_sub(created_at.elapsed().as_millis() as i64)
+        .as_millis();
+    i64::try_from(since_epoch).unwrap_or(i64::MAX)
 }
 
-fn instant_from_epoch_ms(epoch_ms: i64) -> Instant {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let elapsed = now.saturating_sub(epoch_ms).max(0) as u64;
-    Instant::now() - Duration::from_millis(elapsed)
+fn created_at_epoch_ms(created_at: Instant) -> i64 {
+    let age_ms = i64::try_from(created_at.elapsed().as_millis()).unwrap_or(i64::MAX);
+    epoch_ms_now().saturating_sub(age_ms)
+}
+
+/// The `Instant` for an epoch timestamp, or `None` when it lies before the
+/// earliest `Instant` the platform can represent. A timestamp in the
+/// future maps to now.
+fn instant_from_epoch_ms(epoch_ms: i64) -> Option<Instant> {
+    let elapsed = u64::try_from(epoch_ms_now().saturating_sub(epoch_ms)).unwrap_or(0);
+    Instant::now().checked_sub(Duration::from_millis(elapsed))
 }
 
 fn millis(duration: Duration) -> u64 {
-    duration.as_millis().min(u64::MAX as u128) as u64
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn put_opt_duration(out: &mut Vec<u8>, duration: Option<Duration>) {
@@ -449,14 +477,9 @@ fn take_opt_duration(dec: &mut Decoder<'_>) -> Option<Duration> {
     }
 }
 
-fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
-    match value {
-        Some(value) => {
-            out.push(1);
-            put_str(out, value);
-        }
-        None => out.push(0),
-    }
+fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) -> Result<(), FieldTooLong> {
+    out.push(u8::from(value.is_some()));
+    value.map_or(Ok(()), |value| put_str(out, value))
 }
 
 fn take_opt_str(dec: &mut Decoder<'_>) -> Result<Option<String>, DecodeError> {
@@ -466,14 +489,9 @@ fn take_opt_str(dec: &mut Decoder<'_>) -> Result<Option<String>, DecodeError> {
     }
 }
 
-fn put_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) {
-    match value {
-        Some(value) => {
-            out.push(1);
-            put_bytes(out, value);
-        }
-        None => out.push(0),
-    }
+fn put_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) -> Result<(), FieldTooLong> {
+    out.push(u8::from(value.is_some()));
+    value.map_or(Ok(()), |value| put_bytes(out, value))
 }
 
 fn take_opt_bytes<'a>(dec: &mut Decoder<'a>) -> Result<Option<&'a [u8]>, DecodeError> {
@@ -503,22 +521,26 @@ fn put_i64(out: &mut Vec<u8>, value: i64) {
     out.extend_from_slice(&value.to_be_bytes());
 }
 
-fn put_str(out: &mut Vec<u8>, value: &str) {
-    debug_assert!(value.len() <= u16::MAX as usize);
-    put_u16(out, value.len() as u16);
-    out.extend_from_slice(value.as_bytes());
+/// A length for a 16-bit prefix.
+fn len_u16(len: usize) -> Result<u16, FieldTooLong> {
+    u16::try_from(len).map_err(|_| FieldTooLong)
 }
 
-fn put_name(out: &mut Vec<u8>, name: &HeaderName) {
-    debug_assert!(name.as_str().len() <= u8::MAX as usize);
-    out.push(name.as_str().len() as u8);
-    out.extend_from_slice(name.as_str().as_bytes());
+fn put_str(out: &mut Vec<u8>, value: &str) -> Result<(), FieldTooLong> {
+    put_bytes(out, value.as_bytes())
 }
 
-fn put_bytes(out: &mut Vec<u8>, value: &[u8]) {
-    debug_assert!(value.len() <= u16::MAX as usize);
-    put_u16(out, value.len() as u16);
+fn put_name(out: &mut Vec<u8>, name: &HeaderName) -> Result<(), FieldTooLong> {
+    let name = name.as_str().as_bytes();
+    out.push(u8::try_from(name.len()).map_err(|_| FieldTooLong)?);
+    out.extend_from_slice(name);
+    Ok(())
+}
+
+fn put_bytes(out: &mut Vec<u8>, value: &[u8]) -> Result<(), FieldTooLong> {
+    put_u16(out, len_u16(value.len())?);
     out.extend_from_slice(value);
+    Ok(())
 }
 
 struct Decoder<'a> {
@@ -527,11 +549,11 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    const fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
 
-    fn is_done(&self) -> bool {
+    const fn is_done(&self) -> bool {
         self.pos == self.data.len()
     }
 
@@ -541,13 +563,13 @@ impl<'a> Decoder<'a> {
             .checked_add(len)
             .filter(|end| *end <= self.data.len())
             .ok_or(DecodeError::Payload)?;
-        let slice = &self.data[self.pos..end];
+        let slice = self.data.get(self.pos..end).ok_or(DecodeError::Payload)?;
         self.pos = end;
         Ok(slice)
     }
 
     fn u8(&mut self) -> Result<u8, DecodeError> {
-        Ok(self.take(1)?[0])
+        self.take(1)?.first().copied().ok_or(DecodeError::Payload)
     }
 
     fn u16(&mut self) -> Result<u16, DecodeError> {
@@ -644,7 +666,9 @@ mod tests {
                 HeaderValue::from_static("lsc-cookie=1"),
                 HeaderValue::from_static("lsc-cookie=2"),
             ]),
-            created_at: std::time::Instant::now() - Duration::from_secs(42),
+            created_at: std::time::Instant::now()
+                .checked_sub(Duration::from_secs(42))
+                .unwrap(),
             ttl: Duration::from_secs(3600),
             access_at: 7,
             private_key: Some("user=alice".to_string()),
@@ -669,10 +693,36 @@ mod tests {
         }
     }
 
+    // Requirement: a field longer than its length prefix is refused, not
+    // written with a wrapped prefix that would corrupt every later record.
+    #[test]
+    fn oversized_fields_are_refused() {
+        let long = "k".repeat(usize::from(u16::MAX) + 1);
+        assert_eq!(encode_put(&long, &test_entry()), Err(super::FieldTooLong));
+        assert_eq!(encode_delete(&long), Err(super::FieldTooLong));
+
+        let mut entry = test_entry();
+        entry.purge_url = long;
+        assert_eq!(encode_put("k", &entry), Err(super::FieldTooLong));
+
+        // Control: the largest length that fits is written and read back.
+        let mut entry = test_entry();
+        entry.purge_url = "u".repeat(usize::from(u16::MAX));
+        let bytes = encode_put("k", &entry).unwrap();
+        match decode_next(&bytes, 0).unwrap().unwrap().0 {
+            DecodedRecord::Put { entry: decoded, .. } => {
+                assert_eq!(decoded.purge_url.len(), usize::from(u16::MAX));
+            }
+            DecodedRecord::Delete { .. } | DecodedRecord::LegacyPut { .. } => {
+                panic!("expected Put")
+            }
+        }
+    }
+
     #[test]
     fn put_roundtrip_preserves_all_fields() {
         let entry = test_entry();
-        let bytes = encode_put("the-key", &entry);
+        let bytes = encode_put("the-key", &entry).unwrap();
 
         let mut pos = 0;
         let (record, next) = decode_next(&bytes, pos).unwrap().unwrap();
@@ -729,13 +779,13 @@ mod tests {
         entry.must_revalidate = false;
         entry.vary = VaryRule::default();
 
-        let bytes = encode_put("k", &entry);
+        let bytes = encode_put("k", &entry).unwrap();
         let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
         let DecodedRecord::Put { entry: decoded, .. } = record else {
             panic!("expected Put record");
         };
         assert_eq!(decoded.body, None);
-        assert!(decoded.tags.is_empty());
+        assert_eq!(decoded.tags, [] as [ScopedTag; 0]);
         assert_eq!(decoded.private_key, None);
         assert_eq!(decoded.stale_while_revalidate, None);
         assert_eq!(decoded.stale_if_error, None);
@@ -749,7 +799,7 @@ mod tests {
     fn put_roundtrip_preserves_no_vary() {
         let mut entry = test_entry();
         entry.vary.no_vary = true;
-        let bytes = encode_put("k", &entry);
+        let bytes = encode_put("k", &entry).unwrap();
         let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
         let DecodedRecord::Put { entry: decoded, .. } = record else {
             panic!("expected Put record");
@@ -766,9 +816,9 @@ mod tests {
         // `Authorization` byte, so they have the `0x03` kind.
         let entry = test_entry();
         let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "k", &entry);
+        encode_entry_payload(&mut payload, "k", &entry).unwrap();
         payload.truncate(payload.len() - 1);
-        let bytes = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload);
+        let bytes = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
 
         let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
         let DecodedRecord::Put { entry: decoded, .. } = record else {
@@ -780,7 +830,7 @@ mod tests {
 
     #[test]
     fn delete_roundtrip() {
-        let bytes = encode_delete("the-key");
+        let bytes = encode_delete("the-key").unwrap();
         let (record, pos) = decode_next(&bytes, 0).unwrap().unwrap();
         assert_eq!(pos, bytes.len());
         assert_eq!(
@@ -794,9 +844,9 @@ mod tests {
     #[test]
     fn back_to_back_records_decode_in_order() {
         let mut blob = Vec::new();
-        blob.extend_from_slice(&encode_put("k1", &test_entry()));
-        blob.extend_from_slice(&encode_delete("k2"));
-        blob.extend_from_slice(&encode_put("k3", &test_entry()));
+        blob.extend_from_slice(&encode_put("k1", &test_entry()).unwrap());
+        blob.extend_from_slice(&encode_delete("k2").unwrap());
+        blob.extend_from_slice(&encode_put("k3", &test_entry()).unwrap());
 
         let mut pos = 0;
         let mut kinds = Vec::new();
@@ -825,24 +875,24 @@ mod tests {
 
     #[test]
     fn truncated_tail_is_reported_not_fatal() {
-        let mut blob = encode_put("k1", &test_entry());
-        blob.extend_from_slice(&encode_put("k2", &test_entry()));
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
+        blob.extend_from_slice(&encode_put("k2", &test_entry()).unwrap());
         // Cut into the middle of the second record.
         blob.truncate(blob.len() - 5);
 
         let mut pos = 0;
         let (record, next) = decode_next(&blob, pos).unwrap().unwrap();
-        match record {
-            DecodedRecord::Put { key, .. } => assert_eq!(key, "k1"),
-            _ => panic!("expected Put"),
-        }
+        let DecodedRecord::Put { key, .. } = record else {
+            panic!("expected Put");
+        };
+        assert_eq!(key, "k1");
         pos = next;
         assert_eq!(decode_next(&blob, pos), Err(DecodeError::Eof));
     }
 
     #[test]
     fn truncated_header_is_eof() {
-        let mut blob = encode_put("k1", &test_entry());
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
         blob.extend_from_slice(&[0u8; 7]); // length field only
         let (_, next) = decode_next(&blob, 0).unwrap().unwrap();
         assert_eq!(decode_next(&blob, next), Err(DecodeError::Eof));
@@ -850,7 +900,7 @@ mod tests {
 
     #[test]
     fn crc_corruption_is_detected() {
-        let mut blob = encode_put("k1", &test_entry());
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
         let last = blob.len() - 1;
         blob[last] ^= 0xff;
         assert_eq!(decode_next(&blob, 0), Err(DecodeError::Crc));
@@ -858,7 +908,7 @@ mod tests {
 
     #[test]
     fn bad_kind_is_payload_error() {
-        let mut blob = encode_put("k1", &test_entry());
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
         // Corrupt the kind byte and fix the CRC so the failure is structural.
         blob[8] ^= 0xff;
         let crc = crc32fast::hash(&blob[8..]);
@@ -868,32 +918,32 @@ mod tests {
 
     #[test]
     fn implausible_length_is_bad_length() {
-        let mut blob = encode_put("k1", &test_entry());
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
         blob[0..4].copy_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(decode_next(&blob, 0), Err(DecodeError::BadLength));
     }
 
     #[test]
     fn trailing_garbage_after_records_is_reported() {
-        let mut blob = encode_put("k1", &test_entry());
+        let mut blob = encode_put("k1", &test_entry()).unwrap();
         blob.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]); // >= minimal header
         let (_, pos) = decode_next(&blob, 0).unwrap().unwrap();
         assert!(matches!(
             decode_next(&blob, pos),
-            Err(DecodeError::Eof) | Err(DecodeError::Crc) | Err(DecodeError::BadLength)
+            Err(DecodeError::Eof | DecodeError::Crc | DecodeError::BadLength)
         ));
     }
 
     /// A `Put` framed with the legacy kind byte, as an older release wrote it.
     fn legacy_put(key: &str, entry: &StoredEntry) -> Vec<u8> {
         let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, key, entry);
-        frame(RECORD_PUT_LEGACY, &payload)
+        encode_entry_payload(&mut payload, key, entry).unwrap();
+        frame(RECORD_PUT_LEGACY, &payload).unwrap()
     }
 
     #[test]
     fn put_is_written_with_the_current_policy_kind() {
-        let blob = encode_put("k1", &test_entry());
+        let blob = encode_put("k1", &test_entry()).unwrap();
         assert_eq!(blob[8], RECORD_PUT);
         assert_ne!(RECORD_PUT, RECORD_PUT_LEGACY);
     }
@@ -901,7 +951,7 @@ mod tests {
     #[test]
     fn legacy_put_decodes_as_legacy_without_its_entry() {
         let mut blob = legacy_put("old", &test_entry());
-        blob.extend_from_slice(&encode_put("new", &test_entry()));
+        blob.extend_from_slice(&encode_put("new", &test_entry()).unwrap());
         let (first, pos) = decode_next(&blob, 0).unwrap().unwrap();
         assert_eq!(first, DecodedRecord::LegacyPut { key: "old".into() });
         let (second, end) = decode_next(&blob, pos).unwrap().unwrap();
@@ -912,9 +962,9 @@ mod tests {
     #[test]
     fn damaged_legacy_put_is_still_corruption() {
         let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "old", &test_entry());
+        encode_entry_payload(&mut payload, "old", &test_entry()).unwrap();
         payload.truncate(payload.len() - 3);
-        let blob = frame(RECORD_PUT_LEGACY, &payload);
+        let blob = frame(RECORD_PUT_LEGACY, &payload).unwrap();
         assert_eq!(decode_next(&blob, 0), Err(DecodeError::Payload));
     }
 
@@ -923,7 +973,7 @@ mod tests {
         for answers_authorized in [false, true] {
             let mut entry = test_entry();
             entry.answers_authorized = answers_authorized;
-            let bytes = encode_put("k", &entry);
+            let bytes = encode_put("k", &entry).unwrap();
             let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
             let DecodedRecord::Put { entry: decoded, .. } = record else {
                 panic!("expected Put record");
@@ -935,8 +985,8 @@ mod tests {
     #[test]
     fn put_without_the_authorized_byte_is_restored_without_the_permission() {
         let mut payload = Vec::new();
-        encode_entry_payload(&mut payload, "k", &test_entry());
-        let blob = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload);
+        encode_entry_payload(&mut payload, "k", &test_entry()).unwrap();
+        let blob = frame(RECORD_PUT_WITHOUT_AUTHORIZED, &payload).unwrap();
         let (record, end) = decode_next(&blob, 0).unwrap().unwrap();
         let DecodedRecord::Put { entry, .. } = record else {
             panic!("expected Put record");
@@ -947,7 +997,7 @@ mod tests {
 
     #[test]
     fn an_invalid_authorized_byte_is_corruption() {
-        let mut blob = encode_put("k", &test_entry());
+        let mut blob = encode_put("k", &test_entry()).unwrap();
         let last = blob.len() - 1;
         blob[last] = 2;
         let crc = crc32fast::hash(&blob[8..]);

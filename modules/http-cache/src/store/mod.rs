@@ -1,8 +1,8 @@
-mod key;
-pub(crate) mod persist;
-mod purge;
+pub mod key;
+pub mod persist;
+pub mod purge;
 mod tests;
-pub mod types;
+mod types;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -20,7 +20,7 @@ use crate::policy::{recalculate_freshness, CacheScope};
 use crate::store::persist::writer::ZonePersistState;
 use crate::SECONDARY_RUNTIME;
 
-pub use self::key::build_entry_key;
+use self::key::build_entry_key;
 pub use self::key::normalize_key_value;
 pub use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
 pub use self::types::{
@@ -119,24 +119,24 @@ impl Lifecycle<String, StoredEntry> for StoreLifecycle {
     type RequestState = StoreRequestState;
 
     #[inline]
-    fn before_evict(&self, _state: &mut Self::RequestState, key: &String, val: &mut StoredEntry) {
+    fn before_evict(&self, _state: &mut Self::RequestState, key: &String, entry: &mut StoredEntry) {
         // From quick_cache documentation:
         // Note that value replacement (e.g. insertions for the same key) won’t call this method.
         //
         // This is why base key entry eviction is in `before_evict`, not `on_evict`.
-        if let Some(mut e) = self.base_key_entries.get_mut(&val.base_key) {
+        if let Some(mut e) = self.base_key_entries.get_mut(&entry.base_key) {
             e.remove(key);
             if e.is_empty() {
                 drop(e);
-                self.base_key_entries.remove(&val.base_key);
+                self.base_key_entries.remove(&entry.base_key);
             }
         }
     }
 
     #[inline]
-    fn on_evict(&self, state: &mut Self::RequestState, key: String, val: StoredEntry) {
+    fn on_evict(&self, state: &mut Self::RequestState, key: String, entry: StoredEntry) {
         state.size_evictions += 1;
-        state.evicted_base_keys.push(val.base_key);
+        state.evicted_base_keys.push(entry.base_key);
         if let Some(persist) = &self.persist {
             persist.record_delete(&key);
         }
@@ -145,13 +145,14 @@ impl Lifecycle<String, StoredEntry> for StoreLifecycle {
 
 impl CacheStore {
     #[inline]
+    #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self::with_persistence(max_entries, None)
     }
 
     /// Create a store that mirrors mutations to the given persistence state.
     #[inline]
-    pub fn with_persistence(max_entries: usize, persist: Option<Arc<ZonePersistState>>) -> Self {
+    fn with_persistence(max_entries: usize, persist: Option<Arc<ZonePersistState>>) -> Self {
         let base_key_entries = Arc::new(dashmap::DashMap::with_hasher(FxBuildHasher));
         Self {
             entries: Cache::with(
@@ -192,7 +193,9 @@ impl CacheStore {
             }
         });
         persist.register_entry_source(entry_source);
-        let _ = self.persist.set(persist);
+        // Persistence is attached once per store; a second attach keeps the
+        // first writer.
+        let _already_attached = self.persist.set(persist);
     }
 
     /// Queue a `Put` record for a stored entry.
@@ -221,6 +224,12 @@ impl CacheStore {
     #[inline]
     pub fn len(&self) -> usize {
         self.cached_len.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     #[inline]
@@ -284,16 +293,18 @@ impl CacheStore {
     #[inline]
     pub fn begin_fetch(&self, cache_key: &str) -> (bool, Arc<Notify>) {
         let mut is_leader = false;
-        let entry = self
-            .inflight
-            .entry(cache_key.to_string())
-            .or_insert_with(|| {
-                is_leader = true;
-                InflightEntry {
-                    notify: Arc::new(Notify::new()),
-                }
-            });
-        let notify = entry.notify.clone();
+        let notify = Arc::clone(
+            &self
+                .inflight
+                .entry(cache_key.to_string())
+                .or_insert_with(|| {
+                    is_leader = true;
+                    InflightEntry {
+                        notify: Arc::new(Notify::new()),
+                    }
+                })
+                .notify,
+        );
         if is_leader {
             self.active_locks.fetch_add(1, Ordering::Relaxed);
         }
@@ -490,26 +501,7 @@ impl CacheStore {
         // replay converges to the in-memory state either way.
         self.record_put(&key, &entry);
 
-        {
-            let variant = StoredVariant {
-                scope: entry.scope,
-                vary: entry.vary.clone(),
-            };
-            let mut variants = self
-                .variants_by_base
-                .entry(entry.base_key.clone())
-                .or_insert_with(|| Arc::new(Vec::new()));
-            if !variants.contains(&variant) {
-                let vec = Arc::make_mut(&mut *variants);
-                if vec.len() >= MAX_VARIANTS_PER_BASE {
-                    // Bound variant cardinality per base: drop the oldest
-                    // variant (front of the insertion-ordered Vec) before
-                    // admitting a new one.
-                    vec.remove(0);
-                }
-                vec.push(variant);
-            }
-        }
+        self.remember_variant(&entry);
 
         let mut request_state = StoreRequestState::default();
         self.insert_with_lifecycle(key, entry, &mut request_state);
@@ -705,6 +697,18 @@ impl CacheStore {
             return false;
         }
 
+        self.remember_variant(&entry);
+
+        entry.access_at = 0;
+        self.insert(key, entry);
+        true
+    }
+
+    /// Records `entry`'s scope and vary rule as a variant of its base key.
+    ///
+    /// Variant cardinality per base is bounded: the oldest variant (front of
+    /// the insertion-ordered list) is dropped before a new one is admitted.
+    fn remember_variant(&self, entry: &StoredEntry) {
         let variant = StoredVariant {
             scope: entry.scope,
             vary: entry.vary.clone(),
@@ -714,16 +718,13 @@ impl CacheStore {
             .entry(entry.base_key.clone())
             .or_insert_with(|| Arc::new(Vec::new()));
         if !variants.contains(&variant) {
-            let vec = Arc::make_mut(&mut *variants);
-            if vec.len() >= MAX_VARIANTS_PER_BASE {
-                vec.remove(0);
+            let list = Arc::make_mut(&mut *variants);
+            if list.len() >= MAX_VARIANTS_PER_BASE {
+                list.remove(0);
             }
-            vec.push(variant);
+            list.push(variant);
         }
-
-        entry.access_at = 0;
-        self.insert(key, entry);
-        true
+        drop(variants);
     }
 
     /// Replay a restored `Delete` tombstone into the store.
@@ -773,7 +774,7 @@ impl CacheStore {
 /// stored values for the same field names. Field names absent from the 304
 /// keep their stored values. `HeaderMap::extend` appends instead, which would
 /// accumulate duplicate `Cache-Control` (and other) values on every revalidation.
-pub(crate) fn merge_revalidation_headers(stored: &mut HeaderMap, update: HeaderMap) {
+pub fn merge_revalidation_headers(stored: &mut HeaderMap, update: HeaderMap) {
     let names: Vec<http::header::HeaderName> = update.keys().cloned().collect();
     for name in names {
         stored.remove(name);

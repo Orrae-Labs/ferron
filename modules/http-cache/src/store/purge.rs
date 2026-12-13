@@ -5,7 +5,7 @@ use crate::policy::CacheScope;
 
 use super::types::StoredEntry;
 
-pub(crate) fn entry_matches_purge(
+pub fn entry_matches_purge(
     entry: &StoredEntry,
     operation: &PurgeOperation,
     current_private_key: Option<&str>,
@@ -91,7 +91,7 @@ pub fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
 /// Removes hop-by-hop headers, the proxy-added `Age`, and `Set-Cookie`. The
 /// origin's `Set-Cookie` must never be stored and replayed verbatim from a
 /// cache entry, even for private responses: stale session credentials would
-/// leak to whoever matches the entry later. LSCache cookie metadata (`LSC-Cookie`)
+/// leak to whoever matches the entry later. `LSCache` cookie metadata (`LSC-Cookie`)
 /// is stored separately and rehydrated on serve.
 #[inline]
 pub fn strip_store_headers(headers: &mut HeaderMap) {

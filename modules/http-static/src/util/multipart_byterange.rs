@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::task::Poll;
 
 use bytes::Bytes;
@@ -22,7 +23,7 @@ pin_project! {
 
 impl MultipartByterangeBody {
     #[inline]
-    pub fn new(
+    pub(crate) fn new(
         boundary: String,
         file_length: u64,
         content_type: Option<String>,
@@ -60,7 +61,7 @@ impl Body for MultipartByterangeBody {
                         return Poll::Ready(Some(result.map(http_body::Frame::data)))
                     }
                     Poll::Pending => return Poll::Pending,
-                    _ => {}
+                    Poll::Ready(_) => {}
                 }
             }
         }
@@ -78,16 +79,18 @@ impl Body for MultipartByterangeBody {
             if had_current_stream {
                 multipart_head.push_str("\r\n");
             }
-            multipart_head.push_str(&format!(
+            // Writing to a `String` cannot fail.
+            let _infallible = write!(
+                multipart_head,
                 "--{}\r\ncontent-range: bytes {start}-{end}/{}\r\n",
                 self.boundary, self.file_length
-            ));
+            );
             if let Some(content_type) = self
                 .content_type
                 .as_deref()
                 .filter(|ct| http::HeaderValue::from_str(ct).is_ok())
             {
-                multipart_head.push_str(&format!("content-type: {content_type}\r\n"));
+                let _infallible = write!(multipart_head, "content-type: {content_type}\r\n");
             }
             multipart_head.push_str("\r\n");
 

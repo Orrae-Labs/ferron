@@ -40,8 +40,9 @@ pub(super) fn get_or_build<T, E>(
         return Ok(value);
     }
     let value = build()?;
-    let _ = cell.set(value);
-    Ok(cell.get().expect("value was just stored"))
+    // A concurrent first call may have stored a value meanwhile; that one
+    // is kept and `value` is dropped.
+    Ok(cell.get_or_init(|| value))
 }
 
 /// Result of a purge run against the store.
@@ -100,16 +101,17 @@ fn emit_purge_metric(
 /// store purge, the per-scope purge metrics, the purge debug log, and the
 /// optional control-plane webhook fan-out (deriving the propagated paths
 /// from the operations' selectors and deduplicating them).
-#[allow(clippy::too_many_arguments)]
+///
+/// `propagation` is `Some` when the purge should be sent on to the
+/// control-plane, and `None` for a purge that must stay local.
 pub(super) fn purge(
-    ctx: &mut HttpContext,
+    ctx: &HttpContext,
     zone_id: &CacheZoneId,
     store: &CacheStore,
     operations: &[PurgeOperation],
     private_key: Option<&str>,
     requesting_host: Option<&str>,
-    propagate: bool,
-    propagation: &PurgePropagationConfig,
+    propagation: Option<&PurgePropagationConfig>,
 ) -> PurgeStats {
     let mut total_purged = 0;
     let mut total_stale = 0;
@@ -159,12 +161,12 @@ pub(super) fn purge(
             summary: "Cache purged".into(),
             attributes: vec![(
                 "cache.purged.count",
-                LogAttributeValue::I64(stats.purged as i64),
+                LogAttributeValue::I64(i64::try_from(stats.purged).unwrap_or(i64::MAX)),
             )],
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
 
-        if propagate {
+        if let Some(propagation) = propagation {
             if let Some(url) = &propagation.control_plane_url {
                 let paths = collect_propagation_paths(operations);
                 if !paths.is_empty() {
@@ -226,7 +228,7 @@ fn spawn_propagation_webhooks(
     shared_secret: Option<String>,
     node_id: Option<String>,
     paths: Vec<String>,
-    ctx: &mut HttpContext,
+    ctx: &HttpContext,
 ) {
     let Some(handle) = SECONDARY_RUNTIME.get() else {
         ctx.events.emit(Event::Log(LogEvent {
@@ -246,7 +248,7 @@ fn spawn_propagation_webhooks(
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Warn,
                 target: LOG_TARGET,
-                message: format!("Purge propagation to control-plane failed: {}", error),
+                message: format!("Purge propagation to control-plane failed: {error}"),
                 summary: "Purge propagation failed".into(),
                 attributes: vec![(
                     "error.message",
@@ -274,7 +276,7 @@ fn spawn_propagation_webhooks(
                 events.emit(Event::Log(LogEvent {
                     level: LogLevel::Warn,
                     target: LOG_TARGET,
-                    message: format!("Purge propagation to control-plane failed: {}", error),
+                    message: format!("Purge propagation to control-plane failed: {error}"),
                     summary: "Purge propagation failed".into(),
                     attributes: vec![(
                         "error.message",
@@ -297,8 +299,7 @@ fn build_propagation_client() -> Result<PropagationClient, Box<dyn std::error::E
     let tls_config = rustls::ClientConfig::builder_with_provider(
         rustls::crypto::aws_lc_rs::default_provider().into(),
     )
-    .with_safe_default_protocol_versions()
-    .expect("failed to initialize Rustls client builder")
+    .with_safe_default_protocol_versions()?
     .with_root_certificates(root_store)
     .with_no_client_auth();
 

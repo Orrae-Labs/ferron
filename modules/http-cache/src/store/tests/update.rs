@@ -487,7 +487,9 @@ fn expired_entry_not_served_while_cleanup_throttled() {
             .entries
             .get("https://example.com/page\nscope=public")
             .expect("expected inserted entry");
-        expired_entry.created_at = Instant::now() - Duration::from_secs(120);
+        expired_entry.created_at = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .unwrap();
         expired_entry.ttl = Duration::from_secs(1);
         assert!(store
             .entries
@@ -610,9 +612,7 @@ fn vary_value_partitions_stored_variants() {
         no_vary: false,
     };
     let mobile_vars: FxHashMap<String, String> =
-        [("device_class".to_string(), "mobile".to_string())]
-            .into_iter()
-            .collect();
+        std::iter::once(("device_class".to_string(), "mobile".to_string())).collect();
     let desktop_vars = FxHashMap::default();
 
     store.insert_with_request(

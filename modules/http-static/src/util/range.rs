@@ -4,7 +4,11 @@ use std::fmt;
 
 /// Errors that can occur when parsing the HTTP `Range` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RangeParseError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RangeParseError {
     /// The syntax is invalid (e.g. missing `bytes=` prefix, non-numeric values).
     /// Per RFC 7233 section 3.1, the server SHOULD treat this as if the header were absent.
     InvalidSyntax,
@@ -16,8 +20,8 @@ pub enum RangeParseError {
 impl fmt::Display for RangeParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RangeParseError::InvalidSyntax => write!(f, "invalid range syntax"),
-            RangeParseError::Unsatisfiable => write!(f, "unsatisfiable range"),
+            Self::InvalidSyntax => write!(f, "invalid range syntax"),
+            Self::Unsatisfiable => write!(f, "unsatisfiable range"),
         }
     }
 }
@@ -37,7 +41,11 @@ impl std::error::Error for RangeParseError {}
 /// - Open-ended ranges: `bytes=100-`
 /// - Suffix ranges: `bytes=-500` (last 500 bytes)
 /// - Multiple ranges: `bytes=100-200,300-400`
-pub fn parse_range_header(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_range_header(
     range_str: &str,
     default_end: u64,
 ) -> Result<Vec<(u64, u64)>, RangeParseError> {
@@ -54,13 +62,11 @@ pub fn parse_range_header(
 
     let mut ranges = Vec::new();
     for part in after.split(',') {
-        let parts: Vec<&str> = part.trim().splitn(2, '-').collect();
-        if parts.len() != 2 {
+        let Some((a, b)) = part.trim().split_once('-') else {
             return Err(RangeParseError::InvalidSyntax);
-        }
-
-        let a = parts[0].trim();
-        let b = parts[1].trim();
+        };
+        let a = a.trim();
+        let b = b.trim();
 
         if a.is_empty() {
             let n = b
@@ -74,7 +80,7 @@ pub fn parse_range_header(
             if n >= file_len {
                 ranges.push((0, default_end));
             } else {
-                ranges.push((file_len - n, default_end))
+                ranges.push((file_len - n, default_end));
             }
         } else if b.is_empty() {
             let start = a
@@ -83,7 +89,7 @@ pub fn parse_range_header(
             if start > default_end {
                 return Err(RangeParseError::Unsatisfiable);
             }
-            ranges.push((start, default_end))
+            ranges.push((start, default_end));
         } else {
             let start = a
                 .parse::<u64>()
@@ -94,12 +100,12 @@ pub fn parse_range_header(
             if start > default_end || start > end {
                 return Err(RangeParseError::Unsatisfiable);
             }
-            ranges.push((start, end))
+            ranges.push((start, end));
         }
     }
 
     // Coalesce overlapping ranges (permitted in RFC7233)
-    ranges.sort();
+    ranges.sort_unstable();
     let mut result: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
     for range in &ranges {
         if let Some(last) = result.last_mut() {

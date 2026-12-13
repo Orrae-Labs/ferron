@@ -66,8 +66,15 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
 
         if let Some(entries) = config.directives.get("file_cache_control") {
             if let Some(entry) = entries.first() {
-                if let Some(ServerConfigurationValue::String(val, span)) = entry.args.first() {
-                    check_header_value("`file_cache_control`", val, span.clone(), "Cache-Control")?;
+                if let Some(ServerConfigurationValue::String(cache_control, span)) =
+                    entry.args.first()
+                {
+                    check_header_value(
+                        "`file_cache_control`",
+                        cache_control,
+                        span.clone(),
+                        "Cache-Control",
+                    )?;
                 }
             }
         }
@@ -78,8 +85,8 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
         // response for the matching extension.
         if let Some(entries) = config.directives.get("mime_type") {
             for entry in entries {
-                if let Some(ServerConfigurationValue::String(val, span)) = entry.args.get(1) {
-                    check_header_value("`mime_type`", val, span.clone(), "Content-Type")?;
+                if let Some(ServerConfigurationValue::String(mime_type, span)) = entry.args.get(1) {
+                    check_header_value("`mime_type`", mime_type, span.clone(), "Content-Type")?;
                 }
             }
         }

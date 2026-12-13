@@ -37,19 +37,19 @@ use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
 use crate::store::persist::record::{
-    decode_next, encode_delete, encode_put, DecodeError, DecodedRecord,
+    decode_next, encode_delete, encode_put, DecodeError, DecodedRecord, FieldTooLong,
 };
 use crate::store::types::StoredEntry;
 
 const LOG_TARGET: &str = "ferron-http-cache";
 
-pub const SNAPSHOT_FILE: &str = "snapshot";
-pub const JOURNAL_FILE: &str = "journal";
+pub(in crate::store) const SNAPSHOT_FILE: &str = "snapshot";
+pub(in crate::store) const JOURNAL_FILE: &str = "journal";
 
 /// Default upper bound of buffered mutations per zone before the oldest
 /// prefix is dropped. The writer drains far faster than the request path
 /// fills the queue; this only guards pathological bursts or a wedged disk.
-pub const DEFAULT_QUEUE_CAPACITY: usize = 8192;
+const DEFAULT_QUEUE_CAPACITY: usize = 8192;
 
 /// How often the writer compacts a zone's journal into a fresh snapshot.
 const COMPACT_INTERVAL: Duration = Duration::from_secs(300);
@@ -90,8 +90,19 @@ pub struct ZonePersistState {
     manager: Option<Weak<PersistManager>>,
 }
 
+/// UCUM annotation unit for counts of journal records.
+const RECORD_UNIT: &str = "{record}";
+/// UCUM annotation unit for counts of errors.
+const ERROR_UNIT: &str = "{error}";
+
+/// The instant `interval` ago, or now when the platform's clock cannot go
+/// back that far (the deadline is then a full interval away).
+fn instant_ago(interval: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(interval).unwrap_or(now)
+}
+
 impl ZonePersistState {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         label: String,
         dir: PathBuf,
@@ -101,42 +112,19 @@ impl ZonePersistState {
         wake: Arc<Notify>,
         manager: Option<Weak<PersistManager>>,
     ) -> Self {
-        Self::with_compact_interval(
-            label,
-            dir,
-            include_private,
-            persist_interval,
-            COMPACT_INTERVAL,
-            queue_capacity,
-            wake,
-            manager,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_compact_interval(
-        label: String,
-        dir: PathBuf,
-        include_private: bool,
-        persist_interval: Duration,
-        compact_interval: Duration,
-        queue_capacity: usize,
-        wake: Arc<Notify>,
-        manager: Option<Weak<PersistManager>>,
-    ) -> Self {
-        // First flush is due immediately so the journal is written promptly
-        // after the first mutation instead of after a full interval.
-        let last_flush = Instant::now() - persist_interval;
         Self {
             label,
             dir,
             include_private,
             persist_interval,
-            compact_interval,
+            compact_interval: COMPACT_INTERVAL,
             queue_capacity: queue_capacity.max(1),
             queue: Mutex::new(VecDeque::new()),
-            last_flush: Mutex::new(last_flush),
-            last_compact: Mutex::new(Instant::now() - compact_interval),
+            // First flush is due immediately so the journal is written
+            // promptly after the first mutation instead of after a full
+            // interval.
+            last_flush: Mutex::new(instant_ago(persist_interval)),
+            last_compact: Mutex::new(instant_ago(COMPACT_INTERVAL)),
             entry_source: Mutex::new(None),
             dropped: AtomicU64::new(0),
             drop_warned: AtomicBool::new(false),
@@ -147,6 +135,14 @@ impl ZonePersistState {
             wake,
             manager,
         }
+    }
+
+    /// Replaces the compaction interval; the first compaction is due at once.
+    #[must_use]
+    pub fn with_compact_interval(mut self, compact_interval: Duration) -> Self {
+        self.compact_interval = compact_interval;
+        *self.last_compact.get_mut() = instant_ago(compact_interval);
+        self
     }
 
     pub fn label(&self) -> &str {
@@ -185,7 +181,16 @@ impl ZonePersistState {
         if entry.scope == CacheScope::Private && !self.include_private {
             return;
         }
-        self.push(encode_put(key, entry));
+        match encode_put(key, entry) {
+            Ok(record) => self.push(record),
+            // The entry cannot be written; remove any older one for the same
+            // key from disk so a restart does not bring back stale content.
+            Err(FieldTooLong) => {
+                if let Ok(record) = encode_delete(key) {
+                    self.push(record);
+                }
+            }
+        }
         self.wake();
     }
 
@@ -195,7 +200,11 @@ impl ZonePersistState {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
-        self.push(encode_delete(key));
+        // A key too long to encode was never written, so there is nothing
+        // to delete.
+        if let Ok(record) = encode_delete(key) {
+            self.push(record);
+        }
         self.wake();
     }
 
@@ -214,7 +223,7 @@ impl ZonePersistState {
                 "ferron.cache.persistence_dropped_records",
                 MetricType::Counter,
                 MetricValue::U64(drop as u64),
-                Some("{record}"),
+                Some(RECORD_UNIT),
                 "Journal records dropped because a zone's write queue overflowed under backpressure.",
             );
             if !self.drop_warned.swap(true, Ordering::Relaxed) {
@@ -230,7 +239,10 @@ impl ZonePersistState {
                             "ferron.cache.zone",
                             LogAttributeValue::String(self.label.clone()),
                         ),
-                        ("cache.dropped.count", LogAttributeValue::I64(drop as i64)),
+                        (
+                            "cache.dropped.count",
+                            LogAttributeValue::I64(i64::try_from(drop).unwrap_or(i64::MAX)),
+                        ),
                     ],
                 );
             }
@@ -292,13 +304,12 @@ impl ZonePersistState {
         }
 
         let mut slot = self.journal.lock();
-        let file = match slot.as_mut() {
-            Some(file) => file,
-            None => {
-                fs::create_dir_all(&self.dir)?;
-                let file = open_append(&self.journal_path())?;
-                slot.insert(file)
-            }
+        let file = if let Some(file) = slot.as_mut() {
+            file
+        } else {
+            fs::create_dir_all(&self.dir)?;
+            let file = open_append(&self.journal_path())?;
+            slot.insert(file)
         };
         file.write_all(&buf)?;
         drop(slot);
@@ -308,6 +319,11 @@ impl ZonePersistState {
 
     /// Flush the queue and sync the journal to disk. Used by the graceful
     /// shutdown path and by tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing the queued records or from syncing
+    /// the journal file.
     pub fn flush_all_sync(&self) -> io::Result<()> {
         self.flush()?;
         if let Some(file) = self.journal.lock().as_ref() {
@@ -346,6 +362,11 @@ impl ZonePersistState {
 
     /// Write a full snapshot of the live entries and truncate the journal.
     /// Writer thread only.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from flushing the queue, writing or syncing the
+    /// snapshot, renaming it into place, or truncating the journal.
     pub fn compact(&self) -> io::Result<CompactionStats> {
         self.flush()?;
         // Take the source out so it can run without a lock held; only the
@@ -368,7 +389,11 @@ impl ZonePersistState {
             let mut file = File::create(&tmp_path)?;
             let mut result = Ok(());
             source(&mut |key, entry| {
-                let record = encode_put(key, entry);
+                // An entry that cannot be encoded is left out of the
+                // snapshot, as `record_put` leaves it out of the journal.
+                let Ok(record) = encode_put(key, entry) else {
+                    return;
+                };
                 if let Err(error) = file.write_all(&record) {
                     result = Err(error);
                 }
@@ -381,20 +406,29 @@ impl ZonePersistState {
         sync_dir(&self.dir)?;
 
         // Truncate the journal in place, keeping the open handle for appends.
-        let mut slot = self.journal.lock();
-        let file = open_truncate(&self.journal_path())?;
-        *slot = Some(file);
+        self.swap_in_truncated_journal()?;
         *self.last_compact.lock() = Instant::now();
         Ok(CompactionStats { entries })
     }
 
-    fn on_flush_error(&self, error: io::Error) {
+    /// Truncates the journal and replaces the append handle.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the journal lock is held across the truncate so no flush appends between truncation and the handle swap"
+    )]
+    fn swap_in_truncated_journal(&self) -> io::Result<()> {
+        let mut slot = self.journal.lock();
+        *slot = Some(open_truncate(&self.journal_path())?);
+        Ok(())
+    }
+
+    fn on_flush_error(&self, error: &io::Error) {
         self.active.store(false, Ordering::Relaxed);
         self.emit_metric(
             "ferron.cache.persistence_errors",
             MetricType::Counter,
             MetricValue::U64(1),
-            Some("{error}"),
+            Some(ERROR_UNIT),
             "Cache persistence errors (journal flush or snapshot compaction failures).",
         );
         self.emit_metric(
@@ -460,78 +494,82 @@ pub struct RestoreStats {
     pub stopped: Option<RestoreStop>,
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "the future is `Send` exactly when the callbacks are; `restore_zone` awaits it in place and leaves that choice to its caller"
+)]
+async fn replay_file(
+    path: &Path,
+    on_put: &mut impl FnMut(String, StoredEntry) -> bool,
+    on_delete: &mut impl FnMut(String),
+    trunc_stop: RestoreStop,
+    corrupt_stop: RestoreStop,
+) -> Result<(u64, u64, u64, u64, Option<RestoreStop>), io::Error> {
+    let data = match zincio::fs::read(path).await {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0, 0, 0, None)),
+        Err(error) => return Err(error),
+    };
+    let mut records = 0u64;
+    let mut puts = 0u64;
+    let mut deletes = 0u64;
+    let mut legacy = 0u64;
+    let mut stop = None;
+    let mut pos = 0;
+    loop {
+        match decode_next(&data, pos) {
+            Ok(Some((record, next))) => {
+                match record {
+                    DecodedRecord::Put { key, entry } => {
+                        records += 1;
+                        if on_put(key, *entry) {
+                            puts += 1;
+                        }
+                    }
+                    DecodedRecord::Delete { key } => {
+                        records += 1;
+                        deletes += 1;
+                        on_delete(key);
+                    }
+                    DecodedRecord::LegacyPut { key } => {
+                        // The newest record for `key` can't be trusted,
+                        // so nothing earlier for it may survive either.
+                        records += 1;
+                        legacy += 1;
+                        on_delete(key);
+                    }
+                }
+                pos = next;
+            }
+            Ok(None) => break,
+            Err(DecodeError::Eof) => {
+                stop = Some(trunc_stop);
+                break;
+            }
+            Err(_) => {
+                stop = Some(corrupt_stop);
+                break;
+            }
+        }
+    }
+    Ok((records, puts, deletes, legacy, stop))
+}
+
 /// Replay a zone's snapshot and then its journal into the store.
 ///
 /// `on_put` returns whether the entry was accepted (e.g. not expired); the
 /// return value is counted in [`RestoreStats::skipped`]. A truncated tail is
 /// reported through [`RestoreStop`] but is not an error: it is the expected
 /// artifact of a crash between a flush and a sync.
+#[expect(
+    clippy::future_not_send,
+    reason = "the future is `Send` exactly when the callbacks are; the caller chooses them and awaits in place"
+)]
 pub async fn restore_zone(
     dir: &Path,
     mut on_put: impl FnMut(String, StoredEntry) -> bool,
     mut on_delete: impl FnMut(String),
 ) -> RestoreStats {
-    #[expect(
-        clippy::future_not_send,
-        reason = "the future is `Send` exactly when the callbacks are; `restore_zone` awaits it in place and leaves that choice to its caller"
-    )]
-    async fn replay_file(
-        path: &Path,
-        on_put: &mut impl FnMut(String, StoredEntry) -> bool,
-        on_delete: &mut impl FnMut(String),
-        trunc_stop: RestoreStop,
-        corrupt_stop: RestoreStop,
-    ) -> Result<(u64, u64, u64, u64, Option<RestoreStop>), io::Error> {
-        let data = match zincio::fs::read(path).await {
-            Ok(data) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0, 0, 0, None)),
-            Err(error) => return Err(error),
-        };
-        let mut records = 0u64;
-        let mut puts = 0u64;
-        let mut deletes = 0u64;
-        let mut legacy = 0u64;
-        let mut stop = None;
-        let mut pos = 0;
-        loop {
-            match decode_next(&data, pos) {
-                Ok(Some((record, next))) => {
-                    match record {
-                        DecodedRecord::Put { key, entry } => {
-                            records += 1;
-                            if on_put(key, *entry) {
-                                puts += 1;
-                            }
-                        }
-                        DecodedRecord::Delete { key } => {
-                            records += 1;
-                            deletes += 1;
-                            on_delete(key);
-                        }
-                        DecodedRecord::LegacyPut { key } => {
-                            // The newest record for `key` can't be trusted,
-                            // so nothing earlier for it may survive either.
-                            records += 1;
-                            legacy += 1;
-                            on_delete(key);
-                        }
-                    }
-                    pos = next;
-                }
-                Ok(None) => break,
-                Err(DecodeError::Eof) => {
-                    stop = Some(trunc_stop);
-                    break;
-                }
-                Err(_) => {
-                    stop = Some(corrupt_stop);
-                    break;
-                }
-            }
-        }
-        Ok((records, puts, deletes, legacy, stop))
-    }
-
     let mut stats = RestoreStats::default();
     match replay_file(
         &dir.join(SNAPSHOT_FILE),
@@ -586,6 +624,7 @@ pub struct CompactionStats {
 
 /// Replace characters that are unsafe in file names with `_` so the zone
 /// label can be used as a directory name.
+#[must_use]
 pub fn sanitize_zone_label(label: &str) -> String {
     label
         .chars()
@@ -643,6 +682,7 @@ pub struct PersistManager {
 }
 
 impl PersistManager {
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             zones: Mutex::new(HashMap::new()),
@@ -711,20 +751,24 @@ impl PersistManager {
         include_private: bool,
         persist_interval: Duration,
     ) -> Arc<ZonePersistState> {
-        let mut zones = self.zones.lock();
-        if let Some(existing) = zones.get(&label) {
-            return existing.clone();
-        }
-        let state = Arc::new(ZonePersistState::new(
-            label.clone(),
-            dir,
-            include_private,
-            persist_interval,
-            DEFAULT_QUEUE_CAPACITY,
-            self.wake.clone(),
-            Some(Arc::downgrade(self)),
-        ));
-        zones.insert(label, state.clone());
+        let state = match self.zones.lock().entry(label) {
+            std::collections::hash_map::Entry::Occupied(existing) => {
+                return Arc::clone(existing.get());
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let state = Arc::new(ZonePersistState::new(
+                    slot.key().clone(),
+                    dir,
+                    include_private,
+                    persist_interval,
+                    DEFAULT_QUEUE_CAPACITY,
+                    self.wake.clone(),
+                    Some(Arc::downgrade(self)),
+                ));
+                slot.insert(Arc::clone(&state));
+                state
+            }
+        };
         self.wake.notify_one();
         state
     }
@@ -762,7 +806,7 @@ impl PersistManager {
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
             if let Err(error) = zone.flush_all_sync() {
-                zone.on_flush_error(error);
+                zone.on_flush_error(&error);
             }
         }
     }
@@ -772,7 +816,7 @@ impl PersistManager {
         for zone in zones {
             if zone.flush_due() {
                 if let Err(error) = zone.flush() {
-                    zone.on_flush_error(error);
+                    zone.on_flush_error(&error);
                 }
             }
         }
@@ -805,7 +849,7 @@ impl PersistManager {
                         "ferron.cache.persistence_errors",
                         MetricType::Counter,
                         MetricValue::U64(1),
-                        Some("{error}"),
+                        Some(ERROR_UNIT),
                         "Cache persistence errors (journal flush or snapshot compaction failures).",
                     );
                     self.emit_log(
@@ -838,8 +882,8 @@ impl PersistManager {
             self.drain_due();
             self.maybe_compact_all();
             tokio::select! {
-                _ = self.wake.notified() => {}
-                _ = tokio::time::sleep(WRITER_POLL_INTERVAL) => {}
+                () = self.wake.notified() => {}
+                () = tokio::time::sleep(WRITER_POLL_INTERVAL) => {}
             }
         }
     }

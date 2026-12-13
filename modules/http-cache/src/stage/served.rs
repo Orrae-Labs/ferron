@@ -29,7 +29,7 @@ pub(super) enum ServedState {
 /// This is the single seam through which every served response passes: fresh
 /// hits, singleflight-coalesced hits, stale-while-revalidate serves,
 /// stale-if-error serves, and 304 revalidation rebuilds. It owns the header
-/// hygiene, LSCookie rehydration, HEAD content-length fixup, and the
+/// hygiene, `LSCookie` rehydration, HEAD content-length fixup, and the
 /// cache-status / X-LiteSpeed-Cache annotation.
 pub(super) fn serve(
     entry: LookupEntry,
@@ -37,7 +37,7 @@ pub(super) fn serve(
     head_only: bool,
     emit_ls_headers: bool,
 ) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
-    let body_len = entry.body.as_ref().map(|body| body.len());
+    let body_len = entry.body.as_ref().map(bytes::Bytes::len);
     let mut response = Response::new(if head_only {
         Empty::<Bytes>::new()
             .map_err(|error| match error {})
@@ -100,9 +100,9 @@ pub(super) fn serve(
 /// a 200 response would, so the response reuses the stored headers without a
 /// body or content length.
 pub(super) fn serve_not_modified(
-    entry: LookupEntry,
+    entry: &LookupEntry,
     emit_ls_headers: bool,
-) -> Result<Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
+) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     let mut response = Response::new(
         Empty::<Bytes>::new()
             .map_err(|error| match error {})
@@ -122,7 +122,7 @@ pub(super) fn serve_not_modified(
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
     *response.headers_mut() = headers;
-    Ok(response)
+    response
 }
 
 #[cfg(test)]

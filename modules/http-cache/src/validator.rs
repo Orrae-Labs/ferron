@@ -161,6 +161,17 @@ fn validate_cache_block(
 
     ferron_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
 
+    validate_size_and_policy_directives(block, ctx)?;
+    validate_purge_access_directives(block, ctx, parent_has_basic_auth)?;
+    validate_header_list_directives(block)?;
+    validate_propagation_and_zone_directives(block, ctx, is_global)
+}
+
+/// Validates the size limits and the cache policy switches.
+fn validate_size_and_policy_directives(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("max_entries") {
         for entry in entries {
             validate_single_non_negative_integer(entry, "max_entries")?;
@@ -209,6 +220,16 @@ fn validate_cache_block(
         }
     }
 
+    Ok(())
+}
+
+/// Validates `purge_method` and `purge_allowed_ips`, warning about purges
+/// open to everyone.
+fn validate_purge_access_directives(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    parent_has_basic_auth: bool,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_method") {
         for entry in entries {
             validate_boolean_entry(entry, "purge_method")?;
@@ -241,6 +262,13 @@ fn validate_cache_block(
         }
     }
 
+    Ok(())
+}
+
+/// Validates the `vary` and `ignore` header name lists.
+fn validate_header_list_directives(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("vary") {
         validate_header_name_list(entries, "vary")?;
     }
@@ -249,6 +277,15 @@ fn validate_cache_block(
         validate_header_name_list(entries, "ignore")?;
     }
 
+    Ok(())
+}
+
+/// Validates `purge_propagation`, `zone`, and the persistence directives.
+fn validate_propagation_and_zone_directives(
+    block: &ServerConfigurationBlock,
+    ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
+    is_global: bool,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("purge_propagation") {
         for entry in entries {
             if let Some(children) = &entry.children {
