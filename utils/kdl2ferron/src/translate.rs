@@ -3583,10 +3583,7 @@ fn translate_subcondition(
             matcher_expression(left, right, ferronconf::Operator::Eq)
         }
         "is_not_equal" => {
-            // FIXME: the left operand is read from the second entry, like the
-            // right one, so `is_not_equal` compares the right operand with
-            // itself. Kept as is in a lint-only change.
-            let left = condition_operand(child.entries.get(1), diagnostics)
+            let left = condition_operand(child.entries.first(), diagnostics)
                 .ok_or_else(|| anyhow::anyhow!("left operand is not a string"))?;
             let right = condition_operand(child.entries.get(1), diagnostics)
                 .ok_or_else(|| anyhow::anyhow!("right operand is not a string"))?;
@@ -4743,6 +4740,15 @@ mod tests {
             translate_source("globals {\n  default_http_port 8080\n  default_https_port 8443\n}\n");
         assert!(output.contains("default_http_port 8080"), "{output}");
         assert!(output.contains("default_https_port 8443"), "{output}");
+    }
+
+    #[test]
+    fn is_not_equal_compares_both_operands() {
+        let output = translate_source(
+            "example.com {\n  condition \"NOT_ADMIN\" {\n    is_not_equal \"{path}\" \"/admin\"\n  }\n  if \"NOT_ADMIN\" {\n    status 403\n  }\n}\n",
+        );
+        assert!(output.contains("!= \"/admin\""), "{output}");
+        assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
     }
 
     #[test]

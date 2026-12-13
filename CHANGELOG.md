@@ -123,6 +123,7 @@
 #### Configuration migration
 
 - **`default_https_port` is migrated**: `ferron-kdl2ferron` wrote a Ferron 2 `default_https_port` as `default_http_port`, which replaced the HTTP port and lost the HTTPS one. It now writes `default_https_port`.
+- **`is_not_equal` conditions are migrated correctly**: `ferron-kdl2ferron` used the right operand on both sides, so `is_not_equal "{path}" "/admin"` became `"/admin" != "/admin"`, which never matches. It now keeps the left operand.
 
 ## Ferron 3.0.0-rc.11
 
