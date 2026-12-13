@@ -174,7 +174,7 @@ example.com {
 | `connection_timeout` | `<duration\|false>` | Maximum time to wait for a TCP connection. Set to `false` to disable.                                                                                       | `2s`      |
 | `unix`               | `<path>`            | Connect through a Unix domain socket instead of TCP. The URL scheme is still required.                                                                      | TCP       |
 | `weight`             | `<number>`          | Weight for weighted load balancing. Higher values receive more requests. Supported by all algorithms and by session affinity.                               | 1         |
-| `priority`           | `<number>`          | Priority for tiered failover. Lower values are higher priority. When the highest-priority tier has no available backends, Ferron tries the next tier.       | 0         |
+| `priority`           | `<number>`          | Priority for tiered failover. Lower values are higher priority. When the highest-priority tier has no available backends, Ferron tries the next tier. Range: 0 to 65535.       | 0         |
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to the upstream for mTLS. Use together with `key`.                                                    | disabled  |
 | `key`                | `<path: string>`    | PEM file with the client private key for mTLS. Use together with `cert`.                                                                                    | disabled  |
 | `logical_dns`        | `[bool: boolean]`   | Use the system's logical DNS resolution instead of strict A/AAAA resolution. Ferron passes the upstream URL through as-is without per-IP backend splitting. | `false`   |
@@ -203,7 +203,7 @@ example.com {
 | `idle_timeout`       | `<duration>`        | Keep-alive idle timeout per resolved backend.                                                                                                                          | `60s`     |
 | `connection_timeout` | `<duration\|false>` | Maximum time to wait for a TCP connection. Set to `false` to disable.                                                                                                  | `2s`      |
 | `weight`             | `<number>`          | Multiplier for DNS SRV weights. Effective weight is `dns_weight × config_weight`. `1` uses the DNS weights as-is. Supported by all algorithms and by session affinity. | 1         |
-| `priority`           | `<number>`          | Additive offset for DNS SRV priorities. Effective priority is `dns_priority + offset`. Ferron tries lower values first.                                                | 0         |
+| `priority`           | `<number>`          | Additive offset for DNS SRV priorities. Effective priority is `dns_priority + offset`. Ferron tries lower values first. Range: 0 to 65535.                                                | 0         |
 | `cert`               | `<path: string>`    | PEM file with the client certificate chain to present to resolved backends for mTLS. Use together with `key`.                                                          | disabled  |
 | `key`                | `<path: string>`    | PEM file with the client private key for mTLS. Use together with `cert`.                                                                                               | disabled  |
 

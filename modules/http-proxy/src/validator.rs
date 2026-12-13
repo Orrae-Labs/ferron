@@ -189,6 +189,27 @@ fn validate_number(
     Ok(())
 }
 
+/// Rejects a `priority` outside 0 to 65535, which the parser would otherwise clamp.
+fn validate_priority(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    for entry in block.directives.get("priority").into_iter().flatten() {
+        let in_range = entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_number)
+            .is_some_and(|priority| u16::try_from(priority).is_ok());
+        if !in_range {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `priority`: must be between 0 and {}",
+                u16::MAX
+            ))
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
 fn validate_duration(
     block: &ServerConfigurationBlock,
     name: &str,
@@ -305,6 +326,7 @@ fn validate_upstream_block(
     ferron_core::validate_nested!(block, used(sub), unix, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
     ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    validate_priority(block)?;
     ferron_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), logical_dns, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
@@ -366,6 +388,7 @@ fn validate_srv_block(
     ferron_core::validate_nested!(block, used(sub), dns_servers, args(1) => [ServerConfigurationValue::String(_, _)]);
     ferron_core::validate_nested!(block, used(sub), weight, args(1) => [ServerConfigurationValue::Number(_, _)]);
     ferron_core::validate_nested!(block, used(sub), priority, args(1) => [ServerConfigurationValue::Number(_, _)]);
+    validate_priority(block)?;
     ferron_core::validate_nested!(block, used(sub), cert, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
     ferron_core::validate_nested!(block, used(sub), key, args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)]);
 
@@ -605,5 +628,58 @@ fn warn_user_controlled_upstream(
             "Proxy upstream URLs interpolate user-controlled request headers; derive upstream targets from static configuration or trusted server-controlled variables to avoid SSRF",
             entry_span(entry),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn context() -> ConfigurationValidatorContext {
+        ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: Arc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        }
+    }
+
+    fn with_priority(priority: i64) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "priority".to_owned(),
+                    vec![ServerConfigurationDirectiveEntry {
+                        args: vec![ServerConfigurationValue::Number(priority, None)],
+                        ..ServerConfigurationDirectiveEntry::default()
+                    }],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    #[test]
+    fn priority_outside_u16_is_rejected_in_upstream_and_srv_blocks() {
+        for priority in [-1, 65_536] {
+            let block = with_priority(priority);
+            let upstream = validate_upstream_block(&block, &mut context()).unwrap_err();
+            let srv = validate_srv_block(&block, &mut context()).unwrap_err();
+            assert!(upstream.to_string().contains("`priority`"), "{upstream}");
+            assert!(srv.to_string().contains("`priority`"), "{srv}");
+        }
+    }
+
+    #[test]
+    fn priority_bounds_are_accepted() {
+        for priority in [0, 65_535] {
+            let block = with_priority(priority);
+            assert!(validate_upstream_block(&block, &mut context()).is_ok());
+            assert!(validate_srv_block(&block, &mut context()).is_ok());
+        }
     }
 }
