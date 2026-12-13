@@ -19,9 +19,13 @@ use crate::upstream::circuit::emit_circuit_metric;
 use crate::upstream::flapping::emit_flapping_metric;
 use crate::upstream::lb::p2c_ewma;
 use crate::upstream::lb::{ConsistentHashRing, LoadBalancerAlgorithmInner};
-pub use crate::ProxyState;
+use crate::ProxyState;
 
-pub struct ReverseProxyStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ReverseProxyStage {
     pub state: Arc<ProxyState>,
 }
 

@@ -8,7 +8,7 @@ use http_body_util::{combinators::UnsyncBoxBody, BodyExt};
 
 use crate::connections::PooledConnection;
 
-pub struct ExtendedConnectRequestBody {
+pub(super) struct ExtendedConnectRequestBody {
     rx: tokio::sync::oneshot::Receiver<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
     inner: Option<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
 }
@@ -16,7 +16,7 @@ pub struct ExtendedConnectRequestBody {
 impl ExtendedConnectRequestBody {
     #[inline]
     #[must_use]
-    pub fn new() -> (
+    pub(super) fn new() -> (
         tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
         Self,
     ) {
@@ -74,7 +74,7 @@ impl hyper::body::Body for ExtendedConnectRequestBody {
 ///
 /// The tunnel runs in a detached task; failures there are logged, not returned.
 #[inline]
-pub fn handle_extended_connect(
+pub(super) fn handle_extended_connect(
     upgraded_body_tx: hyper::body::Incoming,
     upgraded_body_rx: tokio::sync::oneshot::Sender<UnsyncBoxBody<bytes::Bytes, std::io::Error>>,
     req_extensions: http::Extensions,

@@ -17,7 +17,11 @@ use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorith
 /// For SRV upstreams, this performs DNS resolution. For static upstreams,
 /// it returns them as-is.
 #[inline]
-pub async fn resolve_upstreams(upstreams: Vec<Upstream>) -> Vec<Arc<ResolvedUpstream>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn resolve_upstreams(upstreams: Vec<Upstream>) -> Vec<Arc<ResolvedUpstream>> {
     // Capacity of at least the number of upstreams to avoid reallocations in many cases.
     let mut resolved = Vec::with_capacity(upstreams.len());
     for upstream in upstreams {
@@ -28,7 +32,11 @@ pub async fn resolve_upstreams(upstreams: Vec<Upstream>) -> Vec<Arc<ResolvedUpst
 
 /// Backends skipped during a selection round and the reason each was skipped.
 #[derive(Default)]
-pub struct SelectionExclusions {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SelectionExclusions {
     /// Backends already tried by this request's retry loop.
     pub already_tried: Vec<Arc<ResolvedUpstream>>,
     /// Backends skipped because their circuit breaker is open.
@@ -40,7 +48,11 @@ pub struct SelectionExclusions {
 /// The result of one backend selection round: the selected backend, its
 /// connection tracker (if any), the candidate scores from the load-balancer
 /// algorithm, and the backends skipped along the way.
-pub struct SelectionOutcome {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SelectionOutcome {
     /// The selected upstream.
     pub upstream: Arc<ResolvedUpstream>,
     /// Connection tracker for LeastConnections/TwoRandomChoices.
@@ -63,7 +75,11 @@ pub struct SelectionOutcome {
 /// by this request's retry loop. Backends are grouped by priority (lower
 /// value = higher priority); the highest-priority tier is tried first and
 /// the next tier is used as a fallback once a tier is exhausted.
-pub struct BackendSet<'a> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BackendSet<'a> {
     upstreams: &'a [Arc<ResolvedUpstream>],
     algorithm: &'a LoadBalancerAlgorithmInner,
     conn_state: Option<&'a ConnectionsTrackState>,
@@ -87,7 +103,7 @@ impl<'a> BackendSet<'a> {
         reason = "each argument is one independent borrowed piece of selection state; a parameter struct would repeat the fields of `BackendSet`"
     )]
     #[inline]
-    pub fn new(
+    pub(crate) fn new(
         upstreams: &'a [Arc<ResolvedUpstream>],
         algorithm: &'a LoadBalancerAlgorithmInner,
         conn_state: Option<&'a ConnectionsTrackState>,
@@ -120,7 +136,7 @@ impl<'a> BackendSet<'a> {
     /// Count how many backends are currently available for selection.
     #[inline]
     #[must_use]
-    pub fn available_count(&self) -> usize {
+    pub(crate) fn available_count(&self) -> usize {
         self.upstreams
             .iter()
             .filter(|u| {
@@ -143,7 +159,7 @@ impl<'a> BackendSet<'a> {
     /// exclusions recorded by the final round stay pending for
     /// [`Self::take_exclusions`].
     #[inline]
-    pub fn next_backend(&mut self) -> Option<SelectionOutcome> {
+    pub(crate) fn next_backend(&mut self) -> Option<SelectionOutcome> {
         if self.upstreams.is_empty() {
             return None;
         }
@@ -222,7 +238,7 @@ impl<'a> BackendSet<'a> {
     /// After `next_backend` returns `None`, this exposes why the last round
     /// failed so the caller can still report the excluded backends.
     #[inline]
-    pub fn take_exclusions(&mut self) -> SelectionExclusions {
+    pub(crate) fn take_exclusions(&mut self) -> SelectionExclusions {
         std::mem::take(&mut self.exclusions)
     }
 
@@ -331,7 +347,7 @@ impl<'a> BackendSet<'a> {
 
     /// Mark that the circuit breaker state of a backend has changed, so metrics can be updated.
     #[inline]
-    pub fn mark_circuit_state_changed(&mut self, upstream: Arc<ResolvedUpstream>) {
+    pub(crate) fn mark_circuit_state_changed(&mut self, upstream: Arc<ResolvedUpstream>) {
         if self.metrics_resolved_ip {
             self.breaker_state_changed.insert(upstream);
         } else {
@@ -343,7 +359,7 @@ impl<'a> BackendSet<'a> {
     /// Obtain circuit breaker metrics for backends whose circuit breaker state has been changed
     #[inline]
     #[must_use]
-    pub fn get_circuit_metrics(&self) -> crate::metrics::CircuitBreakerMetrics {
+    pub(crate) fn get_circuit_metrics(&self) -> crate::metrics::CircuitBreakerMetrics {
         if self.breaker_state_changed.is_empty() && self.breaker_state_changed_nmri.is_empty() {
             // Nothing changed, so nothing to return (as fast path)...
             return vec![];

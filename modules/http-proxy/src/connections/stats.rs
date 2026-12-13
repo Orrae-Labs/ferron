@@ -11,12 +11,20 @@ use crate::types::upstream::ResolvedUpstream;
 ///
 /// Tracks idle and outstanding connection counts per (worker thread, upstream) pair.
 /// Updated at pull/return boundaries and consumed by a background gauge emission task.
-pub static POOL_STATS: LazyLock<PoolStatsCollector> = LazyLock::new(PoolStatsCollector::new);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static POOL_STATS: LazyLock<PoolStatsCollector> = LazyLock::new(PoolStatsCollector::new);
 
 /// Key of the per-thread pool stats: (worker thread, upstream).
-pub type StatsKey = (ThreadId, Arc<ResolvedUpstream>);
+type StatsKey = (ThreadId, Arc<ResolvedUpstream>);
 
-pub struct PoolStatsCollector {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PoolStatsCollector {
     // AtomicUsize #1 - idle connections
     // AtomicUsize #2 - outstanding connections
     inner: DashMap<StatsKey, (AtomicUsize, AtomicUsize), FxBuildHasher>,
@@ -33,7 +41,7 @@ impl PoolStatsCollector {
     }
 
     #[inline]
-    pub fn record_idle_eviction(
+    pub(super) fn record_idle_eviction(
         &self,
         thread_id: ThreadId,
         upstream: &Arc<ResolvedUpstream>,
@@ -47,7 +55,7 @@ impl PoolStatsCollector {
     }
 
     #[inline]
-    pub fn record_pull(
+    pub(super) fn record_pull(
         &self,
         thread_id: ThreadId,
         upstream: &Arc<ResolvedUpstream>,
@@ -61,7 +69,7 @@ impl PoolStatsCollector {
     }
 
     #[inline]
-    pub fn record_return(
+    pub(super) fn record_return(
         &self,
         thread_id: ThreadId,
         upstream: &Arc<ResolvedUpstream>,
@@ -75,7 +83,7 @@ impl PoolStatsCollector {
     }
 
     #[inline]
-    pub fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
+    pub(super) fn record_local_limit(&self, upstream: &Arc<ResolvedUpstream>, local_limit: usize) {
         let entry = self.local_limits.get(upstream).unwrap_or_else(|| {
             self.local_limits
                 .entry(upstream.clone())
@@ -103,7 +111,7 @@ impl PoolStatsCollector {
 
     #[inline]
     #[must_use]
-    pub fn snapshot(&self) -> Vec<(StatsKey, (usize, usize))> {
+    pub(crate) fn snapshot(&self) -> Vec<(StatsKey, (usize, usize))> {
         self.inner
             .iter()
             .map(|entry| {
@@ -117,7 +125,7 @@ impl PoolStatsCollector {
 
     #[inline]
     #[must_use]
-    pub fn snapshot_local_limits(&self) -> Vec<(Arc<ResolvedUpstream>, usize)> {
+    pub(crate) fn snapshot_local_limits(&self) -> Vec<(Arc<ResolvedUpstream>, usize)> {
         self.local_limits
             .iter()
             .filter_map(|entry| {

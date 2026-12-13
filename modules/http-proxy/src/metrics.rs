@@ -14,14 +14,38 @@ use crate::types::ConnectionsTrackState;
 /// UCUM annotation units for metrics. The braces are part of the unit string,
 /// not formatting placeholders; keeping them in constants keeps them away from
 /// local variables with the same name.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const UNIT_BACKEND: &str = "{backend}";
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const UNIT_RESPONSE: &str = "{response}";
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const UNIT_STATE: &str = "{state}";
 
-pub static PROXY_POOL_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0];
-pub static PROXY_TLS_BUCKETS: &[f64] = &[0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0];
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static PROXY_POOL_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0];
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static PROXY_TLS_BUCKETS: &[f64] = &[0.001, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0];
 
-pub type CircuitBreakerMetrics = Vec<(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type CircuitBreakerMetrics = Vec<(
     Arc<types::upstream::ResolvedUpstream>,
     Option<(u8, Option<bool>)>,
 )>;
@@ -104,7 +128,11 @@ impl ProxyMetrics {
 }
 
 #[inline]
-pub fn emit_proxy_failure_metric(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn emit_proxy_failure_metric(
     ctx: &HttpContext,
     status_code: u16,
     error_type: &str,
@@ -140,7 +168,11 @@ pub fn emit_proxy_failure_metric(
 /// client-side OTLP traces visibility into *why* the proxy chose a particular
 /// backend and what state it was in at the time of the request.
 #[inline]
-pub fn inject_upstream_state_span_attributes(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn inject_upstream_state_span_attributes(
     ctx: &mut HttpContext,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     circuit_breaker_state: &types::circuit::CircuitBreakerStateMap,
@@ -214,7 +246,11 @@ pub fn inject_upstream_state_span_attributes(
 /// Build resolved IP and DNS status attributes for proxy metrics.
 #[inline]
 #[must_use]
-pub fn resolved_ip_attrs(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn resolved_ip_attrs(
     metrics_resolved_ip: bool,
     backend: &Arc<types::upstream::ResolvedUpstream>,
 ) -> Vec<(&'static str, ferron_observability::MetricAttributeValue)> {
@@ -236,7 +272,11 @@ pub fn resolved_ip_attrs(
 }
 
 #[inline]
-pub fn emit_backend_excluded(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn emit_backend_excluded(
     events: &ferron_observability::CompositeEventSink,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     reason: &'static str,
@@ -274,7 +314,11 @@ pub fn emit_backend_excluded(
 }
 
 #[inline]
-pub fn emit_backend_unhealthy(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn emit_backend_unhealthy(
     events: &ferron_observability::CompositeEventSink,
     backend: &Arc<types::upstream::ResolvedUpstream>,
     health_check_type: &'static str,
@@ -321,7 +365,11 @@ pub fn emit_backend_unhealthy(
 /// request context, so the pipeline timeout path can attach them to the
 /// unfinished span.
 #[inline]
-pub fn inject_selected_backend_span_attributes(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn inject_selected_backend_span_attributes(
     ctx: &mut HttpContext,
     backend: &Arc<types::upstream::ResolvedUpstream>,
 ) {
@@ -362,7 +410,11 @@ pub fn inject_selected_backend_span_attributes(
 /// cache metrics on the secondary runtime.
 ///
 /// Spawned once from `ReverseProxyModule::start()`.
-pub async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
     loop {
         interval.tick().await;
@@ -375,7 +427,11 @@ pub async fn emit_pool_and_dns_metrics(pool_sink: Arc<CompositeEventSink>) {
 /// Background task that periodically purges expired DNS cache entries.
 ///
 /// Spawned once from `ReverseProxyModule::start()`.
-pub async fn cleanup_dns_cache_task() {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn cleanup_dns_cache_task() {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
         interval.tick().await;

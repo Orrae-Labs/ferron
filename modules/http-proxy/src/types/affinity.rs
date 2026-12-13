@@ -5,7 +5,11 @@ use std::time::Duration;
 
 /// `SameSite` cookie attribute mode.
 #[derive(Clone, Copy, Debug, Default)]
-pub enum SameSiteMode {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum SameSiteMode {
     Strict,
     #[default]
     Lax,
@@ -16,7 +20,7 @@ impl SameSiteMode {
     /// Return the string representation for Set-Cookie header.
     #[inline]
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Strict => "Strict",
             Self::Lax => "Lax",
@@ -27,7 +31,11 @@ impl SameSiteMode {
 
 /// Cookie-based session affinity configuration.
 #[derive(Clone, Debug)]
-pub struct CookieAffinityConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CookieAffinityConfig {
     /// Cookie name.
     pub name: String,
     /// Cookie TTL (None = session cookie).
@@ -61,7 +69,11 @@ impl Default for CookieAffinityConfig {
 
 /// Session affinity type configuration.
 #[derive(Clone, Debug)]
-pub enum AffinityType {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum AffinityType {
     /// Cookie-based affinity.
     Cookie(CookieAffinityConfig),
     /// Header-based affinity.
@@ -77,7 +89,11 @@ pub enum AffinityType {
 
 /// Session affinity configuration.
 #[derive(Clone, Debug)]
-pub struct AffinityConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AffinityConfig {
     /// The type of affinity to use.
     pub affinity_type: AffinityType,
 }

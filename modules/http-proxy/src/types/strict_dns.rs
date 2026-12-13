@@ -145,7 +145,7 @@ async fn resolve_and_cache(
 ///
 /// Results are cached based on the minimum TTL from the DNS response.
 #[inline]
-pub async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedUpstream>> {
+pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedUpstream>> {
     let Some((hostname, port)) = parse_host_port(&cfg.url) else {
         return Vec::new();
     };

@@ -4,7 +4,11 @@ use std::time::Duration;
 
 /// HTTP method for active health checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HealthCheckMethod {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HealthCheckMethod {
     /// HTTP GET request.
     Get,
     /// HTTP HEAD request.
@@ -15,7 +19,7 @@ impl HealthCheckMethod {
     /// Return the string representation for the HTTP method.
     #[inline]
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -25,7 +29,11 @@ impl HealthCheckMethod {
 
 /// Expected HTTP status codes for health check success.
 #[derive(Clone, Debug)]
-pub enum ExpectedStatusCodes {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ExpectedStatusCodes {
     /// Match 2xx responses.
     Successful,
     /// Match 2xx and 3xx responses.
@@ -42,7 +50,7 @@ impl ExpectedStatusCodes {
     /// Check if a given status code matches the expected set.
     #[inline]
     #[must_use]
-    pub fn matches(&self, status: u16) -> bool {
+    pub(crate) fn matches(&self, status: u16) -> bool {
         match self {
             Self::Successful => (200..300).contains(&status),
             Self::SuccessfulOrRedirect => (200..400).contains(&status),
@@ -59,7 +67,11 @@ impl ExpectedStatusCodes {
 /// to determine their health status. When enabled, the proxy sends
 /// periodic HTTP requests to a configured endpoint.
 #[derive(Clone, Debug)]
-pub struct UpstreamHealthCheckConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UpstreamHealthCheckConfig {
     /// Enable active health checks for this upstream.
     pub enabled: bool,
     /// HTTP method for probe requests (GET or HEAD).
@@ -108,7 +120,11 @@ impl Default for UpstreamHealthCheckConfig {
 /// This struct is updated by the health check task and consumed by
 /// the backend selection logic to determine upstream availability.
 #[derive(Clone, Debug)]
-pub struct HealthCheckState {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HealthCheckState {
     /// Current health status: true = healthy, false = unhealthy.
     pub is_healthy: bool,
     /// Consecutive failure counter when unhealthy.
@@ -148,7 +164,11 @@ impl Default for HealthCheckState {
 /// one unreachable address mark every address behind the hostname unhealthy.
 ///
 /// This mirrors how the circuit breaker keys its own state.
-pub type HealthCheckStateMap = std::sync::Arc<
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type HealthCheckStateMap = std::sync::Arc<
     dashmap::DashMap<
         std::sync::Arc<super::upstream::ResolvedUpstream>,
         HealthCheckState,

@@ -8,11 +8,11 @@ use crate::types::affinity::AffinityType;
 
 /// Extract the affinity key + cookie status from the request.
 #[inline]
-pub fn extract_affinity_key(
-    affinity: &Option<crate::config::AffinityConfig>,
+pub(super) fn extract_affinity_key(
+    affinity: Option<&crate::config::AffinityConfig>,
     ctx: &ferron_http::HttpContext,
 ) -> Option<(Vec<u8>, bool)> {
-    let affinity = affinity.as_ref()?;
+    let affinity = affinity?;
 
     let (key, cookie_set) = match &affinity.affinity_type {
         AffinityType::Cookie(cfg) => {
@@ -79,9 +79,9 @@ fn parse_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
 /// Set the affinity cookie on the response if using cookie affinity
 /// and no valid cookie was present in the request.
 #[inline]
-pub fn maybe_set_affinity_cookie(
+pub(super) fn maybe_set_affinity_cookie(
     resp: ferron_http::HttpResponse,
-    affinity: &Option<crate::config::AffinityConfig>,
+    affinity: Option<&crate::config::AffinityConfig>,
     backend_id: Option<String>,
 ) -> ferron_http::HttpResponse {
     let Some(affinity) = affinity else {

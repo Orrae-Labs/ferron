@@ -3,14 +3,10 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use ferron_http_proxy::types::upstream::ResolvedUpstream;
-use ferron_http_proxy::types::ConnectionsTrackState;
-use ferron_http_proxy::upstream::lb::p2c_ewma::{
-    compute_score, get_decayed_ewma, is_warming_up, update_ewma, EwmaStateMap, P2cEwmaParams,
-};
-use ferron_http_proxy::upstream::lb::selector::select_backend_index;
-use ferron_http_proxy::upstream::lb::{
-    ConsistentHashRing, LoadBalancerAlgorithmInner, WeightedRoundRobinState,
+use ferron_http_proxy::fuzz::{
+    compute_score, get_decayed_ewma, is_warming_up, select_backend_index, update_ewma,
+    ConnectionsTrackState, ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner,
+    P2cEwmaParams, ResolvedUpstream, WeightedRoundRobinState,
 };
 use libfuzzer_sys::fuzz_target;
 use rustc_hash::FxBuildHasher;
@@ -63,7 +59,7 @@ fn parse_input(input: &[u8]) -> Option<(u8, Vec<Arc<ResolvedUpstream>>, &[u8])> 
         backends.push(Arc::new(ResolvedUpstream {
             proxy_to,
             proxy_unix: None,
-            inner: ferron_http_proxy::types::upstream::UpstreamInner {
+            inner: ferron_http_proxy::fuzz::UpstreamInner {
                 weight,
                 mtls: None,
                 priority: 0,
@@ -72,7 +68,7 @@ fn parse_input(input: &[u8]) -> Option<(u8, Vec<Arc<ResolvedUpstream>>, &[u8])> 
                 limit: None,
             },
             connect_to: None,
-            dns_status: ferron_http_proxy::types::upstream::DnsResolutionStatus::NotApplicable,
+            dns_status: ferron_http_proxy::fuzz::DnsResolutionStatus::NotApplicable,
         }));
     }
 

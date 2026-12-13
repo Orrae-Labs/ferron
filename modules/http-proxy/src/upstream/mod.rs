@@ -3,10 +3,22 @@
 //! This module re-exports types from `crate::types` and provides upstream-specific
 //! functions (affinity, circuit breaker, resolution).
 
-pub mod affinity;
-pub mod circuit;
-pub mod flapping;
-pub mod lb;
+mod affinity;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod circuit;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod flapping;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod lb;
 mod resolution;
 
 #[cfg(test)]
@@ -16,8 +28,16 @@ use ferron_observability::LogAttributeValue;
 use std::hash::BuildHasher;
 
 // Re-export upstream-specific functions
-pub use circuit::{record_backend_response, record_backend_transport_failure};
-pub use resolution::{resolve_upstreams, BackendSet, SelectionOutcome};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use circuit::{record_backend_response, record_backend_transport_failure};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use resolution::{resolve_upstreams, BackendSet, SelectionOutcome};
 
 /// Returns an [`ahash::AHasher`] with a consistent seed.
 ///
@@ -38,7 +58,11 @@ fn get_ahasher() -> ahash::AHasher {
 /// Obtains log attributes and upstream log ID for health checking
 #[inline]
 #[must_use]
-pub fn health_upstream_attrs(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn health_upstream_attrs(
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
 ) -> (Vec<(&'static str, LogAttributeValue)>, String) {
     let mut health_attrs = Vec::with_capacity(8);

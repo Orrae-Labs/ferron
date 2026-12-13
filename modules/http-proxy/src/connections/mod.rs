@@ -16,17 +16,25 @@ use crossbeam_queue::SegQueue;
 use rustc_hash::FxHashMap;
 use tokio_util::sync::CancellationToken;
 
-pub mod pool;
-pub mod stats;
+mod pool;
+mod stats;
 
 use self::pool::SingleThreadPool;
 use crate::send_request::SendRequestWrapper;
 use crate::types::upstream::ResolvedUpstream;
 
-pub use stats::*;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use stats::*;
 
 /// Connection pool key type: (upstream via Arc for cheap cloning, optional client IP for PROXY protocol).
-pub type PoolKey = (Arc<ResolvedUpstream>, Option<IpAddr>);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type PoolKey = (Arc<ResolvedUpstream>, Option<IpAddr>);
 
 /// Thread-local pool storage.
 ///
@@ -105,7 +113,11 @@ static PENDING_PULLS: LazyLock<parking_lot::RwLock<PendingPulls>> =
 static PENDING_PULL_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Concrete pool item type used throughout the proxy.
-pub struct PooledConnection {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PooledConnection {
     inner: Option<self::pool::PoolItem<PoolKey, Arc<ResolvedUpstream>, SendRequestWrapper>>,
 }
 
@@ -174,7 +186,11 @@ impl Drop for PooledConnection {
 ///
 /// This manager coordinates thread-local pools with a global concurrent limit.
 /// Each thread owns its own pool instance, eliminating cross-thread contention.
-pub struct ConnectionManager {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ConnectionManager {
     /// Pre-thread global limit. Uses `AtomicUsize` for thread-safe interior mutability.
     global_limit_per_thread: AtomicUsize,
     /// Per-upstream local limits, already scaled to the per-thread capacity.
@@ -187,7 +203,7 @@ impl ConnectionManager {
     /// Creates a new `ConnectionManager` with the given global limit.
     #[inline]
     #[must_use]
-    pub fn with_global_limit(global_limit: usize) -> Self {
+    pub(crate) fn with_global_limit(global_limit: usize) -> Self {
         let available_parallelism = std::thread::available_parallelism()
             .ok()
             .map_or(1, std::num::NonZero::get);
@@ -205,7 +221,7 @@ impl ConnectionManager {
 
     /// Set or update a per-upstream local connection limit.
     #[inline]
-    pub fn set_local_limit(&self, upstream: Arc<ResolvedUpstream>, limit: usize) -> usize {
+    pub(crate) fn set_local_limit(&self, upstream: Arc<ResolvedUpstream>, limit: usize) -> usize {
         POOL_STATS.record_local_limit(&upstream, limit);
         self.local_limits.write().insert(upstream, limit);
         limit
@@ -213,7 +229,7 @@ impl ConnectionManager {
 
     /// Get the local limit value for an upstream.
     #[inline]
-    pub fn get_local_limit(&self, upstream: &Arc<ResolvedUpstream>) -> Option<usize> {
+    pub(crate) fn get_local_limit(&self, upstream: &Arc<ResolvedUpstream>) -> Option<usize> {
         self.local_limits.read().get(upstream).copied()
     }
 
@@ -221,7 +237,7 @@ impl ConnectionManager {
     ///
     /// Existing thread-local pools observe the new capacity on their next access.
     #[inline]
-    pub fn update_global_limit(&self, new_limit: usize) {
+    pub(crate) fn update_global_limit(&self, new_limit: usize) {
         let available_parallelism = self.available_parallelism;
         let per_thread = if available_parallelism > 0 {
             new_limit.div_ceil(available_parallelism)
@@ -331,7 +347,7 @@ impl ConnectionManager {
 
     /// Pulls a connection from the pool, waiting if necessary for one to become available.
     #[inline]
-    pub async fn pull(
+    pub(crate) async fn pull(
         &self,
         upstream: Arc<ResolvedUpstream>,
         client_ip: Option<IpAddr>,
@@ -353,7 +369,7 @@ impl ConnectionManager {
     ///
     /// Returns `None` if the pool is at capacity (caller should establish a new connection).
     #[inline]
-    pub async fn pull_with_local_limit(
+    pub(crate) async fn pull_with_local_limit(
         &self,
         upstream: Arc<ResolvedUpstream>,
         client_ip: Option<IpAddr>,
@@ -378,7 +394,7 @@ impl ConnectionManager {
 
     /// Pulls an existing connection from the pool, waiting if necessary for one to become available.
     #[inline]
-    pub async fn pull_existing(
+    pub(crate) async fn pull_existing(
         &self,
         upstream: Arc<ResolvedUpstream>,
         client_ip: Option<IpAddr>,
@@ -404,7 +420,7 @@ impl ConnectionManager {
     ///
     /// Returns `None` if the pool is at capacity (caller should establish a new connection).
     #[inline]
-    pub async fn pull_existing_with_local_limit(
+    pub(crate) async fn pull_existing_with_local_limit(
         &self,
         upstream: Arc<ResolvedUpstream>,
         client_ip: Option<IpAddr>,
@@ -500,7 +516,11 @@ impl ConnectionManager {
 /// This is used by `TrackedBody` to return connections after the response body
 /// is fully consumed.
 #[inline]
-pub fn return_connection_to_pool(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn return_connection_to_pool(
     key: &PoolKey,
     wrapper: SendRequestWrapper,
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
@@ -545,7 +565,11 @@ pub fn return_connection_to_pool(
 /// slot is released (outstanding is decremented, waiters are woken) and the
 /// connection is dropped instead of parked as idle.
 #[inline]
-pub fn discard_connection_to_pool(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn discard_connection_to_pool(
     key: &PoolKey,
     local_limit_key: Option<&Arc<ResolvedUpstream>>,
     is_unix: bool,

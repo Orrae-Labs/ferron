@@ -5,7 +5,11 @@ use http::StatusCode;
 
 /// Typed errors for the HTTP reverse proxy.
 #[derive(Debug)]
-pub enum ProxyError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ProxyError {
     InvalidUpstreamUrl(String),
     ConnectFailed(String),
     ConnectFailedUnavailable(String),
@@ -123,7 +127,7 @@ impl ProxyError {
     /// Machine-friendly error type identifier.
     #[inline]
     #[must_use]
-    pub const fn error_type(&self) -> &'static str {
+    pub(crate) const fn error_type(&self) -> &'static str {
         match self {
             Self::InvalidUpstreamUrl(_) => "invalid_upstream_url",
             Self::ConnectFailed(_) | Self::ConnectFailedUnavailable(_) => "connect_failed",
@@ -142,7 +146,7 @@ impl ProxyError {
     /// Short human-readable summary suitable for log.summary.
     #[inline]
     #[must_use]
-    pub const fn summary(&self) -> &'static str {
+    pub(crate) const fn summary(&self) -> &'static str {
         match self {
             Self::InvalidUpstreamUrl(_) => "Reverse proxy: invalid upstream URL",
             Self::ConnectFailed(_) => "Reverse proxy: connect failed",
@@ -165,7 +169,7 @@ impl ProxyError {
     /// io-kind classification previously split across helpers lives here.
     #[inline]
     #[must_use]
-    pub fn http_status_hint(&self) -> Option<StatusCode> {
+    pub(crate) fn http_status_hint(&self) -> Option<StatusCode> {
         match self {
             Self::ConnectFailedUnavailable(_) => Some(StatusCode::SERVICE_UNAVAILABLE),
             Self::Timeout(_) => Some(StatusCode::GATEWAY_TIMEOUT),

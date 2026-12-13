@@ -5,7 +5,11 @@ use crate::types::upstream::{ProxyHeader, Upstream};
 
 /// Retry budget configuration for the reverse proxy.
 #[derive(Clone)]
-pub struct RetryBudgetConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RetryBudgetConfig {
     /// Maximum retry rate as a fraction of steady-state traffic (0.0-1.0).
     pub max_retry_rate: f64,
     /// Maximum number of tokens in the bucket (burst capacity).
@@ -27,7 +31,11 @@ impl Default for RetryBudgetConfig {
 
 /// Circuit breaker configuration for the reverse proxy.
 #[derive(Clone)]
-pub struct CircuitBreakerConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CircuitBreakerConfig {
     pub enabled: bool,
     pub max_fails: u64,
     pub window: Duration,
@@ -64,7 +72,11 @@ impl Default for CircuitBreakerConfig {
     clippy::struct_excessive_bools,
     reason = "each bool mirrors one independent on/off configuration directive; no combination is invalid"
 )]
-pub struct ProxyConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProxyConfig {
     pub upstreams: Vec<Upstream>,
     pub algorithm: LoadBalancerAlgorithm,
     pub circuit_breaker: CircuitBreakerConfig,
@@ -122,6 +134,13 @@ impl Default for ProxyConfig {
 ///
 /// Defaults are chosen for general-purpose HTTP reverse proxy workloads.
 #[derive(Copy, Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct P2cEwmaParams {
     /// EWMA smoothing factor (α). Higher values weight the most recent
     /// observation more heavily. Default: 0.3

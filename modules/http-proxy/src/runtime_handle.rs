@@ -28,7 +28,11 @@ static RESOLVER_CACHE: OnceLock<
 ///
 /// Returns `None` if `Module::start()` has not been called yet.
 #[inline]
-pub fn try_get_secondary_runtime_handle() -> Option<(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn try_get_secondary_runtime_handle() -> Option<(
     tokio::runtime::Handle,
     Arc<ferron_observability::CompositeEventSink>,
 )> {
@@ -47,7 +51,11 @@ pub fn try_get_secondary_runtime_handle() -> Option<(
 /// Returns an error when the secondary runtime drops the capture task
 /// without running it (for example while it shuts down).
 #[inline]
-pub fn get_secondary_runtime_handle(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn get_secondary_runtime_handle(
     runtime: &Runtime,
     sink: Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<
@@ -80,7 +88,11 @@ pub fn get_secondary_runtime_handle(
 /// Returns `None` if the secondary runtime handle hasn't been captured yet
 /// (i.e., `Module::start()` hasn't been called).
 #[inline]
-pub fn get_or_create_resolver(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn get_or_create_resolver(
     dns_servers: &[std::net::IpAddr],
 ) -> Option<Arc<hickory_resolver::TokioResolver>> {
     use hickory_resolver::config::{NameServerConfig, ResolverConfig};

@@ -4,14 +4,40 @@
 //! `crate::types` to avoid circular dependencies.
 
 mod hash_ring;
-pub mod p2c_ewma;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod p2c_ewma;
 mod round_robin;
-pub mod selector;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod selector;
 
-pub use crate::types::lb::LoadBalancerAlgorithm;
+use crate::types::lb::LoadBalancerAlgorithm;
 use crate::upstream::lb::p2c_ewma::P2cEwmaParams;
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub use hash_ring::ConsistentHashRing;
-pub use p2c_ewma::EwmaStateMap;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use p2c_ewma::EwmaStateMap;
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub use round_robin::WeightedRoundRobinState;
 
 /// Runtime load balancer state.
@@ -22,6 +48,13 @@ pub use round_robin::WeightedRoundRobinState;
 /// The P2C+EWMA algorithm's per-backend latency state lives separately
 /// in [`EwmaStateMap`], shared from `ProxyState`.
 #[derive(Clone, Default)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub enum LoadBalancerAlgorithmInner {
     Random,
     RoundRobin(WeightedRoundRobinState),

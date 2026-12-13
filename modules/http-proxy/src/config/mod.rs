@@ -2,7 +2,7 @@
 
 mod directives;
 mod resilience;
-pub mod types;
+mod types;
 mod upstream;
 
 use std::error::Error;
@@ -15,9 +15,24 @@ use ferron_core::config::{
 };
 use rustls::pki_types::pem::PemObject;
 
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub use self::types::P2cEwmaParams;
-pub use self::types::{CircuitBreakerConfig, ProxyConfig, RetryBudgetConfig};
-pub use crate::types::affinity::{AffinityConfig, AffinityType};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::types::{CircuitBreakerConfig, ProxyConfig, RetryBudgetConfig};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use crate::types::affinity::{AffinityConfig, AffinityType};
 
 use self::directives::{parse_affinity_entry, parse_request_header_entry};
 use self::resilience::{parse_circuit_breaker, parse_retry_budget};
@@ -30,7 +45,11 @@ const DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// Default connection timeout in milliseconds.
 const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 2_000;
 /// mTLS file cache
-pub static TLS_FILE_CACHE: LazyLock<DashMap<String, std::sync::Arc<Vec<u8>>>> =
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static TLS_FILE_CACHE: LazyLock<DashMap<String, std::sync::Arc<Vec<u8>>>> =
     LazyLock::new(DashMap::new);
 
 /// The first argument of the first entry of a directive.
@@ -111,7 +130,11 @@ fn load_certificates(
 /// unknown algorithm, PROXY header version, affinity type or header name),
 /// or when a CA bundle or mTLS file cannot be read or parsed.
 #[inline]
-pub fn parse_proxy_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_proxy_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<ProxyConfig>, Box<dyn Error + Send + Sync>> {
     let entries = ctx.configuration.get_entries("proxy", false);

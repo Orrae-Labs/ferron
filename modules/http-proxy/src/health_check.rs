@@ -512,7 +512,11 @@ fn emit_probe_metrics(
 /// Returns false if health checks are enabled and the upstream is marked unhealthy.
 #[inline]
 #[must_use]
-pub fn is_upstream_healthy(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_upstream_healthy(
     state_map: &HealthCheckStateMap,
     upstream: &Arc<ResolvedUpstream>,
 ) -> bool {
@@ -526,7 +530,11 @@ pub fn is_upstream_healthy(
 /// to avoid requiring a Tokio context in the pipeline stage.
 #[inline]
 #[must_use]
-pub fn spawn_health_check_task(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn spawn_health_check_task(
     upstreams: Vec<Upstream>,
     state_map: HealthCheckStateMap,
     runtime_handle: &tokio::runtime::Handle,

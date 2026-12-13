@@ -91,7 +91,11 @@ pub struct ResolvedUpstream {
 
 /// Proxy protocol version to send to backends.
 #[derive(Clone, Copy, Debug)]
-pub enum ProxyHeader {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ProxyHeader {
     /// `HAProxy` PROXY protocol v1 (text-based).
     V1,
     /// `HAProxy` PROXY protocol v2 (binary).
@@ -100,7 +104,11 @@ pub enum ProxyHeader {
 
 /// Configured upstream backend.
 #[derive(Clone, Debug)]
-pub struct StaticUpstream {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StaticUpstream {
     /// Target URL.
     pub url: String,
     /// Optional Unix socket path.
@@ -124,7 +132,11 @@ pub struct StaticUpstream {
 /// The DNS resolver and runtime handle are obtained lazily at resolution time
 /// from the globally-captured secondary runtime handle.
 #[derive(Clone)]
-pub struct SrvUpstream {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SrvUpstream {
     /// SRV record name (e.g. `_http._tcp.example.com`).
     pub srv_name: String,
     /// Custom DNS servers (empty = use system resolver).
@@ -137,7 +149,11 @@ pub struct SrvUpstream {
 
 /// An upstream backend, either a static URL or an SRV record.
 #[derive(Clone)]
-pub enum Upstream {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Upstream {
     /// Static upstream with a fixed URL and configuration.
     Static(StaticUpstream),
     /// SRV-based upstream resolved via DNS.
@@ -151,7 +167,7 @@ impl Upstream {
     /// (strict DNS mode), or pass through as-is for IP literals, Unix sockets,
     /// and logical DNS mode. SRV upstreams perform an SRV DNS lookup.
     #[inline]
-    pub async fn resolve(self) -> Vec<Arc<ResolvedUpstream>> {
+    pub(crate) async fn resolve(self) -> Vec<Arc<ResolvedUpstream>> {
         match self {
             Self::Static(cfg) => {
                 let needs_dns = !cfg.logical_dns
@@ -183,7 +199,11 @@ impl Upstream {
 /// Returns true if the URL host is an IP literal (IPv4 or IPv6) or localhost.
 #[inline]
 #[must_use]
-pub fn is_ip_literal_or_localhost(url: &str) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_ip_literal_or_localhost(url: &str) -> bool {
     let host = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))

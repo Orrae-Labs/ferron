@@ -7,14 +7,30 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::Arc;
 
-pub const CIRCUIT_BREAKER_STATUS_CLOSED: u8 = 0;
-pub const CIRCUIT_BREAKER_STATUS_OPEN: u8 = 1;
-pub const CIRCUIT_BREAKER_STATUS_HALFOPEN: u8 = 2;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const CIRCUIT_BREAKER_STATUS_CLOSED: u8 = 0;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const CIRCUIT_BREAKER_STATUS_OPEN: u8 = 1;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const CIRCUIT_BREAKER_STATUS_HALFOPEN: u8 = 2;
 
 /// Returns a human-readable label for the circuit breaker status value.
 #[inline]
 #[must_use]
-pub const fn circuit_breaker_state_label(status: u8) -> &'static str {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const fn circuit_breaker_state_label(status: u8) -> &'static str {
     match status {
         CIRCUIT_BREAKER_STATUS_CLOSED => "closed",
         CIRCUIT_BREAKER_STATUS_OPEN => "open",
@@ -27,6 +43,13 @@ pub const fn circuit_breaker_state_label(status: u8) -> &'static str {
 ///
 /// This state is stored in a `DashMap` keyed by `ResolvedUpstream`.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct CircuitBreakerState {
     /// Queue of failure timestamps within the configured window.
     pub recent_failures: Option<Arc<crossbeam_queue::ArrayQueue<std::time::Instant>>>,
@@ -65,7 +88,11 @@ impl Default for CircuitBreakerState {
     }
 }
 
-pub type CircuitBreakerStateMap = Arc<
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type CircuitBreakerStateMap = Arc<
     dashmap::DashMap<
         Arc<super::upstream::ResolvedUpstream>,
         CircuitBreakerState,

@@ -1,7 +1,7 @@
 //! SRV record resolution for dynamic upstream discovery.
 
 #[inline]
-pub async fn resolve_srv(
+pub(super) async fn resolve_srv(
     srv_data: super::upstream::SrvUpstream,
 ) -> Vec<std::sync::Arc<super::upstream::ResolvedUpstream>> {
     let priority_offset = srv_data.priority;

@@ -14,7 +14,11 @@ use rustc_hash::FxBuildHasher;
 ///
 /// Values are shared across requests for one configuration generation and
 /// invalidated wholesale on reload via [`clear`](PerConfigCache::clear).
-pub struct PerConfigCache<T> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PerConfigCache<T> {
     inner: DashMap<Vec<usize>, T, FxBuildHasher>,
 }
 
@@ -29,7 +33,7 @@ impl<T> PerConfigCache<T> {
     /// Create an empty cache.
     #[inline]
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: DashMap::with_hasher(FxBuildHasher),
         }
@@ -40,7 +44,7 @@ impl<T> PerConfigCache<T> {
     /// `init` runs at most once per key; concurrent callers receive the
     /// same value.
     #[inline]
-    pub fn get_or_insert_with(&self, key: &[usize], init: impl FnOnce() -> T) -> T
+    pub(crate) fn get_or_insert_with(&self, key: &[usize], init: impl FnOnce() -> T) -> T
     where
         T: Clone,
     {
@@ -49,7 +53,7 @@ impl<T> PerConfigCache<T> {
 
     /// Remove all entries.
     #[inline]
-    pub fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.inner.clear();
     }
 }
@@ -59,7 +63,11 @@ impl<T> PerConfigCache<T> {
 /// Health check probe loops (and any future per-config background task)
 /// are registered here so that a config reload cancels the old generation
 /// instead of leaking one infinite loop per reload.
-pub struct TaskRegistry {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TaskRegistry {
     inner: DashMap<Vec<usize>, tokio::task::AbortHandle, FxBuildHasher>,
 }
 
@@ -74,7 +82,7 @@ impl TaskRegistry {
     /// Create an empty registry.
     #[inline]
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: DashMap::with_hasher(FxBuildHasher),
         }
@@ -86,7 +94,11 @@ impl TaskRegistry {
     /// idempotent per configuration generation. Returns `true` when a new
     /// task was spawned.
     #[inline]
-    pub fn ensure(&self, key: &[usize], spawn: impl FnOnce() -> tokio::task::AbortHandle) -> bool {
+    pub(crate) fn ensure(
+        &self,
+        key: &[usize],
+        spawn: impl FnOnce() -> tokio::task::AbortHandle,
+    ) -> bool {
         match self.inner.entry(key.to_vec()) {
             dashmap::Entry::Occupied(_) => false,
             dashmap::Entry::Vacant(entry) => {
@@ -99,7 +111,7 @@ impl TaskRegistry {
     /// Whether `key` has a registered task.
     #[inline]
     #[must_use]
-    pub fn contains_key(&self, key: &[usize]) -> bool {
+    pub(crate) fn contains_key(&self, key: &[usize]) -> bool {
         self.inner.contains_key(key)
     }
 
@@ -108,7 +120,7 @@ impl TaskRegistry {
     /// Handles are collected before aborting so no shard lock is held
     /// while a task is cancelled.
     #[inline]
-    pub fn abort_all(&self) {
+    pub(crate) fn abort_all(&self) {
         let handles: Vec<_> = self
             .inner
             .iter()

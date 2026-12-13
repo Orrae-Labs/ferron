@@ -19,7 +19,11 @@ use dashmap::DashMap;
 use ferron_core::cast::{u64_to_f64, usize_to_f64};
 use rustc_hash::FxBuildHasher;
 
-pub use crate::config::P2cEwmaParams;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use crate::config::P2cEwmaParams;
 use crate::types::upstream::ResolvedUpstream;
 
 /// Number of initial samples taken with a simple running average before
@@ -27,6 +31,13 @@ use crate::types::upstream::ResolvedUpstream;
 const WARMUP_SAMPLES: u64 = 10;
 
 /// Per-backend EWMA state.
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct EwmaData {
     /// Current EWMA (or running average during warm-up) latency in seconds.
     pub ewma: f64,
@@ -37,6 +48,13 @@ pub struct EwmaData {
 }
 
 /// Shared map from upstream to its EWMA data.
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub type EwmaStateMap = Arc<DashMap<Arc<ResolvedUpstream>, EwmaData, FxBuildHasher>>;
 
 /// Update (or initialise) the EWMA for a backend with a new latency
@@ -49,6 +67,13 @@ pub type EwmaStateMap = Arc<DashMap<Arc<ResolvedUpstream>, EwmaData, FxBuildHash
 /// Non-finite latency values (NaN, Inf) are silently ignored to prevent
 /// EWMA corruption and biased P2C selection.
 #[inline]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn update_ewma(
     state_map: &EwmaStateMap,
     upstream: &Arc<ResolvedUpstream>,
@@ -90,6 +115,13 @@ pub fn update_ewma(
 /// fades naturally.
 #[inline]
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn get_decayed_ewma(
     state_map: &EwmaStateMap,
     upstream: &ResolvedUpstream,
@@ -112,6 +144,13 @@ pub fn get_decayed_ewma(
 /// Lower score = more preferred.
 #[inline]
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn compute_score(ewma: f64, active_connections: usize, params: &P2cEwmaParams) -> f64 {
     let score = usize_to_f64(active_connections).mul_add(params.connection_penalty, ewma);
 
@@ -126,6 +165,13 @@ pub fn compute_score(ewma: f64, active_connections: usize, params: &P2cEwmaParam
 /// Returns `true` while the backend is still in the linear warm-up phase.
 #[inline]
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn is_warming_up(state_map: &EwmaStateMap, upstream: &Arc<ResolvedUpstream>) -> bool {
     state_map
         .get(upstream)

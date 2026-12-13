@@ -31,7 +31,7 @@ use crate::ProxyMetrics;
 use super::ext_connect::{handle_extended_connect, ExtendedConnectRequestBody};
 
 /// The backend a pooled send targets, and how to reach it.
-pub struct PoolTarget<'a> {
+pub(super) struct PoolTarget<'a> {
     /// Reverse proxy configuration of the request.
     pub config: &'a ProxyConfig,
     /// Connection pool manager.
@@ -122,7 +122,7 @@ async fn pull_item(target: &PoolTarget<'_>, metrics: &mut ProxyMetrics) -> Poole
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-pub async fn try_send_with_pool(
+pub(super) async fn try_send_with_pool(
     ctx: &mut HttpContext,
     target: &PoolTarget<'_>,
     tracked_connection: Option<Arc<()>>,

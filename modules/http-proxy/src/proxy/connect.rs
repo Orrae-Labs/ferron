@@ -39,7 +39,7 @@ const fn to_ipv6(ip: IpAddr) -> std::net::Ipv6Addr {
 /// Returns [`ProxyError::ProxyProtocolWriteFailed`] when the version 2 header
 /// builder fails.
 #[inline]
-pub fn build_proxy_protocol_header(
+pub(super) fn build_proxy_protocol_header(
     version: ProxyHeader,
     client_ip: IpAddr,
     local_ip: IpAddr,

@@ -169,7 +169,11 @@ impl RetryBudgetState {
 
 /// Shared retry budget state, clonable via `Arc`.
 #[derive(Clone)]
-pub struct SharedRetryBudget {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SharedRetryBudget {
     inner: Arc<RetryBudgetState>,
 }
 
@@ -177,7 +181,7 @@ impl SharedRetryBudget {
     /// Create a new shared retry budget from configuration parameters.
     #[inline]
     #[must_use]
-    pub fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
+    pub(crate) fn new(capacity: u64, refill_rate: f64, max_retry_rate: f64) -> Self {
         Self {
             inner: Arc::new(RetryBudgetState::new(capacity, refill_rate, max_retry_rate)),
         }
@@ -186,33 +190,33 @@ impl SharedRetryBudget {
     /// Attempt to consume one retry token. Returns `true` if allowed.
     #[inline]
     #[must_use]
-    pub fn try_consume_retry_token(&self) -> bool {
+    pub(crate) fn try_consume_retry_token(&self) -> bool {
         self.inner.try_consume_retry_token()
     }
 
     /// Record a successful request and deposit a token.
     #[inline]
-    pub fn record_request(&self) {
+    pub(crate) fn record_request(&self) {
         self.inner.record_request();
     }
 
     /// Record that a retry was attempted.
     #[inline]
-    pub fn record_retry(&self) {
+    pub(crate) fn record_retry(&self) {
         self.inner.record_retry();
     }
 
     /// Get the current number of available tokens (after refill).
     #[inline]
     #[must_use]
-    pub fn available_tokens(&self) -> f64 {
+    pub(crate) fn available_tokens(&self) -> f64 {
         self.inner.available_tokens()
     }
 
     /// Estimate seconds until `n` tokens are available.
     #[inline]
     #[must_use]
-    pub fn time_until_available(&self, n: u64) -> f64 {
+    pub(crate) fn time_until_available(&self, n: u64) -> f64 {
         self.inner.time_until_available(n)
     }
 }

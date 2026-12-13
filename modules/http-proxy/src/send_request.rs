@@ -22,14 +22,18 @@ struct ProxyBodyInner {
 }
 
 #[derive(Clone)]
-pub struct ProxyBody {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProxyBody {
     inner: Arc<parking_lot::Mutex<Option<ProxyBodyInner>>>,
 }
 
 impl ProxyBody {
     #[inline]
     #[must_use]
-    pub fn new(body: UnsyncBoxBody<Bytes, std::io::Error>) -> Self {
+    pub(crate) fn new(body: UnsyncBoxBody<Bytes, std::io::Error>) -> Self {
         let inner = Arc::new(parking_lot::Mutex::new(Some(ProxyBodyInner {
             inner: body,
             recycleable: true,
@@ -39,7 +43,7 @@ impl ProxyBody {
 
     #[inline]
     #[must_use]
-    pub fn recycle(self) -> Option<UnsyncBoxBody<Bytes, std::io::Error>> {
+    pub(crate) fn recycle(self) -> Option<UnsyncBoxBody<Bytes, std::io::Error>> {
         let mut guard = self.inner.lock();
         if !guard.as_ref().is_some_and(|i| i.recycleable) {
             return None;
@@ -101,7 +105,11 @@ impl SendRequestInner {
 }
 
 /// A pooled HTTP send request.
-pub struct SendRequestWrapper {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SendRequestWrapper {
     inner: Option<SendRequestInner>,
     last_used: std::time::Instant,
 }
@@ -135,7 +143,7 @@ impl SendRequestWrapper {
     /// Check if the connection is closed.
     #[inline]
     #[must_use]
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         match &self.inner {
             Some(SendRequestInner::Http1(inner)) => inner.is_closed(),
             Some(SendRequestInner::Http2(inner)) => inner.is_closed(),
@@ -150,7 +158,7 @@ impl SendRequestWrapper {
     /// - `(false, true)`: not ready yet, keep in pool (connection is alive)
     /// - `(_, false)`: dead/stale, discard
     #[inline]
-    pub fn check_ready(&mut self, timeout: Option<Duration>) -> (bool, bool) {
+    pub(crate) fn check_ready(&self, timeout: Option<Duration>) -> (bool, bool) {
         let Some(ref inner) = self.inner else {
             return (false, false);
         };
@@ -181,7 +189,7 @@ impl SendRequestWrapper {
     ///
     /// Returns `true` if the connection is now ready, `false` if closed/timed out.
     #[inline]
-    pub async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
+    pub(crate) async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
         std::future::poll_fn(|cx| match &mut self.inner {
             Some(i) => match i.poll_ready(cx) {
                 Poll::Ready(Ok(())) => {
@@ -202,7 +210,7 @@ impl SendRequestWrapper {
     /// Returns [`ProxyError::SendRequestError`] if the wrapper no longer holds a
     /// connection, or the hyper error converted to [`ProxyError`] if sending fails.
     /// On a send error the connection is dropped and the wrapper is left empty.
-    pub async fn send_request(
+    pub(crate) async fn send_request(
         &mut self,
         req: Request<ProxyBody>,
     ) -> Result<Response<Incoming>, ProxyError> {
@@ -228,14 +236,14 @@ impl SendRequestWrapper {
     /// Check if the connection is multiplexable (HTTP/2).
     #[inline]
     #[must_use]
-    pub const fn multiplexable(&self) -> bool {
+    pub(crate) const fn multiplexable(&self) -> bool {
         matches!(&self.inner, Some(SendRequestInner::Http2(_)))
     }
 
     /// Check if the connection would utilize extended CONNECT instead of HTTP upgrade.
     #[inline]
     #[must_use]
-    pub const fn extended_connect(&self) -> bool {
+    pub(crate) const fn extended_connect(&self) -> bool {
         matches!(&self.inner, Some(SendRequestInner::Http2(_)))
     }
 }
@@ -249,7 +257,14 @@ impl SendRequestWrapper {
 ///
 /// Returns the hyper handshake error converted to [`ProxyError`].
 #[inline]
-pub async fn http1_handshake<I, G>(io: I, drop_guard: G) -> Result<SendRequestWrapper, ProxyError>
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn http1_handshake<I, G>(
+    io: I,
+    drop_guard: G,
+) -> Result<SendRequestWrapper, ProxyError>
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
@@ -274,7 +289,14 @@ where
 ///
 /// Returns the hyper handshake error converted to [`ProxyError`].
 #[inline]
-pub async fn http2_handshake<I, G>(io: I, drop_guard: G) -> Result<SendRequestWrapper, ProxyError>
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn http2_handshake<I, G>(
+    io: I,
+    drop_guard: G,
+) -> Result<SendRequestWrapper, ProxyError>
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     G: 'static,
@@ -291,7 +313,11 @@ where
 }
 
 /// Information needed to return a connection back to the thread-local pool.
-pub struct PoolReturnInfo {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PoolReturnInfo {
     /// The upstream and client IP key.
     key: Option<PoolKey>,
     /// The connection wrapper to return.
@@ -311,7 +337,7 @@ impl PoolReturnInfo {
     /// upstream key.
     #[inline]
     #[must_use]
-    pub fn from_item(
+    pub(crate) fn from_item(
         mut item: PooledConnection,
         wrapper: SendRequestWrapper,
         is_unix: bool,
@@ -379,7 +405,11 @@ impl Drop for PoolReturnInfo {
 /// A tracked response body that returns the connection to the pool
 /// after the body is fully consumed, and decrements the connection
 /// tracker for LeastConnections/TwoRandomChoices algorithms.
-pub struct TrackedBody<B> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TrackedBody<B> {
     inner: B,
     /// Whether the upstream body has been fully drained.
     ///
@@ -395,7 +425,7 @@ pub struct TrackedBody<B> {
 
 impl<B> TrackedBody<B> {
     #[inline]
-    pub fn new(
+    pub(crate) fn new(
         inner: B,
         tracker: Option<Arc<()>>,
         truncated_tracker: Option<TruncatedTracker>,
@@ -481,7 +511,11 @@ where
 /// Used by `ContentLengthTrackingBody` to record bytes received and
 /// whether the body was truncated, and by `TruncatedTracker` to emit
 /// metrics/logs when the body is dropped.
-pub struct BodyTrackingState {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BodyTrackingState {
     /// Whether the body ended before the expected Content-Length.
     pub truncated: std::sync::atomic::AtomicBool,
     /// Total bytes received from the upstream body.
@@ -493,7 +527,7 @@ pub struct BodyTrackingState {
 impl BodyTrackingState {
     #[inline]
     #[must_use]
-    pub fn new(expected_length: Option<u64>) -> Arc<Self> {
+    pub(crate) fn new(expected_length: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             truncated: std::sync::atomic::AtomicBool::new(false),
             bytes_received: std::sync::atomic::AtomicU64::new(0),
@@ -507,14 +541,18 @@ impl BodyTrackingState {
 /// When the upstream response includes a `Content-Length` header, this wrapper counts
 /// the bytes yielded by `poll_frame` and flags truncation if the stream ends before
 /// the expected number of bytes have been received.
-pub struct ContentLengthTrackingBody<B> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ContentLengthTrackingBody<B> {
     inner: B,
     state: Arc<BodyTrackingState>,
 }
 
 impl<B> ContentLengthTrackingBody<B> {
     #[inline]
-    pub const fn new(inner: B, state: Arc<BodyTrackingState>) -> Self {
+    pub(crate) const fn new(inner: B, state: Arc<BodyTrackingState>) -> Self {
         Self { inner, state }
     }
 }
@@ -578,7 +616,11 @@ where
 ///
 /// This runs when the response body is consumed or dropped, which happens
 /// after the HTTP server framework has finished streaming to the client.
-pub struct TruncatedTracker {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TruncatedTracker {
     state: Arc<BodyTrackingState>,
     backend_url: String,
     events: ferron_observability::CompositeEventSink,
@@ -587,7 +629,7 @@ pub struct TruncatedTracker {
 
 impl TruncatedTracker {
     #[inline]
-    pub const fn new(
+    pub(crate) const fn new(
         state: Arc<BodyTrackingState>,
         backend_url: String,
         events: ferron_observability::CompositeEventSink,

@@ -18,7 +18,11 @@ use crate::types::upstream::ResolvedUpstream;
 ///
 /// Pure reads (`is_available`, `is_open`, `state`) never mutate state;
 /// `try_acquire` performs the state transitions and emits events.
-pub struct CircuitBreaker<'a> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CircuitBreaker<'a> {
     state: Option<&'a CircuitBreakerStateMap>,
     flapping_state: Option<&'a FlappingStateMap>,
     config: &'a CircuitBreakerConfig,
@@ -30,7 +34,7 @@ pub struct CircuitBreaker<'a> {
 impl<'a> CircuitBreaker<'a> {
     #[inline]
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         state: Option<&'a CircuitBreakerStateMap>,
         flapping_state: Option<&'a FlappingStateMap>,
         config: &'a CircuitBreakerConfig,
@@ -51,21 +55,21 @@ impl<'a> CircuitBreaker<'a> {
     /// The underlying state map, used by the load-balancer selectors.
     #[inline]
     #[must_use]
-    pub const fn state(&self) -> Option<&'a CircuitBreakerStateMap> {
+    pub(super) const fn state(&self) -> Option<&'a CircuitBreakerStateMap> {
         self.state
     }
 
     /// The slow-start duration from the circuit-breaker configuration.
     #[inline]
     #[must_use]
-    pub const fn slow_start_duration(&self) -> Duration {
+    pub(super) const fn slow_start_duration(&self) -> Duration {
         self.config.slow_start_duration
     }
 
     /// Whether a backend is currently available for new circuit-breaker traffic.
     #[inline]
     #[must_use]
-    pub fn is_available(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
+    pub(super) fn is_available(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
         if !self.config.enabled {
             return true;
         }
@@ -89,7 +93,10 @@ impl<'a> CircuitBreaker<'a> {
     /// (state and optional flapping state)
     #[inline]
     #[must_use]
-    pub fn upstream_state(&self, upstream: &Arc<ResolvedUpstream>) -> Option<(u8, Option<bool>)> {
+    pub(super) fn upstream_state(
+        &self,
+        upstream: &Arc<ResolvedUpstream>,
+    ) -> Option<(u8, Option<bool>)> {
         let circuit_breaker_state = self
             .config
             .enabled
@@ -110,7 +117,7 @@ impl<'a> CircuitBreaker<'a> {
     /// Whether a backend's circuit breaker is currently in the open state.
     #[inline]
     #[must_use]
-    pub fn is_open(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
+    pub(super) fn is_open(&self, upstream: &Arc<ResolvedUpstream>) -> bool {
         self.config
             .enabled
             .then_some(self.state)
@@ -129,7 +136,7 @@ impl<'a> CircuitBreaker<'a> {
     /// Returns whether the acquisition was successful, and whether the state has been changed
     #[inline]
     #[must_use]
-    pub fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> (bool, bool) {
+    pub(super) fn try_acquire(&self, upstream: &Arc<ResolvedUpstream>) -> (bool, bool) {
         if !self.is_available(upstream) {
             return (false, false);
         }
@@ -334,10 +341,10 @@ fn new_recent_failures(
 /// Record a transport-level backend failure.
 #[inline]
 #[expect(
-    clippy::must_use_candidate,
-    reason = "recording is a side effect; callers may ignore the transition"
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub fn record_backend_transport_failure(
+pub(crate) fn record_backend_transport_failure(
     circuit_breaker_state: Option<&CircuitBreakerStateMap>,
     flapping_state: Option<&crate::types::flapping::FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
@@ -364,10 +371,10 @@ pub fn record_backend_transport_failure(
     reason = "mirrors `record_backend_transport_failure` plus the response status and timing; callers pass state they already hold separately"
 )]
 #[expect(
-    clippy::must_use_candidate,
-    reason = "recording is a side effect; callers may ignore the transition"
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub fn record_backend_response(
+pub(crate) fn record_backend_response(
     circuit_breaker_state: Option<&CircuitBreakerStateMap>,
     flapping_state: Option<&crate::types::flapping::FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
@@ -407,7 +414,11 @@ pub fn record_backend_response(
 }
 
 #[inline]
-pub fn emit_circuit_metric(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn emit_circuit_metric(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &Arc<ResolvedUpstream>,
     name: &'static str,
@@ -737,7 +748,11 @@ fn record_circuit_breaker_success(
     false
 }
 
-pub struct CircuitBreakerHalfOpenTimeoutGuard<'a> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CircuitBreakerHalfOpenTimeoutGuard<'a> {
     state: Option<&'a CircuitBreakerStateMap>,
     upstream: &'a Arc<ResolvedUpstream>,
     event_sink: ferron_observability::CompositeEventSink,
@@ -748,7 +763,7 @@ pub struct CircuitBreakerHalfOpenTimeoutGuard<'a> {
 impl<'a> CircuitBreakerHalfOpenTimeoutGuard<'a> {
     #[inline]
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         state: Option<&'a CircuitBreakerStateMap>,
         upstream: &'a Arc<ResolvedUpstream>,
         event_sink: ferron_observability::CompositeEventSink,
@@ -765,7 +780,7 @@ impl<'a> CircuitBreakerHalfOpenTimeoutGuard<'a> {
     }
 
     #[inline]
-    pub const fn cancel(&mut self) {
+    pub(crate) const fn cancel(&mut self) {
         self.state = None;
     }
 }

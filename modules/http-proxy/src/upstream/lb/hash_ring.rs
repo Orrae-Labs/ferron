@@ -9,6 +9,13 @@ use crate::types::upstream::ResolvedUpstream;
 
 /// Ketama-style consistent hash ring for backend selection.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct ConsistentHashRing {
     nodes: Vec<(u64, usize)>,
     backend_count: usize,
@@ -26,6 +33,13 @@ impl ConsistentHashRing {
 
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn new(backends: &[Arc<ResolvedUpstream>]) -> Self {
         let (nodes, weights_hash) = Self::build_nodes(backends);
         Self {
@@ -70,6 +84,13 @@ impl ConsistentHashRing {
 
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn get(&self, key: &[u8], exclude_idx: &FxHashSet<usize>) -> Option<usize> {
         if self.nodes.is_empty() {
             return None;
@@ -99,6 +120,13 @@ impl ConsistentHashRing {
 
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn needs_rebuild(&self, backends: &[Arc<ResolvedUpstream>]) -> bool {
         if self.backend_count != backends.len() {
             return true;
@@ -110,6 +138,13 @@ impl ConsistentHashRing {
     }
 
     #[inline]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn rebuild(&mut self, backends: &[Arc<ResolvedUpstream>]) {
         let (nodes, weights_hash) = Self::build_nodes(backends);
         self.nodes = nodes;

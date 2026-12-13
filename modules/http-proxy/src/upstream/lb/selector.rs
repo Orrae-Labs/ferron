@@ -11,6 +11,13 @@ use crate::upstream::lb::LoadBalancerAlgorithmInner;
 
 /// Result of backend selection, including the selected index and
 /// diagnostic candidate scores for P2C-based algorithms.
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct SelectionResult {
     /// The position within `healthy_indices` of the selected backend.
     pub index: usize,
@@ -308,6 +315,13 @@ fn select_p2c_ewma(
 /// clone the existing entry without a second lock acquisition.
 #[inline]
 #[must_use]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn select_backend_index(
     load_balancer_algorithm: &LoadBalancerAlgorithmInner,
     healthy_indices: &[usize],
@@ -372,7 +386,7 @@ pub fn select_backend_index(
 
 /// Get or create the connection tracker for an upstream.
 #[inline]
-pub fn initialize_tracker(
+pub(in crate::upstream) fn initialize_tracker(
     conn_state: Option<&ConnectionsTrackState>,
     upstream: &Arc<ResolvedUpstream>,
 ) {
@@ -385,7 +399,7 @@ pub fn initialize_tracker(
 
 /// Clone an existing connection tracker for an upstream.
 #[inline]
-pub fn get_tracker(
+pub(in crate::upstream) fn get_tracker(
     conn_state: Option<&ConnectionsTrackState>,
     upstream: &Arc<ResolvedUpstream>,
 ) -> Option<Arc<()>> {

@@ -119,7 +119,7 @@ where
 /// `PhantomData<*mut ()>` marker also makes it `!Send`, keeping each pool on
 /// the thread that created it. No method holds the borrow across a call that
 /// can reach the pool again.
-pub struct SingleThreadPool<K, L, I> {
+pub(super) struct SingleThreadPool<K, L, I> {
     /// The inner state of the connection pool.
     inner: RefCell<SingleThreadPoolInner<K, L, I>>,
     // Prevent Send/Sync auto-implementation.
@@ -130,7 +130,7 @@ impl<K, L, I> SingleThreadPool<K, L, I> {
     /// Creates a new connection pool with the given maximum capacity.
     #[inline]
     #[must_use]
-    pub fn new(capacity: usize) -> Self {
+    pub(super) fn new(capacity: usize) -> Self {
         Self {
             inner: RefCell::new(SingleThreadPoolInner {
                 idle: FxHashMap::default(),
@@ -147,7 +147,8 @@ impl<K, L, I> SingleThreadPool<K, L, I> {
     /// Creates a new connection pool with no maximum capacity.
     #[inline]
     #[must_use]
-    pub fn new_unbounded() -> Self {
+    #[cfg(any(unix, test))]
+    pub(super) fn new_unbounded() -> Self {
         Self {
             inner: RefCell::new(SingleThreadPoolInner {
                 idle: FxHashMap::default(),
@@ -173,7 +174,7 @@ where
     /// - If the capacity is decreased, excess idle connections are evicted (dropped) to fit within the new limit.
     ///   Outstanding (in-flight) connections are not affected (they are allowed to complete normally).
     #[inline]
-    pub fn update_capacity(&self, new_capacity: usize) {
+    pub(super) fn update_capacity(&self, new_capacity: usize) {
         let mut state = self.inner.borrow_mut();
         let old_max = state.max_size;
         state.max_size = new_capacity;
@@ -188,7 +189,7 @@ where
     /// This removes idle connections to fit within the limit.
     /// Outstanding (in-flight) connections are not affected.
     #[inline]
-    pub fn evict_excess_idle(&self) -> usize {
+    pub(super) fn evict_excess_idle(&self) -> usize {
         self.inner.borrow_mut().evict_excess_idle()
     }
 
@@ -227,13 +228,13 @@ where
 
     /// Checks if the pool is at its global capacity limit for new connection creation.
     #[inline]
-    pub fn is_at_global_limit(&self) -> bool {
+    pub(super) fn is_at_global_limit(&self) -> bool {
         self.inner.borrow().is_at_global_limit()
     }
 
     /// Checks if a local limit is reached for a given limit key.
     #[inline]
-    pub fn is_at_local_limit(&self, limit_key: &L, local_limit: usize) -> bool {
+    pub(super) fn is_at_local_limit(&self, limit_key: &L, local_limit: usize) -> bool {
         self.inner
             .borrow()
             .is_at_local_limit(limit_key, local_limit)
@@ -266,7 +267,7 @@ where
 
     /// Returns a connection to the pool with local limit tracking.
     #[inline]
-    pub fn return_connection_with_local_limit(
+    pub(super) fn return_connection_with_local_limit(
         &self,
         key: K,
         inner: I,
@@ -286,7 +287,7 @@ where
     /// Used for poisoned connections (e.g. truncated HTTP/1 bodies with
     /// unread bytes) that must not be reused by the next pull.
     #[inline]
-    pub fn discard_slot_with_local_limit(&self, local_limit_key: Option<&L>) {
+    pub(super) fn discard_slot_with_local_limit(&self, local_limit_key: Option<&L>) {
         let mut state = self.inner.borrow_mut();
         if let Some(limit_key) = local_limit_key {
             state.decrement_local_outstanding(limit_key);
@@ -305,7 +306,7 @@ where
     /// Returns `None` if the global limit is reached (caller should establish a new connection),
     /// or `Some` with the pull item and additional items evicted otherwise.
     #[inline]
-    pub fn pull(
+    pub(super) fn pull(
         self: &Rc<Self>,
         key: K,
         readiness_fn: impl Fn(&mut I) -> (bool, bool),
@@ -321,7 +322,7 @@ where
     /// `readiness_fn` runs while the pool state is borrowed, so it must not
     /// call back into this pool.
     #[inline]
-    pub fn pull_with_local_limit(
+    pub(super) fn pull_with_local_limit(
         self: &Rc<Self>,
         key: K,
         local_limit: Option<(L, usize)>,
@@ -404,7 +405,11 @@ where
 ///
 /// `PoolItem` holds a raw pointer to the pool and must be dropped on the same thread
 /// that created it. It is marked `!Send` to enforce this.
-pub struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
     /// Back-pointer to the pool (safe because `PoolItem` must be dropped on the same thread).
     pool: Rc<SingleThreadPool<K, L, I>>,
     /// The key this item was pulled for.
@@ -418,25 +423,25 @@ pub struct PoolItem<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> {
 impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
     /// Takes the inner value from the item, preventing it from being returned to the pool.
     #[inline]
-    pub fn take(mut self) -> Option<I> {
+    pub(super) fn take(mut self) -> Option<I> {
         self.inner.take()
     }
 
     /// Returns a reference to the inner value.
     #[inline]
-    pub const fn inner(&self) -> &Option<I> {
-        &self.inner
+    pub(crate) const fn inner(&self) -> Option<&I> {
+        self.inner.as_ref()
     }
 
     /// Returns a mutable reference to the inner value.
     #[inline]
-    pub const fn inner_mut(&mut self) -> &mut Option<I> {
+    pub(crate) const fn inner_mut(&mut self) -> &mut Option<I> {
         &mut self.inner
     }
 
     /// Returns a reference to the pool key.
     #[inline]
-    pub const fn key(&self) -> Option<&K> {
+    pub(crate) const fn key(&self) -> Option<&K> {
         self.key.as_ref()
     }
 
@@ -449,7 +454,7 @@ impl<K: Eq + Hash + Clone, L: Eq + Hash + Clone, I> PoolItem<K, L, I> {
     /// normally, so its `Rc` pool reference and any remaining fields are
     /// freed instead of leaked.
     #[inline]
-    pub const fn disarm(&mut self) -> (Option<K>, Option<L>) {
+    pub(crate) const fn disarm(&mut self) -> (Option<K>, Option<L>) {
         (self.key.take(), self.local_limit_key.take())
     }
 }
@@ -502,7 +507,7 @@ mod tests {
 
         // Pull it back
         let (item, _) = pool.pull("key1".to_string(), |_| (true, true)).unwrap();
-        assert_eq!(item.inner(), &Some(42));
+        assert_eq!(item.inner(), Some(&42));
         assert_eq!(pool.outstanding_count(), 1);
         assert_eq!(pool.idle_count(&"key1".to_string()), 0);
     }
@@ -672,7 +677,7 @@ mod tests {
 
         // Reusing the idle connection is allowed even though the pool is at capacity.
         let (item, _) = pool.pull("key1".to_string(), |_| (true, true)).unwrap();
-        assert_eq!(item.inner(), &Some(7));
+        assert_eq!(item.inner(), Some(&7));
         assert_eq!(pool.total_idle_count(), 0);
 
         // But a brand-new connection is still blocked at capacity.
@@ -778,7 +783,7 @@ mod tests {
 
         {
             let (item, evictions) = pool.pull("key1".to_string(), |_| (true, true)).unwrap();
-            assert_eq!(*item.inner(), Some(42));
+            assert_eq!(item.inner(), Some(&42));
             assert_eq!(evictions, 0);
             assert_eq!(pool.total_idle_count(), 0);
             assert_eq!(pool.outstanding_count(), 1);

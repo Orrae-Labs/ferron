@@ -11,7 +11,11 @@ use crossbeam_queue::ArrayQueue;
 /// Tracks recent state transition timestamps and whether the upstream
 /// is currently considered "flapping" (oscillating too rapidly).
 #[derive(Clone, Debug)]
-pub struct FlappingState {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FlappingState {
     /// Recent transition timestamps (ring buffer using `ArrayQueue`).
     pub transitions: Option<Arc<ArrayQueue<Instant>>>,
     /// Whether the upstream is currently in a flapping state.
@@ -40,7 +44,7 @@ impl FlappingState {
     /// Create a new `FlappingState` with the given threshold.
     #[inline]
     #[must_use]
-    pub fn with_threshold(threshold: u64) -> Self {
+    pub(crate) fn with_threshold(threshold: u64) -> Self {
         Self {
             transitions: (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold)))),
             is_flapping: Arc::new(AtomicBool::new(false)),
@@ -49,7 +53,7 @@ impl FlappingState {
 
     /// Set the threshold for this `FlappingState`.
     #[inline]
-    pub fn set_threshold(&mut self, threshold: u64) {
+    pub(crate) fn set_threshold(&mut self, threshold: u64) {
         self.transitions =
             (threshold > 1).then(|| Arc::new(ArrayQueue::new(history_len(threshold))));
         self.is_flapping = Arc::new(AtomicBool::new(false));
@@ -58,14 +62,14 @@ impl FlappingState {
     /// Get the threshold for this `FlappingState`, if applicable.
     #[inline]
     #[must_use]
-    pub fn threshold(&self) -> Option<u64> {
+    pub(crate) fn threshold(&self) -> Option<u64> {
         self.transitions.as_ref().map(|t| t.capacity() as u64 + 1)
     }
 
     /// Check whether the upstream is currently flapping.
     #[inline]
     #[must_use]
-    pub fn is_flapping(&self) -> bool {
+    pub(crate) fn is_flapping(&self) -> bool {
         self.is_flapping.load(Ordering::Relaxed)
     }
 
@@ -82,7 +86,7 @@ impl FlappingState {
     /// configured threshold, the upstream is marked as flapping.
     #[inline]
     #[must_use]
-    pub fn record_transition(&self, window: std::time::Duration) -> bool {
+    pub(crate) fn record_transition(&self, window: std::time::Duration) -> bool {
         let flapping = self.transitions.as_ref().is_none_or(|transitions| {
             let now = Instant::now();
             let evicted = transitions.force_push(now);
@@ -95,7 +99,11 @@ impl FlappingState {
 }
 
 /// Shared map from upstream URL to flapping state.
-pub type FlappingStateMap = Arc<
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type FlappingStateMap = Arc<
     dashmap::DashMap<
         Arc<super::upstream::ResolvedUpstream>,
         FlappingState,

@@ -21,6 +21,13 @@ type AtomicEffectiveWeight = std::sync::atomic::AtomicI32;
 ///
 /// This ensures proportional distribution over time while avoiding bursts.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct WeightedRoundRobinState {
     /// Current effective weights for each backend position.
     /// Resized dynamically to match the active backend count.
@@ -42,6 +49,13 @@ impl WeightedRoundRobinState {
     /// Create a new empty state.
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn new() -> Self {
         Self {
             current_weights: Arc::new(RwLock::new(Vec::new())),
@@ -57,6 +71,13 @@ impl WeightedRoundRobinState {
     /// Returns the index of the selected backend.
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn next(&self, weights: &[u32]) -> usize {
         let n = weights.len();
         if n == 0 {

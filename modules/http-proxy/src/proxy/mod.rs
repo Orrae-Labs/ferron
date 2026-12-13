@@ -1,12 +1,12 @@
 //! Core proxy logic: request transformation, TLS, connection establishment, and forwarding.
 
-pub mod affinity;
-pub mod connect;
-pub mod ext_connect;
-pub mod pool;
+mod affinity;
+mod connect;
+mod ext_connect;
+mod pool;
 mod request;
-pub mod response;
-pub mod tls;
+mod response;
+mod tls;
 
 use std::sync::Arc;
 
@@ -34,8 +34,16 @@ use crate::ProxyMetrics;
 
 use self::affinity::maybe_set_affinity_cookie;
 
-pub use self::tls::cached_tls_config;
-pub use self::tls::clear_tls_client_config_cache;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::tls::cached_tls_config;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use self::tls::clear_tls_client_config_cache;
 
 const LOG_TARGET: &str = "ferron-http-proxy";
 
@@ -67,7 +75,11 @@ async fn sleep_retry_interval(interval: std::time::Duration) {
 /// to prevent high-cardinality label explosion from custom/fuzzed HTTP methods.
 #[inline]
 #[must_use]
-pub const fn categorize_http_method(method: &http::Method) -> &'static str {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const fn categorize_http_method(method: &http::Method) -> &'static str {
     match *method {
         http::Method::GET => "GET",
         http::Method::HEAD => "HEAD",
@@ -83,7 +95,11 @@ pub const fn categorize_http_method(method: &http::Method) -> &'static str {
 }
 
 /// Shared proxy state one request reads and updates.
-pub struct ProxyShared<'a> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ProxyShared<'a> {
     /// Connection pool manager.
     pub cm: &'a ConnectionManager,
     /// Circuit breaker state per upstream.
@@ -244,7 +260,7 @@ fn finish_success(
     } else {
         maybe_set_affinity_cookie(
             resp,
-            &config.affinity,
+            config.affinity.as_ref(),
             scope
                 .affinity_key
                 .map(|k| String::from_utf8_lossy(k).to_string()),
@@ -512,7 +528,11 @@ async fn proxy_to_backend(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-pub async fn execute_proxy(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn execute_proxy(
     ctx: &mut HttpContext,
     config: &mut ProxyConfig,
     shared: &ProxyShared<'_>,
@@ -532,7 +552,7 @@ pub async fn execute_proxy(
         return Ok((HttpResponse::BuiltinError(502, None), metrics));
     }
 
-    let affinity = extract_affinity_key(&config.affinity, ctx);
+    let affinity = extract_affinity_key(config.affinity.as_ref(), ctx);
     let cookie_set = affinity.as_ref().is_some_and(|(_, c)| *c);
     let affinity_key = affinity.map(|(k, _)| k);
     let scope = RequestScope {

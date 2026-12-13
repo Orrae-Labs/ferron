@@ -82,7 +82,11 @@ fn build_tls_config(
 
 #[inline]
 #[must_use]
-pub fn cached_tls_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn cached_tls_config(
     http2: bool,
     http2_only: bool,
     no_verification: bool,
@@ -121,7 +125,11 @@ pub fn cached_tls_config(
 }
 
 #[inline]
-pub fn clear_tls_client_config_cache() {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn clear_tls_client_config_cache() {
     TLS_CLIENT_CONFIG_CACHE.swap(Arc::new(parking_lot::RwLock::new(HashMap::new())));
 }
 

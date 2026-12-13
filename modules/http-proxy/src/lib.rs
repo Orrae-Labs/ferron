@@ -1,18 +1,34 @@
 //! HTTP reverse proxy module for Ferron.
-pub mod config;
-pub mod connections;
-pub mod directives;
-pub mod health_check;
-pub mod metrics;
-pub mod per_config;
-pub mod proxy;
-pub mod runtime_handle;
+mod config;
+mod connections;
+mod directives;
+mod health_check;
+mod metrics;
+mod per_config;
+mod proxy;
+mod runtime_handle;
 mod send_net_io;
-pub mod send_request;
-pub mod stage;
-pub mod types;
-pub mod upstream;
-pub mod validator;
+mod send_request;
+mod stage;
+mod types;
+mod upstream;
+mod validator;
+
+/// Items the fuzz targets in `fuzz/` reach. Built only with the `fuzz` feature; not a stable API.
+#[cfg(feature = "fuzz")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub use crate::config::P2cEwmaParams;
+    pub use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
+    pub use crate::types::ConnectionsTrackState;
+    pub use crate::upstream::lb::p2c_ewma::{
+        compute_score, get_decayed_ewma, is_warming_up, update_ewma, EwmaStateMap,
+    };
+    pub use crate::upstream::lb::selector::select_backend_index;
+    pub use crate::upstream::lb::{
+        ConsistentHashRing, LoadBalancerAlgorithmInner, WeightedRoundRobinState,
+    };
+}
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;

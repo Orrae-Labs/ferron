@@ -9,7 +9,11 @@ use crate::upstream::lb::p2c_ewma::P2cEwmaParams;
 /// This enum represents the algorithm choice made at configuration time.
 /// The runtime state is managed in [`crate::upstream::lb::LoadBalancerAlgorithmInner`].
 #[derive(Clone, Debug, Default)]
-pub enum LoadBalancerAlgorithm {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LoadBalancerAlgorithm {
     /// Random selection.
     Random,
     /// Smooth weighted round-robin load balancing.

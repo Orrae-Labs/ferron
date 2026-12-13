@@ -17,11 +17,7 @@ use crate::types::flapping::{FlappingState, FlappingStateMap};
 /// Returns `true` if the upstream is now considered flapping (callers
 /// should suppress individual transition logs when this returns `true`).
 #[inline]
-#[expect(
-    clippy::must_use_candidate,
-    reason = "the circuit-breaker callers do not act on the flapping verdict yet; adding #[must_use] would only move that gap into warnings"
-)]
-pub fn record_circuit_transition(
+pub(super) fn record_circuit_transition(
     flapping_state_map: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
@@ -100,7 +96,11 @@ pub fn record_circuit_transition(
 }
 
 #[inline]
-pub fn emit_flapping_metric(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn emit_flapping_metric(
     event_sink: &ferron_observability::CompositeEventSink,
     upstream: &std::sync::Arc<crate::types::upstream::ResolvedUpstream>,
     value: u64,

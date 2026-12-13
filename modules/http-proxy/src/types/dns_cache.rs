@@ -23,8 +23,18 @@ type SrvKey = (String, Vec<IpAddr>);
 type SrvValue = Vec<(Arc<ResolvedUpstream>, u16, u16)>;
 
 /// Metrics counters for cache hits and misses.
-pub static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static DNS_CACHE_HITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) static DNS_CACHE_MISSES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 struct DnsCacheEntryInner<V> {
     value: V,
@@ -249,7 +259,7 @@ fn cache() -> &'static DnsResultCache {
 ///
 /// Returns `Some(backends)` on cache hit, `None` on miss or expiry.
 #[inline]
-pub async fn get_strict_dns(
+pub(super) async fn get_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
@@ -266,7 +276,7 @@ pub async fn get_strict_dns(
 
 /// Insert a strict DNS result into the cache.
 #[inline]
-pub fn insert_strict_dns(
+pub(super) fn insert_strict_dns(
     hostname: &str,
     port: u16,
     dns_servers: &[IpAddr],
@@ -281,7 +291,7 @@ pub fn insert_strict_dns(
 ///
 /// Returns `Some(candidates)` on cache hit, `None` on miss or expiry.
 #[inline]
-pub async fn get_srv(
+pub(super) async fn get_srv(
     srv_name: &str,
     dns_servers: &[IpAddr],
 ) -> Option<Vec<(Arc<ResolvedUpstream>, u16, u16)>> {
@@ -297,7 +307,7 @@ pub async fn get_srv(
 
 /// Insert an SRV result into the cache.
 #[inline]
-pub fn insert_srv(
+pub(super) fn insert_srv(
     srv_name: &str,
     dns_servers: &[IpAddr],
     value: Vec<(Arc<ResolvedUpstream>, u16, u16)>,
@@ -308,7 +318,11 @@ pub fn insert_srv(
 }
 
 /// Aggregated TTL statistics for the strict DNS cache.
-pub struct DnsCacheTtlStats {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DnsCacheTtlStats {
     pub min_remaining_secs: f64,
     pub max_remaining_secs: f64,
     pub avg_remaining_secs: f64,
@@ -320,7 +334,11 @@ pub struct DnsCacheTtlStats {
 /// Returns `None` if the cache is empty. Used for low-cardinality TTL gauge emission.
 #[inline]
 #[must_use]
-pub fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
     let now = std::time::Instant::now();
     let mut min = f64::MAX;
     let mut max = 0.0f64;
@@ -353,7 +371,11 @@ pub fn strict_dns_ttl_stats() -> Option<DnsCacheTtlStats> {
 ///
 /// Called periodically by a background task and on config reload.
 #[inline]
-pub fn cleanup_expired() {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn cleanup_expired() {
     cache().cleanup();
 }
 
