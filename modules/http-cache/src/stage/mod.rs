@@ -110,6 +110,9 @@ pub struct HttpCacheStage {
     config_generation: Arc<AtomicU64>,
     /// Process-wide persistence manager (journal writer thread).
     persist: Arc<PersistManager>,
+    /// Serializes zone creation, so a zone is restored from disk once and
+    /// no `zones` shard lock is held while the restore awaits.
+    zone_init: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl HttpCacheStage {
@@ -121,6 +124,7 @@ impl HttpCacheStage {
             configs: Arc::new(DashMap::new()),
             config_generation: Arc::new(AtomicU64::new(0)),
             persist,
+            zone_init: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -160,34 +164,10 @@ impl HttpCacheStage {
         zone_id: &CacheZoneId,
         configuration: &ferron_core::config::layer::LayeredConfiguration,
     ) -> Arc<CacheStore> {
-        let store = if let Some(e) = self.zones.get(zone_id) {
-            Arc::clone(&e)
-        } else {
-            match self.zones.entry(zone_id.clone()) {
-                dashmap::Entry::Occupied(oe) => Arc::clone(oe.get()),
-                dashmap::Entry::Vacant(ve) => {
-                    let persist_config = resolve_persist_config(zone_id, configuration);
-                    let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
-                    if let Some(dir) = persist_config.dir {
-                        let label = zone_id.label().to_string();
-                        let zone_dir = dir.join(sanitize_zone_label(&label));
-                        // Replay the on-disk state before registering the zone
-                        // with the writer: once registered, the writer can
-                        // compact (and truncate) the journal at any time.
-                        self.restore_zone_from_disk(&store, &label, &zone_dir).await;
-                        let persist = self.persist.register_zone(
-                            label,
-                            zone_dir,
-                            persist_config.include_private,
-                            persist_config.interval,
-                        );
-                        store.attach_persistence(persist);
-                    }
-                    let inserted = Arc::clone(&ve.insert(store));
-                    inserted.ensure_cleanup_task();
-                    inserted
-                }
-            }
+        let existing = self.zones.get(zone_id).map(|e| Arc::clone(&e));
+        let store = match existing {
+            Some(store) => store,
+            None => self.create_zone(zone_id, configuration).await,
         };
         if !store.is_cleanup_active() {
             store.ensure_cleanup_task();
@@ -218,6 +198,46 @@ impl HttpCacheStage {
                 .store(current_gen, Ordering::Relaxed);
         }
 
+        store
+    }
+
+    /// Creates a zone, restoring it from disk when persistence is set.
+    ///
+    /// Holds `zone_init` instead of a `zones` entry while the restore awaits:
+    /// a shard lock held across an await blocks every task on the same
+    /// worker thread that touches that shard.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+    )]
+    async fn create_zone(
+        &self,
+        zone_id: &CacheZoneId,
+        configuration: &ferron_core::config::layer::LayeredConfiguration,
+    ) -> Arc<CacheStore> {
+        let _zone_init = self.zone_init.lock().await;
+        if let Some(existing) = self.zones.get(zone_id) {
+            return Arc::clone(&existing);
+        }
+        let persist_config = resolve_persist_config(zone_id, configuration);
+        let store = Arc::new(CacheStore::new(crate::config::DEFAULT_MAX_CACHE_ENTRIES));
+        if let Some(dir) = persist_config.dir {
+            let label = zone_id.label().to_string();
+            let zone_dir = dir.join(sanitize_zone_label(&label));
+            // Replay the on-disk state before registering the zone with the
+            // writer: once registered, the writer can compact (and truncate)
+            // the journal at any time.
+            self.restore_zone_from_disk(&store, &label, &zone_dir).await;
+            let persist = self.persist.register_zone(
+                label,
+                zone_dir,
+                persist_config.include_private,
+                persist_config.interval,
+            );
+            store.attach_persistence(persist);
+        }
+        self.zones.insert(zone_id.clone(), Arc::clone(&store));
+        store.ensure_cleanup_task();
         store
     }
 
