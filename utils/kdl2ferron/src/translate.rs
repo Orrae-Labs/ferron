@@ -2125,6 +2125,57 @@ fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
     }
 }
 
+/// Converts the `{name}` placeholders of a Ferron 2 log format into
+/// Ferron 3 `%` fields. Unknown placeholders are removed, and text after an
+/// unclosed `{` is kept as written.
+fn convert_log_placeholders(format: &str, date_format: Option<&str>) -> String {
+    let mut converted = String::with_capacity(format.len());
+    let mut rest = format;
+    while let Some((before, after_open)) = rest.split_once('{') {
+        let Some((name, after_close)) = after_open.split_once('}') else {
+            break;
+        };
+        converted.push_str(before);
+        match name {
+            "path"
+            | "path_and_query"
+            | "method"
+            | "version"
+            | "scheme"
+            | "client_ip"
+            | "client_port"
+            | "client_ip_canonical"
+            | "server_ip"
+            | "server_port"
+            | "server_ip_canonical"
+            | "auth_user"
+            | "content_length" => {
+                converted.push('%');
+                converted.push_str(name);
+            }
+            "status_code" => converted.push_str("%status"),
+            "timestamp" => match date_format {
+                Some(date_format) => {
+                    converted.push_str("%{");
+                    converted.push_str(date_format);
+                    converted.push_str("}t");
+                }
+                None => converted.push_str("%t"),
+            },
+            _ => {
+                if let Some(header) = name.strip_prefix("header:") {
+                    converted.push_str("%{");
+                    converted.push_str(header);
+                    converted.push_str("}i");
+                }
+            }
+        }
+        rest = after_close;
+    }
+    converted.push_str(rest);
+    converted
+}
+
 /// Translates the `log_format` directive.
 fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'_>) {
     let BlockContext {
@@ -2137,40 +2188,7 @@ fn translate_log_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContex
         .entries
         .first()
         .and_then(|e| kdl_str(&e.value).map(str::to_string))
-        .map(|mut value| {
-            while let Some(start) = value.find('{') {
-                if let Some(end) = value[start + 1..].find('}') {
-                    let converted = match &value[start + 1..end] {
-                        "path" => "%path".to_string(),
-                        "path_and_query" => "%path_and_query".to_string(),
-                        "method" => "%method".to_string(),
-                        "version" => "%version".to_string(),
-                        "scheme" => "%scheme".to_string(),
-                        "client_ip" => "%client_ip".to_string(),
-                        "client_port" => "%client_port".to_string(),
-                        "client_ip_canonical" => "%client_ip_canonical".to_string(),
-                        "server_ip" => "%server_ip".to_string(),
-                        "server_port" => "%server_port".to_string(),
-                        "server_ip_canonical" => "%server_ip_canonical".to_string(),
-                        "auth_user" => "%auth_user".to_string(),
-                        "status_code" => "%status".to_string(),
-                        "timestamp" => date_format.as_ref().map_or_else(
-                            || "%t".to_string(),
-                            |date_format| format!("%{{{date_format}}}t"),
-                        ),
-                        "content_length" => "%content_length".to_string(),
-                        s if s.starts_with("header:") => {
-                            format!("%{{{}}}i", &s[7..])
-                        }
-                        _ => String::new(), // Replace with nothing
-                    };
-                    value.replace_range(start..=end, &converted);
-                } else {
-                    break;
-                }
-            }
-            value
-        });
+        .map(|value| convert_log_placeholders(&value, date_format.as_deref()));
     if let Some(value) = value {
         observability_log
             .statements
@@ -4753,6 +4771,20 @@ mod tests {
         assert!(output.contains("realm \"Admins\""), "{output}");
         assert!(output.contains("brute_force_protection false"), "{output}");
         assert!(output.contains("alice"), "{output}");
+    }
+
+    #[test]
+    fn log_placeholders_convert_in_place() {
+        assert_eq!(
+            convert_log_placeholders("{client_ip} {method} {path} {status_code}", None),
+            "%client_ip %method %path %status"
+        );
+        assert_eq!(
+            convert_log_placeholders("[{timestamp}] {header:User-Agent}", Some("%Y-%m-%d")),
+            "[%{%Y-%m-%d}t] %{User-Agent}i"
+        );
+        assert_eq!(convert_log_placeholders("a {unknown} b", None), "a  b");
+        assert_eq!(convert_log_placeholders("x}{path", None), "x}{path");
     }
 
     #[test]

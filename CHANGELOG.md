@@ -125,6 +125,7 @@
 - **`default_https_port` is migrated**: `ferron-kdl2ferron` wrote a Ferron 2 `default_https_port` as `default_http_port`, which replaced the HTTP port and lost the HTTPS one. It now writes `default_https_port`.
 - **`is_not_equal` conditions are migrated correctly**: `ferron-kdl2ferron` used the right operand on both sides, so `is_not_equal "{path}" "/admin"` became `"/admin" != "/admin"`, which never matches. It now keeps the left operand.
 - **`status 401` options are migrated**: `ferron-kdl2ferron` dropped the `realm` and `brute_protection` properties of a Ferron 2 `status 401` directive. They now go into the host's `basic_auth` block, next to the users, as `realm` and `brute_force_protection false`.
+- **`log_format` placeholders are migrated**: `ferron-kdl2ferron` misread `{name}` placeholders in a Ferron 2 `log_format`. It dropped or truncated them, left stray braces, and could panic on some formats. Every placeholder is now converted in place.
 
 ## Ferron 3.0.0-rc.11
 
