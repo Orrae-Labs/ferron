@@ -62,8 +62,13 @@ pub struct Cli {
     pub compress: bool,
 }
 
-#[must_use]
-pub fn generate_config(cli: &Cli) -> String {
+/// Builds the Ferron configuration for the given command line.
+///
+/// # Errors
+///
+/// Returns an error message when a `--credential` value has no `:` or its
+/// user name cannot be written as a configuration directive name.
+pub fn generate_config(cli: &Cli) -> Result<String, String> {
     // We could use `ferronconf` crate, but for simplicity,
     // we're using a custom config generation instead...
     let mut config = String::new();
@@ -94,14 +99,24 @@ pub fn generate_config(cli: &Cli) -> String {
         config.push_str("  basic_auth {\n");
         config.push_str("    realm \"Restricted Access\"\n");
         config.push_str("    users {\n");
-        for cred in &cli.credential {
-            if let Some((user, hash)) = cred.split_once(':') {
-                config.push_str("      ");
-                config.push_str(user);
-                config.push_str(" \"");
-                config.push_str(&escape_backslash_and_quote(hash));
-                config.push_str("\"\n");
+        for (position, cred) in cli.credential.iter().enumerate() {
+            // The messages name the position, not the value, so a hash is never echoed.
+            let ordinal = position.saturating_add(1);
+            let (user, hash) = cred.split_once(':').ok_or_else(|| {
+                format!("Credential {ordinal} is not in the form \"user:hashed_password\"")
+            })?;
+            if !is_valid_user_name(user) {
+                return Err(format!(
+                    "Credential {ordinal} has an invalid user name: it must start with a \
+                     letter, contain only letters, digits, '_' and '-', and not be one of \
+                     {RESERVED_WORDS:?}"
+                ));
             }
+            config.push_str("      ");
+            config.push_str(user);
+            config.push_str(" \"");
+            config.push_str(&escape_backslash_and_quote(hash));
+            config.push_str("\"\n");
         }
         config.push_str("    }\n");
         if cli.disable_brute_protection {
@@ -134,7 +149,18 @@ pub fn generate_config(cli: &Cli) -> String {
     }
 
     config.push_str("}\n");
-    config
+    Ok(config)
+}
+
+/// Words the configuration lexer reads as keywords, not as directive names.
+const RESERVED_WORDS: [&str; 5] = ["match", "snippet", "true", "false", "in"];
+
+/// Checks that a user name lexes as a directive name in the `users` block.
+fn is_valid_user_name(user: &str) -> bool {
+    let mut chars = user.chars();
+    chars.next().is_some_and(char::is_alphabetic)
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        && !RESERVED_WORDS.contains(&user)
 }
 
 /// Escapes `\` and `"` so the value can sit inside a quoted config string.
@@ -153,7 +179,7 @@ fn escape_backslash_and_quote(value: &str) -> String {
 /// written, when the path of the current executable cannot be read, or when
 /// `ferron` cannot be started or waited for.
 fn run(cli: &Cli) -> Result<ExitStatus, String> {
-    let config = generate_config(cli);
+    let config = generate_config(cli)?;
 
     let mut config_file = Builder::new()
         .prefix("ferron-serve-")
@@ -215,7 +241,7 @@ mod tests {
 
     #[test]
     fn index_names_escape_backslashes_and_quotes() {
-        let config = generate_config(&cli(&["-i", "a\\b.html", "q\"x.html"]));
+        let config = generate_config(&cli(&["-i", "a\\b.html", "q\"x.html"])).unwrap();
         assert!(
             config.contains("  index \"a\\\\b.html\" \"q\\\"x.html\"\n"),
             "{config}"
@@ -228,11 +254,34 @@ mod tests {
             "-c",
             "alice:$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA",
             "--disable-brute-protection",
-        ]));
+        ]))
+        .unwrap();
         assert!(
             config.contains("    brute_force_protection false\n"),
             "{config}"
         );
         assert!(!config.contains("enabled"), "{config}");
+    }
+
+    #[test]
+    fn credential_without_colon_is_rejected_without_echoing_it() {
+        let error = generate_config(&cli(&["-c", "secret-hash-value"])).unwrap_err();
+        assert!(error.contains("Credential 1"), "{error}");
+        assert!(!error.contains("secret-hash-value"), "{error}");
+    }
+
+    #[test]
+    fn invalid_user_names_are_rejected() {
+        for user in ["", "1abc", "a b", "a{b", "match", "true", "in"] {
+            let credential = format!("{user}:$argon2id$hash");
+            let result = generate_config(&cli(&["-c", &credential]));
+            assert!(result.is_err(), "{user:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn valid_user_names_are_written() {
+        let config = generate_config(&cli(&["-c", "alice_1-x:hash"])).unwrap();
+        assert!(config.contains("      alice_1-x \"hash\"\n"), "{config}");
     }
 }

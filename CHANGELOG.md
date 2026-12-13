@@ -136,6 +136,7 @@
 
 - **`ferron-serve --disable-brute-protection` starts**: the option wrote `brute_force_protection { enabled false }`, which fails configuration validation, so the server did not start. It now writes `brute_force_protection false`.
 - **`ferron-serve` index names with backslashes**: a `\` in an `--index` name was written to the generated configuration unescaped, which changed the name or broke the string. It is now escaped.
+- **`ferron-serve` credential checks**: a `--credential` without `:` was silently dropped, and a user name that isn't a valid directive name produced a configuration Ferron couldn't load. Both now stop `ferron-serve` with an error that names the credential by position without printing it.
 
 ## Ferron 3.0.0-rc.11
 

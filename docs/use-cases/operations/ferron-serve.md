@@ -45,6 +45,8 @@ Protect the served files with HTTP Basic Authentication. Pass one or more `-c, -
 username:hashed_password
 ```
 
+The user name must start with a letter and contain only letters, digits, `_` and `-`. It can't be `match`, `snippet`, `true`, `false` or `in`. `ferron-serve` exits with an error for a credential without a `:` or with an invalid user name; the message names the credential by position and doesn't print it.
+
 Generate the hash with `ferron-passwd` or another tool that produces `password-auth` compatible hashes.
 
 Example with two users:
