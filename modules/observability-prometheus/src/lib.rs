@@ -541,9 +541,9 @@ fn build_labels(
 
 /// Create the Prometheus metric for a name seen for the first time.
 ///
-/// `labelled` picks a `Family` over a bare metric. Histograms use native
-/// buckets (with the event's classic buckets) when `native_histograms` is set,
-/// and classic default buckets with exemplars otherwise.
+/// `labelled` picks a `Family` over a bare metric. Histograms use the event's
+/// classic buckets (or the defaults when it has none), with native buckets
+/// added when `native_histograms` is set and exemplars otherwise.
 fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -> CachedMetric {
     match (ty, labelled) {
         (MetricType::Counter, false) => CachedMetric::BareCounter(CounterWithExemplar::default()),
@@ -564,7 +564,7 @@ fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -
                     CachedMetric::BareHistogram(metric)
                 }
             } else {
-                let constructor = HistogramConstructor::new(false, None);
+                let constructor = HistogramConstructor::new(false, buckets.clone());
                 if labelled {
                     CachedMetric::FamilyHistogramWithExemplars(Family::new_with_constructor(
                         constructor,
@@ -943,6 +943,24 @@ mod tests {
         ])
         .await;
         assert!(text.contains("mem_use{cpu_mode=\"user\"} 6"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn classic_histogram_uses_the_event_buckets() {
+        for labels in [
+            vec![],
+            vec![("route", MetricAttributeValue::StaticStr("a"))],
+        ] {
+            let text = render(&[event(
+                "custom.lat",
+                MetricType::Histogram(Some(Cow::Borrowed(&[0.5, 7.0]))),
+                MetricValue::F64(3.0),
+                labels,
+            )])
+            .await;
+            assert!(text.contains("le=\"7.0\""), "{text}");
+            assert!(!text.contains("le=\"0.005\""), "{text}");
+        }
     }
 
     #[tokio::test]

@@ -102,6 +102,7 @@
 
 - **`max_distinct` with no value no longer crashes validation**: in a Prometheus or StatsD `baggage` key, `max_distinct` without an argument made `ferron validate` and startup panic with an index out of bounds error. It now reports "expected exactly 1 argument".
 - **OTLP traces batch size error**: an `export_batch_size` below 1 in the `traces` block was reported as an error in the OTLP logs settings. The message now names traces.
+- **Prometheus histogram buckets without native histograms**: when `endpoint_native_histograms` was off, every histogram used the default bucket boundaries instead of the ones its metric defines, so `http_server_request_duration_seconds` lacked its 0.075, 0.75 and 7.5 buckets. The metric's own boundaries are now used in both modes.
 
 #### FastCGI
 

@@ -41,7 +41,7 @@ example.com {
 
 Set `endpoint_native_histograms` and `endpoint_format "protobuf"` to include native exponential histogram data alongside classic bucket histograms. Native histograms give high-resolution percentiles from 1ms to 100s without manual bucket allocation.
 
-Text format exposes classic bucket histograms only. The OpenMetrics text format does not support native histograms.
+Text format exposes classic bucket histograms only. Each histogram uses the bucket boundaries its metric defines, such as the request duration buckets in the example below, or default boundaries from 0.005 to 10 when it defines none. This holds with and without `endpoint_native_histograms`. The OpenMetrics text format does not support native histograms.
 
 > [!note]
 > Native histograms require Prometheus 2.40+ or a compatible client. Older Prometheus versions ignore the native histogram data and use the classic buckets.
@@ -111,12 +111,15 @@ http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.005"
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.01"} 150
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.025"} 175
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.05"} 180
+http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.075"} 182
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.1"} 185
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.25"} 190
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.5"} 192
+http_server_request_duration_seconds_bucket{http_request_method="GET",le="0.75"} 193
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="1.0"} 193
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="2.5"} 194
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="5.0"} 195
+http_server_request_duration_seconds_bucket{http_request_method="GET",le="7.5"} 195
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="10.0"} 195
 http_server_request_duration_seconds_bucket{http_request_method="GET",le="+Inf"} 195
 http_server_request_duration_seconds_sum{http_request_method="GET"} 12.345
