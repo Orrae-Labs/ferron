@@ -27,7 +27,7 @@ pub struct CommandDnsModuleLoader;
 
 impl ModuleLoader for CommandDnsModuleLoader {
     fn register_providers(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_provider::<DnsContext<'static>, _>(|| Arc::new(CommandDnsProvider))
+        registry.with_provider::<DnsContext, _>(|| Arc::new(CommandDnsProvider))
     }
 
     fn register_scoped_configuration_validators(
@@ -43,7 +43,7 @@ impl ModuleLoader for CommandDnsModuleLoader {
 
 struct CommandDnsProvider;
 
-impl Provider<DnsContext<'static>> for CommandDnsProvider {
+impl Provider<DnsContext> for CommandDnsProvider {
     fn name(&self) -> &'static str {
         "command"
     }

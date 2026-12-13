@@ -145,19 +145,19 @@ pub trait DnsClient: Send + Sync {
 /// ```ignore
 /// pub struct CloudflareDnsProvider { /* ... */ }
 ///
-/// impl Provider<DnsContext<'_>> for CloudflareDnsProvider {
+/// impl Provider<DnsContext> for CloudflareDnsProvider {
 ///     fn name(&self) -> &str { "cloudflare" }
 ///
 ///     fn execute(&self, ctx: &mut DnsContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-///         let client = CloudflareClient::from_config(ctx.config)?;
+///         let client = CloudflareClient::from_config(&ctx.config)?;
 ///         ctx.client = Some(Arc::new(client));
 ///         Ok(())
 ///     }
 /// }
 /// ```
-pub struct DnsContext<'a> {
+pub struct DnsContext {
     /// Configuration block from the server config (e.g. `dns { ... }`).
-    pub config: &'a ServerConfigurationBlock,
+    pub config: ServerConfigurationBlock,
     /// The initialized DNS client, set by the provider during [`execute`](ferron_core::providers::Provider::execute).
     pub client: Option<Arc<dyn DnsClient>>,
 }

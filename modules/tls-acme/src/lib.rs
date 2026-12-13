@@ -1239,10 +1239,8 @@ fn resolve_dns_client_from_config(
     let global_registry = GLOBAL_REGISTRY
         .get()
         .ok_or_else(|| anyhow::anyhow!("DNS provider registry not initialized."))?;
-    // Provider registries are keyed by a `'static` context type, so DNS
-    // providers are registered and looked up as `DnsContext<'static>`.
-    let dns_registry: Arc<ProviderRegistry<DnsContext<'static>>> = global_registry
-        .get_provider_registry::<DnsContext<'static>>()
+    let dns_registry: Arc<ProviderRegistry<DnsContext>> = global_registry
+        .get_provider_registry::<DnsContext>()
         .ok_or_else(|| {
             anyhow::anyhow!("DNS provider registry not found for ACME DNS-01 challenge.")
         })?;
@@ -1253,31 +1251,14 @@ fn resolve_dns_client_from_config(
     })?;
 
     // Execute the provider with the dns block as config to get the client.
-    // The registry only hands out `Provider<DnsContext<'static>>`, so the
-    // borrow of `dns_block` has to be presented as `'static`.
-    // SAFETY: `dns_block` borrows from `config`, which outlives this function
-    // call. The `'static` reference is stored only in `dns_ctx`, which is
-    // dropped before this function returns. `Provider::execute` takes
-    // `&mut DnsContext`, so the reference escapes only if a provider copies
-    // `ctx.config` into something that outlives the call (a static, a spawned
-    // task, or the returned client). The DNS providers in this workspace
-    // (`dns-command`, `dns-stalwartlite`) only read values out of the block
-    // into owned `String`s and numbers, so nothing dangles.
-    #[expect(
-        unsafe_code,
-        reason = "`DnsContext` (types/dns) borrows its config block and the provider registry only stores `DnsContext<'static>`; removing this needs an owned or `Arc` block in `DnsContext`"
-    )]
-    let static_dns_block: &'static ferron_core::config::ServerConfigurationBlock =
-        unsafe { &*std::ptr::from_ref(dns_block) };
     let mut dns_ctx = DnsContext {
-        config: static_dns_block,
+        config: dns_block.clone(),
         client: None,
     };
     provider
         .execute(&mut dns_ctx)
         .map_err(|e| anyhow::anyhow!("Error initializing '{provider_name}' DNS provider: {e}"))?;
-    let client = dns_ctx.client.take();
-    drop(dns_ctx);
+    let client = dns_ctx.client;
     Ok(Some(client.ok_or_else(|| {
         anyhow::anyhow!(
             "No DNS client configured for ACME DNS-01 challenge (provider: {provider_name})."

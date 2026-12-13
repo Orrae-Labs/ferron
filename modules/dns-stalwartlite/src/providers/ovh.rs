@@ -10,7 +10,7 @@ use crate::providers::util::required_string;
 
 pub(super) struct OvhDnsProvider;
 
-impl Provider<DnsContext<'static>> for OvhDnsProvider {
+impl Provider<DnsContext> for OvhDnsProvider {
     fn name(&self) -> &'static str {
         "ovh"
     }

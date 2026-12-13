@@ -9,7 +9,7 @@ use crate::providers::util::required_string;
 
 pub(super) struct PorkbunDnsProvider;
 
-impl Provider<DnsContext<'static>> for PorkbunDnsProvider {
+impl Provider<DnsContext> for PorkbunDnsProvider {
     fn name(&self) -> &'static str {
         "porkbun"
     }

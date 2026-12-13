@@ -10,7 +10,7 @@ use crate::providers::util::{opt_bool, opt_string, required_string};
 
 pub(super) struct Route53DnsProvider;
 
-impl Provider<DnsContext<'static>> for Route53DnsProvider {
+impl Provider<DnsContext> for Route53DnsProvider {
     fn name(&self) -> &'static str {
         "route53"
     }

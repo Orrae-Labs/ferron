@@ -30,7 +30,7 @@ macro_rules! dns_provider {
     ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr) => {
         pub(super) struct $struct;
 
-        impl ::ferron_core::providers::Provider<::ferron_dns::DnsContext<'static>> for $struct {
+        impl ::ferron_core::providers::Provider<::ferron_dns::DnsContext> for $struct {
             fn name(&self) -> &'static str {
                 $name
             }
@@ -56,7 +56,7 @@ macro_rules! dns_provider {
 macro_rules! register_providers {
     ($registry:ident, $($mod:ident => $provider:ident),+ $(,)?) => {
         $registry $(
-            .with_provider::<::ferron_dns::DnsContext<'static>, _>(
+            .with_provider::<::ferron_dns::DnsContext, _>(
                 || ::std::sync::Arc::new($mod::$provider)
             )
         )+
@@ -67,7 +67,7 @@ macro_rules! register_providers {
 macro_rules! register_simple_providers {
     ($registry:ident, $($provider:ident),+ $(,)?) => {
         $registry $(
-            .with_provider::<::ferron_dns::DnsContext<'static>, _>(
+            .with_provider::<::ferron_dns::DnsContext, _>(
                 || ::std::sync::Arc::new(simple::$provider)
             )
         )+

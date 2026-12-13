@@ -9,7 +9,7 @@ use crate::providers::util::required_string;
 
 pub(super) struct SpaceshipDnsProvider;
 
-impl Provider<DnsContext<'static>> for SpaceshipDnsProvider {
+impl Provider<DnsContext> for SpaceshipDnsProvider {
     fn name(&self) -> &'static str {
         "spaceship"
     }

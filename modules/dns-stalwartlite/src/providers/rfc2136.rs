@@ -11,7 +11,7 @@ use crate::providers::util::required_string;
 
 pub(super) struct Rfc2136DnsProvider;
 
-impl Provider<DnsContext<'static>> for Rfc2136DnsProvider {
+impl Provider<DnsContext> for Rfc2136DnsProvider {
     fn name(&self) -> &'static str {
         "rfc2136"
     }

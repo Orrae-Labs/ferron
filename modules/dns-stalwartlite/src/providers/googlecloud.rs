@@ -10,7 +10,7 @@ use crate::providers::util::{opt_bool, opt_string, required_string};
 
 pub(super) struct GoogleCloudDnsProvider;
 
-impl Provider<DnsContext<'static>> for GoogleCloudDnsProvider {
+impl Provider<DnsContext> for GoogleCloudDnsProvider {
     fn name(&self) -> &'static str {
         "googlecloud"
     }

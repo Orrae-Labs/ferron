@@ -32,6 +32,10 @@
 
 - **Forwarded auth method change**: Ferron now uses GET method by default instead of the original request method, with option to set a custom method using `method` subdirective. Use the `method {{request.method}}` subdirective to restore the previous behavior. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))
 
+#### Module API
+
+- **`DnsContext` owns its configuration block**: `ferron_dns::DnsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. DNS providers implement `Provider<DnsContext>`. This removes an unsafe `'static` cast in the ACME module.
+
 ### Fixed
 
 #### Dynamic compression
