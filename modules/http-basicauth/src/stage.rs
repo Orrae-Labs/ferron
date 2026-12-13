@@ -33,7 +33,7 @@ pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
 /// Pipeline stage that enforces HTTP Basic Authentication.
 pub struct BasicAuthStage {
     /// A map of cached brute force engines
-    engines: DashMap<BruteForceConfig, BruteForceEngine, FxBuildHasher>,
+    engines: DashMap<BruteForceConfig, Arc<BruteForceEngine>, FxBuildHasher>,
 }
 
 impl BasicAuthStage {
@@ -163,13 +163,16 @@ impl Stage<HttpContext> for BasicAuthStage {
             None => return Ok(true), // No basicauth configured: pass through
         };
 
+        // Clone the engine out so no map shard guard is held across the awaits below.
         let engine = if let Some(engine) = self.engines.get(&config.brute_force) {
-            engine
+            Arc::clone(&engine)
         } else {
-            self.engines
-                .entry(config.brute_force.clone())
-                .or_insert_with(|| BruteForceEngine::new(config.brute_force.clone()))
-                .downgrade()
+            Arc::clone(
+                &self
+                    .engines
+                    .entry(config.brute_force.clone())
+                    .or_insert_with(|| Arc::new(BruteForceEngine::new(config.brute_force.clone()))),
+            )
         };
 
         let auth_header = ctx

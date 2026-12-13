@@ -82,6 +82,10 @@
 
 - **Client address in TCP connection errors**: the "TLS connection did not negotiate a supported HTTP protocol" and "Plain TCP listener requires HTTP/1.x or h2c support" errors logged the literal text `{client_ip}:{client_port}` instead of the client's address and port.
 
+#### HTTP basic authentication
+
+- **No map lock held while checking a password**: `basic_auth` kept a lock on its shared brute-force engine map while it verified the password. A slow password hash could then block another request on the same thread that needed the same part of the map.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
