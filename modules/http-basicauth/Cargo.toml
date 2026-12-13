@@ -14,6 +14,7 @@ base64 = "0.23"
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 aws-lc-sys = "0"
 bcrypt = "0.19"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["sync"] }
 rustc-hash = "2"
 
@@ -25,11 +26,6 @@ ferron-observability = { path = "../../types/observability" }
 tokio = { version = "1", features = ["rt", "macros"] }
 ferron-observability = { path = "../../types/observability" }
 argon2 = "0.6.0"
-
-[build-dependencies]
-find_git = "1.2.1"
-cc = "1.4.2"
-bindgen = "0.73.1"
 
 [features]
 fips = ["aws-lc-rs/fips"]

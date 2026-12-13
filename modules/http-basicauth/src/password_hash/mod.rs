@@ -11,29 +11,6 @@
 //!
 //! Base64 salt and hash fields accept both padded and unpadded encodings.
 
-#[cfg(not(feature = "fips"))]
-#[expect(
-    clippy::allow_attributes,
-    clippy::doc_markdown,
-    clippy::indexing_slicing,
-    clippy::unreadable_literal,
-    dead_code,
-    non_camel_case_types,
-    non_upper_case_globals,
-    unreachable_pub,
-    unsafe_code,
-    unused_imports,
-    reason = "bindgen generates the argon2 FFI bindings in build.rs; they are not edited by hand"
-)]
-#[cfg_attr(
-    windows,
-    expect(
-        non_snake_case,
-        reason = "bindgen emits Windows-only items with C names"
-    )
-)]
-mod argon2_sys;
-
 use std::num::NonZeroU32;
 
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -92,9 +69,9 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
     };
 
     let algorithm = match *algorithm {
-        "argon2id" => self::argon2_sys::Argon2_type_Argon2_id,
-        "argon2i" => self::argon2_sys::Argon2_type_Argon2_i,
-        "argon2d" => self::argon2_sys::Argon2_type_Argon2_d,
+        "argon2id" => argon2::Algorithm::Argon2id,
+        "argon2i" => argon2::Algorithm::Argon2i,
+        "argon2d" => argon2::Algorithm::Argon2d,
         _ => return false,
     };
     let Some(version) = parse_argon2_version(version) else {
@@ -109,7 +86,7 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
         return false;
     }
 
-    let mut salt = match decode_b64_ignore_padding(salt_b64) {
+    let salt = match decode_b64_ignore_padding(salt_b64) {
         Some(salt) if !salt.is_empty() && salt.len() <= MAX_SALT_LEN => salt,
         _ => return false,
     };
@@ -118,53 +95,16 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
         _ => return false,
     };
 
-    let mut derived = vec![0u8; expected.len()];
-    let plain_bytes = plain.as_bytes();
-    // The salt and hash lengths are bounded above, so only an over-long password can fail here.
-    let (Ok(outlen), Ok(saltlen), Ok(pwdlen)) = (
-        u32::try_from(derived.len()),
-        u32::try_from(salt.len()),
-        u32::try_from(plain_bytes.len()),
-    ) else {
+    // `Params::new` and `hash_password_into` reject what the C reference rejects: too little
+    // memory for the lane count, too short a salt or output, and zero passes or lanes.
+    let Ok(params) = argon2::Params::new(m_cost, t_cost, p_cost, Some(expected.len())) else {
         return false;
     };
-    let mut ctx = self::argon2_sys::Argon2_Context {
-        out: derived.as_mut_ptr(),
-        outlen,
-        salt: salt.as_mut_ptr(),
-        saltlen,
-        // `flags` below does not set `ARGON2_FLAG_CLEAR_PASSWORD`, so Argon2 only reads `pwd`.
-        pwd: plain_bytes.as_ptr().cast_mut(),
-        pwdlen,
-        secret: std::ptr::null_mut(),
-        secretlen: 0,
-        ad: std::ptr::null_mut(),
-        adlen: 0,
-        t_cost,
-        m_cost,
-        lanes: p_cost,
-        threads: p_cost,
-        version: version as _,
-        allocate_cbk: None,
-        free_cbk: None,
-        flags: 0, // ARGON2_DEFAULT_FLAGS
-    };
-    // SAFETY: `argon2_ctx` reads and writes only through the pointers in `ctx`:
-    // - `out` points to `derived`, which is live, writable and exactly `outlen` bytes long.
-    // - `salt` points to `salt`, which is live and exactly `saltlen` bytes long.
-    // - `pwd` points to `plain_bytes`, which is live and exactly `pwdlen` bytes long. It is only
-    //   read, because `flags` is 0 (no `ARGON2_FLAG_CLEAR_PASSWORD`), so casting away `const`
-    //   is sound.
-    // - `secret` and `ad` are null with length 0, which the library accepts.
-    // - `allocate_cbk` and `free_cbk` are `None`, so the library uses its own allocator.
-    // All buffers outlive the call, and `ctx` is not used after it. `rc` is `0` (`ARGON2_OK`)
-    // on success. See the phc-winner-argon2 README.
-    #[expect(
-        unsafe_code,
-        reason = "FFI call into the vendored Argon2 C library; the pure-Rust `argon2` crate would replace the C build, which is out of scope for a lint pass"
-    )]
-    let rc = unsafe { self::argon2_sys::argon2_ctx(&raw mut ctx, algorithm) };
-    if rc != 0 {
+    let mut derived = vec![0u8; expected.len()];
+    if argon2::Argon2::new(algorithm, version, params)
+        .hash_password_into(plain.as_bytes(), &salt, &mut derived)
+        .is_err()
+    {
         return false;
     }
 
@@ -174,11 +114,11 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
 /// Parse an Argon2 version segment of the form `v=<version>`.
 #[cfg(not(feature = "fips"))]
 #[inline]
-fn parse_argon2_version(segment: &str) -> Option<u32> {
+fn parse_argon2_version(segment: &str) -> Option<argon2::Version> {
     let value = segment.strip_prefix("v=")?;
     match value.parse::<u32>().ok()? {
-        0x10 => Some(self::argon2_sys::Argon2_version_ARGON2_VERSION_10 as _),
-        0x13 => Some(self::argon2_sys::Argon2_version_ARGON2_VERSION_13 as _),
+        0x10 => Some(argon2::Version::V0x10),
+        0x13 => Some(argon2::Version::V0x13),
         _ => None,
     }
 }
@@ -614,6 +554,22 @@ mod tests {
         let hash = argon2_phc_string(algorithm, version, 19_456, 2, 1, salt, &derived);
         assert!(verify(PASSWORD, &hash));
         assert!(!verify("wrong", &hash));
+    }
+
+    #[test]
+    fn rejects_argon2_hashes_with_invalid_parameters() {
+        let salt_b64 = STANDARD_NO_PAD.encode(b"0123456789abcdef");
+        let short_salt_b64 = STANDARD_NO_PAD.encode(b"short");
+        let hash_b64 = STANDARD_NO_PAD.encode([0u8; 32]);
+        for hash in [
+            format!("$argon2id$v=19$m=19456,t=2,p=1${short_salt_b64}${hash_b64}"),
+            format!("$argon2id$v=19$m=19456,t=0,p=1${salt_b64}${hash_b64}"),
+            format!("$argon2id$v=19$m=19456,t=2,p=0${salt_b64}${hash_b64}"),
+            format!("$argon2id$v=19$m=4,t=2,p=1${salt_b64}${hash_b64}"),
+            format!("$argon2id$v=18$m=19456,t=2,p=1${salt_b64}${hash_b64}"),
+        ] {
+            assert!(!verify("password", &hash), "{hash}");
+        }
     }
 
     #[test]
