@@ -27,6 +27,8 @@ The `once` block option replaces only the first match. Default: `false`.
 | ------ | --------- | ------------------------------------------------ | ------- |
 | `once` | `<bool>`  | Replace only the first occurrence of the string. | `false` |
 
+Replacement works on the body as it streams. A match that spans two body chunks is still found, and the body bytes and any trailers reach the client in their original order.
+
 A chained pair such as `replace "foo" "bar"` followed by `replace "bar" "baz"` turns `foo and foo` into `baz and baz`. The second rule also changes the output of the first.
 
 ## `replace_filter_types`

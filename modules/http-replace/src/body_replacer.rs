@@ -44,6 +44,7 @@ impl BodyReplacer {
             once: self.once,
             replaced: false,
             buffer: None,
+            pending_frame: None,
             inner: body,
         }
     }
@@ -60,6 +61,8 @@ pin_project! {
         once: bool,
         replaced: bool,
         buffer: Option<Vec<u8>>,
+        // A non-data frame held back until the buffered bytes before it are sent.
+        pending_frame: Option<Frame<Bytes>>,
         #[pin]
         inner: B,
     }
@@ -78,6 +81,9 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.project();
+        if let Some(frame) = this.pending_frame.take() {
+            return Poll::Ready(Some(Ok(frame)));
+        }
         let frame_raw = match this.inner.poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => frame,
             Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
@@ -94,18 +100,32 @@ where
         let mut data = match frame_raw.into_data() {
             Ok(data) => data,
             Err(frame) => {
-                // Trailers (and any other non-data frame) pass through unchanged.
-                return Poll::Ready(Some(Ok(
-                    frame.map_data(|mut data| data.copy_to_bytes(data.remaining()))
-                )));
+                // Trailers (and any other non-data frame) pass through unchanged, after the
+                // buffered bytes that came before them.
+                let frame = frame.map_data(|mut data| data.copy_to_bytes(data.remaining()));
+                return match this.buffer.take() {
+                    Some(buffer) if !buffer.is_empty() => {
+                        *this.pending_frame = Some(frame);
+                        Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))))
+                    }
+                    _ => Poll::Ready(Some(Ok(frame))),
+                };
             }
         };
         let data_len = data.remaining();
         let data_bytes = data.copy_to_bytes(data_len);
 
-        // If we've already replaced once and once=true, pass through
+        // If we've already replaced once and once=true, pass through, after any buffered bytes.
         if (*this.replaced && *this.once) || this.searched.is_empty() {
-            return Poll::Ready(Some(Ok(Frame::data(data_bytes))));
+            return match this.buffer.take() {
+                Some(buffer) if !buffer.is_empty() => {
+                    let mut combined = BytesMut::with_capacity(buffer.len() + data_len);
+                    combined.put_slice(&buffer);
+                    combined.put_slice(&data_bytes);
+                    Poll::Ready(Some(Ok(Frame::data(combined.freeze()))))
+                }
+                _ => Poll::Ready(Some(Ok(Frame::data(data_bytes)))),
+            };
         }
 
         let mut replaced = Vec::with_capacity(data_len);
@@ -142,8 +162,13 @@ where
 
         // Output everything except the last `searched.len()` bytes, which are kept in the buffer
         // because they may be the start of a match that continues in the next frame. When fewer
-        // bytes remain, all of them are kept.
-        let keep_from = remaining.len().saturating_sub(this.searched.len());
+        // bytes remain, all of them are kept. After the only replacement in `once` mode, no
+        // further match is looked for, so nothing is kept.
+        let keep_from = if *this.replaced && *this.once {
+            remaining.len()
+        } else {
+            remaining.len().saturating_sub(this.searched.len())
+        };
         let (output, tail) = remaining.split_at(keep_from);
         replaced.extend_from_slice(output);
         *this.buffer = Some(tail.to_vec());
@@ -291,5 +316,48 @@ mod tests {
         let result = collect_body_bytes(replaced_body).await.unwrap();
         // Empty search pattern should not match anything
         assert_eq!(result, b"test");
+    }
+
+    #[tokio::test]
+    async fn once_mode_keeps_bytes_in_order_across_frames() {
+        let replacer = BodyReplacer::new(b"ab", b"Z", true);
+        let body = TestBody::new(vec![b"xabcd".to_vec(), b"ef".to_vec(), b"gh".to_vec()]);
+        let replaced_body = replacer.wrap(body);
+
+        let result = collect_body_bytes(replaced_body).await.unwrap();
+        assert_eq!(result, b"xZcdefgh");
+    }
+
+    #[tokio::test]
+    async fn buffered_bytes_are_sent_before_trailers() {
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-check", http::HeaderValue::from_static("1"));
+        let frames = vec![
+            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(b"xyz"))),
+            Ok(Frame::trailers(trailers)),
+        ];
+        let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
+        let replacer = BodyReplacer::new(b"ab", b"Z", false);
+        let mut body = std::pin::pin!(replacer.wrap(body));
+
+        let mut order = Vec::new();
+        while let Some(frame) =
+            futures_util::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await
+        {
+            match frame.unwrap().into_data() {
+                Ok(data) => order.push(String::from_utf8(data.to_vec()).unwrap()),
+                Err(frame) => {
+                    assert!(frame.is_trailers());
+                    order.push("<trailers>".to_owned());
+                }
+            }
+        }
+        let data_before_trailers: String = order
+            .iter()
+            .take_while(|item| *item != "<trailers>")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(data_before_trailers, "xyz", "{order:?}");
+        assert_eq!(order.last().map(String::as_str), Some("<trailers>"));
     }
 }

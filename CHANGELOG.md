@@ -138,6 +138,10 @@
 - **`ferron-serve` index names with backslashes**: a `\` in an `--index` name was written to the generated configuration unescaped, which changed the name or broke the string. It is now escaped.
 - **`ferron-serve` credential checks**: a `--credential` without `:` was silently dropped, and a user name that isn't a valid directive name produced a configuration Ferron couldn't load. Both now stop `ferron-serve` with an error that names the credential by position without printing it.
 
+#### Response body replacement
+
+- **Body order with `replace`**: with `once` set, up to the search string's length of bytes after the match were sent at the end of the body instead of in place. With or without `once`, held-back bytes could also be sent after the response trailers. Both now go out in order.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
