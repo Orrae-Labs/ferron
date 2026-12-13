@@ -59,7 +59,7 @@ async fn raw_http_get(addr: &str, port: u16, path: &str) -> u16 {
 
 #[tokio::test]
 async fn test_ip_block_all() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -97,7 +97,7 @@ async fn test_ip_block_all() {
 
 #[tokio::test]
 async fn test_ip_allow_only_localhost() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -137,7 +137,7 @@ async fn test_ip_allow_only_localhost() {
 
 #[tokio::test]
 async fn test_ip_no_restrictions() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 

@@ -124,7 +124,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_tls_http_1() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -189,7 +189,7 @@ async fn test_tls_http_1() {
 
 #[tokio::test]
 async fn test_tls_http_2() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -254,7 +254,7 @@ async fn test_tls_http_2() {
 
 #[tokio::test]
 async fn test_tls_http_3() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
     let mut cert_file = common::create_temp_file();
@@ -449,7 +449,7 @@ fn decrypt_ticket(ticket: &[u8], aes_key: &[u8; 32], hmac_key: &[u8; 32]) -> Opt
 
 #[tokio::test]
 async fn test_tls_session_ticket_decryption_and_resumption() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
 
@@ -585,7 +585,7 @@ async fn test_tls_session_ticket_decryption_and_resumption() {
 
 #[tokio::test]
 async fn test_tls_session_tickets_auto_rotate_enabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
 
@@ -695,6 +695,107 @@ async fn test_tls_session_tickets_auto_rotate_enabled() {
         let is_resumed = conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
         assert!(!is_resumed, "Handshake was resumed");
     }
+
+    container.stop().await.unwrap();
+}
+
+/// Connect to `port` with a TLS 1.3 client that offers only `groups`, and
+/// return the negotiated key exchange group, or the handshake error.
+async fn negotiated_group(
+    port: u16,
+    groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+) -> Result<NamedGroup, std::io::Error> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = groups;
+    let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier::new()))
+        .with_no_client_auth();
+    let stream = tokio::net::TcpStream::connect(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::LOCALHOST,
+        port,
+    )))
+    .await?;
+    let tls = TlsConnector::from(Arc::new(client_config))
+        .connect(ServerName::try_from("localhost").unwrap(), stream)
+        .await?;
+    Ok(tls
+        .get_ref()
+        .1
+        .negotiated_key_exchange_group()
+        .unwrap()
+        .name())
+}
+
+#[tokio::test]
+async fn test_tls_uses_post_quantum_key_exchange_only() {
+    use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let mut config_file = common::create_temp_file();
+    let mut cert_file = common::create_temp_file();
+    let mut key_file = common::create_temp_file();
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    cert_file
+        .as_file_mut()
+        .write_all(cert.cert.pem().as_bytes())
+        .unwrap();
+    key_file
+        .as_file_mut()
+        .write_all(cert.signing_key.serialize_pem().as_bytes())
+        .unwrap();
+    config_file
+        .as_file_mut()
+        .write_all(
+            r#"
+*:80 {
+  root "/var/www/ferron"
+}
+
+*:443 {
+  tls {
+    provider manual
+    cert "/etc/cert.pem"
+    key "/etc/key.pem"
+  }
+  root "/var/www/ferron"
+}
+"#
+            .as_bytes(),
+        )
+        .unwrap();
+
+    let container = create_ferron_container(config_file.path(), cert_file.path(), key_file.path())
+        .await
+        .unwrap();
+    let port = container
+        .get_host_port_ipv4(ContainerPort::Tcp(443))
+        .await
+        .unwrap();
+
+    // A browser-like client that offers the hybrid group first.
+    assert_eq!(
+        negotiated_group(port, vec![X25519MLKEM768, X25519]).await.unwrap(),
+        NamedGroup::X25519MLKEM768
+    );
+    // A client that offers the hybrid group last still gets it, after a
+    // HelloRetryRequest.
+    assert_eq!(
+        negotiated_group(port, vec![X25519, SECP256R1, X25519MLKEM768])
+            .await
+            .unwrap(),
+        NamedGroup::X25519MLKEM768
+    );
+    // A client without ML-KEM is refused.
+    assert!(
+        negotiated_group(port, vec![X25519, SECP256R1, SECP384R1])
+            .await
+            .is_err()
+    );
 
     container.stop().await.unwrap();
 }

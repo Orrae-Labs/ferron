@@ -157,7 +157,7 @@ reqwest = { version = "0.13.2", default-features = false, features = [
 rsa = "0.9.10" # Warning: RUSTSEC-2023-0071
 rustls = { version = "0.23.37", default-features = false, features = [
     "std",
-    "ring",
+    "aws_lc_rs",
     "tls12",
 ] }
 rustls-pki-types = "1.14.0"
@@ -171,7 +171,7 @@ testcontainers = { version = "0.28.0", features = [
 ] }
 tokio = { version = "1.50.0", features = ["full"] }
 tokio-rustls = { version = "0.26.4", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "tls12",
 ] }
 tokio-tungstenite = "0.30.0"

@@ -54,7 +54,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_priority_failover_basic() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -115,7 +115,7 @@ async fn test_priority_failover_basic() {
 
 #[tokio::test]
 async fn test_priority_within_tier() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -187,7 +187,7 @@ async fn test_priority_within_tier() {
 
 #[tokio::test]
 async fn test_priority_failover_across_tiers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -246,7 +246,7 @@ async fn test_priority_failover_across_tiers() {
 
 #[tokio::test]
 async fn test_priority_failover_circuit_breaker() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 

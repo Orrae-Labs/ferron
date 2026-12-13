@@ -27,7 +27,7 @@ async fn create_ferron_container_proxy(
 
 #[tokio::test]
 async fn test_proxy_header_end_to_end() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_a = crate::common::create_temp_file();
     let mut config_b = crate::common::create_temp_file();

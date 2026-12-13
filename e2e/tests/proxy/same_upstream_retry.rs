@@ -56,7 +56,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_same_upstream_retry_default_succeeds() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -106,7 +106,7 @@ async fn test_same_upstream_retry_default_succeeds() {
 
 #[tokio::test]
 async fn test_same_upstream_retry_disabled_fails() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -154,7 +154,7 @@ async fn test_same_upstream_retry_disabled_fails() {
 
 #[tokio::test]
 async fn test_same_upstream_retry_two_recovers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -204,7 +204,7 @@ async fn test_same_upstream_retry_two_recovers() {
 /// POST (non-idempotent) must not be retried on the same upstream.
 #[tokio::test]
 async fn test_same_upstream_retry_non_idempotent_no_retry() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 

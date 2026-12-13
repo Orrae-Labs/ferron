@@ -45,7 +45,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_config_reload() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let webroot_dir2 = common::create_temp_dir();

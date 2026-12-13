@@ -8,7 +8,7 @@ use crate::otlp_setup::{
 
 #[tokio::test]
 async fn test_otlp_traces_exported() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut files = create_test_files();
     files
@@ -117,7 +117,7 @@ fn spans_for_service<'a>(
 
 #[tokio::test]
 async fn test_per_host_trace_sampling_always_off() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut files = create_test_files();
     files

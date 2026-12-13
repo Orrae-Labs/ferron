@@ -50,7 +50,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_pipeline_timeout() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 

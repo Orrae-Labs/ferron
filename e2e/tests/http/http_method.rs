@@ -51,7 +51,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_method_get() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -94,7 +94,7 @@ async fn test_method_get() {
 
 #[tokio::test]
 async fn test_method_head() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -141,7 +141,7 @@ async fn test_method_head() {
 
 #[tokio::test]
 async fn test_method_post() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -185,7 +185,7 @@ async fn test_method_post() {
 
 #[tokio::test]
 async fn test_method_options() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 

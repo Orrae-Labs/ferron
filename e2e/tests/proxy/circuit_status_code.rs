@@ -52,7 +52,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_circuit_breaker_trips_on_5xx_with_record_5xx() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 
@@ -128,7 +128,7 @@ async fn test_circuit_breaker_trips_on_5xx_with_record_5xx() {
 
 #[tokio::test]
 async fn test_circuit_breaker_does_not_trip_on_5xx_without_record_5xx() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 
@@ -198,7 +198,7 @@ async fn test_circuit_breaker_does_not_trip_on_5xx_without_record_5xx() {
 
 #[tokio::test]
 async fn test_circuit_breaker_does_not_record_4xx() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 
@@ -269,7 +269,7 @@ async fn test_circuit_breaker_does_not_record_4xx() {
 
 #[tokio::test]
 async fn test_circuit_breaker_various_5xx_codes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 
@@ -379,7 +379,7 @@ async fn test_circuit_breaker_various_5xx_codes() {
 
 #[tokio::test]
 async fn test_circuit_breaker_5xx_half_open_recovery() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = common::create_temp_file();
 

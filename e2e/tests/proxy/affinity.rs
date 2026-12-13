@@ -52,7 +52,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_affinity_cookie() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = crate::common::create_temp_file();
 
@@ -135,7 +135,7 @@ ferron-affinity-cookie:80 {
 
 #[tokio::test]
 async fn test_affinity_header() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = crate::common::create_temp_file();
 

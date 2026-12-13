@@ -37,7 +37,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_cache_zone_global_shared() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_a = common::create_temp_dir();
     let webroot_b = common::create_temp_dir();
@@ -172,7 +172,7 @@ async fn test_cache_zone_global_shared() {
 
 #[tokio::test]
 async fn test_cache_zone_per_host_opt_out() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_a = common::create_temp_dir();
     let webroot_b = common::create_temp_dir();
@@ -288,7 +288,7 @@ async fn test_cache_zone_per_host_opt_out() {
 
 #[tokio::test]
 async fn test_cache_zone_named_shared() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_a = common::create_temp_dir();
     let webroot_b = common::create_temp_dir();
@@ -430,7 +430,7 @@ async fn test_cache_zone_named_shared() {
 
 #[tokio::test]
 async fn test_cache_zone_per_host_default() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_a = common::create_temp_dir();
     let webroot_b = common::create_temp_dir();

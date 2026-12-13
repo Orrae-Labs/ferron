@@ -10,7 +10,7 @@ mod common;
 
 #[tokio::test]
 async fn test_dynamic_compression_gzip() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -61,7 +61,7 @@ async fn test_dynamic_compression_gzip() {
 
 #[tokio::test]
 async fn test_dynamic_compression_deflate() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -112,7 +112,7 @@ async fn test_dynamic_compression_deflate() {
 
 #[tokio::test]
 async fn test_dynamic_compression_brotli() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -162,7 +162,7 @@ async fn test_dynamic_compression_brotli() {
 
 #[tokio::test]
 async fn test_dynamic_compression_zstd() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let config_file = common::create_temp_file();
@@ -217,7 +217,7 @@ async fn test_dynamic_compression_zstd() {
 /// unencoded, while the full response is compressed.
 #[tokio::test]
 async fn test_dynamic_compression_passes_partial_content_through() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let network = "e2e-test-dcompress-partial";
     let backend = common::build_backend_image()
@@ -316,7 +316,7 @@ async fn test_dynamic_compression_passes_partial_content_through() {
 /// quoted string is not a directive, so that response is compressed.
 #[tokio::test]
 async fn test_dynamic_compression_honors_no_transform() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let network = "e2e-test-dcompress-no-transform";
     let backend = common::build_backend_image()
@@ -415,7 +415,7 @@ async fn test_dynamic_compression_honors_no_transform() {
 /// `304 Not Modified`, and the client gets the compressed ETag again.
 #[tokio::test]
 async fn test_dynamic_compression_revalidates_through_the_backend() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let network = "e2e-test-dcompress-revalidate";
     let backend = common::build_backend_image()

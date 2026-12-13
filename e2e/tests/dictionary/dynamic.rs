@@ -75,7 +75,7 @@ impl Fixture {
 
     /// Like [`Fixture::new`], with `extra` added to the HTTPS host block.
     async fn with_https_directives(test_name: &str, extra: &str) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let dictionary = template(5, 6000);
         let mut page = dictionary.clone();

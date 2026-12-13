@@ -8,7 +8,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_trace_id_header_default() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -69,7 +69,7 @@ async fn test_trace_id_header_default() {
 
 #[tokio::test]
 async fn test_trace_id_custom_header_name() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -139,7 +139,7 @@ async fn test_trace_id_custom_header_name() {
 
 #[tokio::test]
 async fn test_trace_id_reflect_request() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -217,7 +217,7 @@ async fn test_trace_id_reflect_request() {
 
 #[tokio::test]
 async fn test_trace_id_disabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -265,7 +265,7 @@ async fn test_trace_id_disabled() {
 
 #[tokio::test]
 async fn test_trace_id_unique_per_request() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -331,7 +331,7 @@ async fn test_trace_id_unique_per_request() {
 
 #[tokio::test]
 async fn test_per_host_trace_trust_request() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

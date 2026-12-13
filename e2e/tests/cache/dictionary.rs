@@ -33,7 +33,7 @@ impl DictionaryTestContext {
     async fn new(test_name: &str) -> TestResult<Self> {
         // Another test in this binary may have installed the provider first.
         let _provider_already_installed =
-            rustls::crypto::ring::default_provider().install_default();
+            rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let network = format!("e2e-test-cache-dictionary-{test_name}");
         let backend = super::create_backend_container(&network).await?;

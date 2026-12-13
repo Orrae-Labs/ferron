@@ -3,7 +3,7 @@ use testcontainers::core::ContainerPort;
 
 #[tokio::test]
 async fn test_string_replacement() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();

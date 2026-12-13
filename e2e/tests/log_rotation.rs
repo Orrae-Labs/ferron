@@ -59,7 +59,7 @@ fn setup_test_dirs() -> (
 
 #[tokio::test]
 async fn test_log_rotation_basic() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 
@@ -122,7 +122,7 @@ async fn test_log_rotation_basic() {
 
 #[tokio::test]
 async fn test_log_rotation_keep_limit() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 
@@ -180,7 +180,7 @@ async fn test_log_rotation_keep_limit() {
 
 #[tokio::test]
 async fn test_log_rotation_keep_zero() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 
@@ -233,7 +233,7 @@ async fn test_log_rotation_keep_zero() {
 
 #[tokio::test]
 async fn test_log_rotation_disabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let (webroot_dir, mut config_file, log_dir) = setup_test_dirs();
 

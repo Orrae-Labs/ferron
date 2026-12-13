@@ -34,7 +34,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_redirecting() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -87,7 +87,7 @@ async fn test_redirecting() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_disabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -148,7 +148,7 @@ async fn test_trailing_slash_redirect_disabled() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_noindex() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();
@@ -202,7 +202,7 @@ async fn test_trailing_slash_redirect_noindex() {
 
 #[tokio::test]
 async fn test_trailing_slash_redirect_index() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();

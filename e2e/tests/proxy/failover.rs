@@ -56,7 +56,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_failover_on_connection_refused() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -110,7 +110,7 @@ async fn test_failover_on_connection_refused() {
 
 #[tokio::test]
 async fn test_failover_disabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -170,7 +170,7 @@ async fn test_failover_disabled() {
 
 #[tokio::test]
 async fn test_retry_budget_not_consumed_without_failover() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -226,7 +226,7 @@ async fn test_retry_budget_not_consumed_without_failover() {
 
 #[tokio::test]
 async fn test_retry_budget_enforces_max_retry_rate() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 

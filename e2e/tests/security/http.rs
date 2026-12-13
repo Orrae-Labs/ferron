@@ -51,7 +51,7 @@ async fn raw_http_send(host: &str, port: u16, raw_request: &[u8]) -> String {
 
 #[tokio::test]
 async fn test_url_canonicalization_rejects_null_bytes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -108,7 +108,7 @@ async fn test_url_canonicalization_rejects_null_bytes() {
 
 #[tokio::test]
 async fn test_url_canonicalization_rejects_triple_encoding() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -168,7 +168,7 @@ async fn test_url_canonicalization_rejects_triple_encoding() {
 
 #[tokio::test]
 async fn test_url_canonicalization_rejects_literal_control_chars() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -246,7 +246,7 @@ async fn test_url_canonicalization_rejects_literal_control_chars() {
 
 #[tokio::test]
 async fn test_multiple_host_headers_rejected() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -294,7 +294,7 @@ async fn test_multiple_host_headers_rejected() {
 
 #[tokio::test]
 async fn test_host_header_trailing_dot_normalized() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

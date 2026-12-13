@@ -131,7 +131,7 @@ fn parse_status_code(response: &[u8]) -> u16 {
 
 #[tokio::test]
 async fn test_proxy_protocol_v1() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -191,7 +191,7 @@ async fn test_proxy_protocol_v1() {
 
 #[tokio::test]
 async fn test_proxy_protocol_v2() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -251,7 +251,7 @@ async fn test_proxy_protocol_v2() {
 
 #[tokio::test]
 async fn test_proxy_protocol_malformed_rejected() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -325,7 +325,7 @@ async fn test_proxy_protocol_malformed_rejected() {
 
 #[tokio::test]
 async fn test_proxy_protocol_global_block_without_wildcard_host() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 

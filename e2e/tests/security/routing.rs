@@ -10,7 +10,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_routing_bypass() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -84,7 +84,7 @@ async fn test_routing_bypass() {
 
 #[tokio::test]
 async fn test_wildcard_proxy_does_not_leak_into_named_host() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let network = "e2e-test-routing-host-isolation";
 

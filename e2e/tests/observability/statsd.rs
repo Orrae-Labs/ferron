@@ -49,7 +49,7 @@ async fn wait_for_datagram(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_metrics_emitted_datadog() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut files = create_test_files();
     files
@@ -131,7 +131,7 @@ async fn test_statsd_metrics_emitted_datadog() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_vanilla_mode() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut files = create_test_files();
     files
@@ -207,7 +207,7 @@ async fn test_statsd_vanilla_mode() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_statsd_baggage_promotion() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut files = create_test_files();
     files

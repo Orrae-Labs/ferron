@@ -5,7 +5,7 @@ mod common;
 
 #[tokio::test]
 async fn test_early_hints_h1() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let config_file = common::create_temp_file();
     let webroot_dir = common::create_temp_dir();
@@ -87,7 +87,7 @@ async fn test_early_hints_h1() {
 
 #[tokio::test]
 async fn test_early_hints_host_block_inherits_global_http_settings() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let config_file = common::create_temp_file();
     let webroot_dir = common::create_temp_dir();

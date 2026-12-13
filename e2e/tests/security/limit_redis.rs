@@ -10,7 +10,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_rate_limiting_redis_basic() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let network = format!("e2e-ratelimit-redis-{}", std::process::id());
     let _redis = GenericImage::new("redis", "8-alpine")
@@ -100,7 +100,7 @@ async fn test_rate_limiting_redis_basic() {
 
 #[tokio::test]
 async fn test_rate_limiting_redis_fail_open() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();

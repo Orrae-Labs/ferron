@@ -53,7 +53,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_proxy_small_post_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -100,7 +100,7 @@ async fn test_proxy_small_post_body() {
 
 #[tokio::test]
 async fn test_proxy_large_post_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -150,7 +150,7 @@ async fn test_proxy_large_post_body() {
 
 #[tokio::test]
 async fn test_proxy_chunked_post_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -228,7 +228,7 @@ async fn test_proxy_chunked_post_body() {
 
 #[tokio::test]
 async fn test_proxy_put_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 
@@ -275,7 +275,7 @@ async fn test_proxy_put_body() {
 
 #[tokio::test]
 async fn test_proxy_empty_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let mut config_file = self::common::create_temp_file();
 

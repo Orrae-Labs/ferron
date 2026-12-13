@@ -62,7 +62,7 @@ async fn fetch(client: &reqwest::Client, port: u16, cookie: Option<&str>) -> Str
 
 #[tokio::test]
 async fn test_canary_sticky_cookie_affinity() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = create_dir_with_variants();
     let mut config_file = common::create_temp_file();
@@ -106,7 +106,7 @@ async fn test_canary_sticky_cookie_affinity() {
 
 #[tokio::test]
 async fn test_canary_ip_fallback_without_cookie() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = create_dir_with_variants();
     let mut config_file = common::create_temp_file();
@@ -135,7 +135,7 @@ async fn test_canary_ip_fallback_without_cookie() {
 
 #[tokio::test]
 async fn test_canary_reload_preserves_affinity() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = create_dir_with_variants();
     let mut config_file = common::create_temp_file();
@@ -181,7 +181,7 @@ async fn test_canary_reload_preserves_affinity() {
 
 #[tokio::test]
 async fn test_canary_reload_weight_change_moves_few_keys() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = create_dir_with_variants();
     let mut config_file = common::create_temp_file();
@@ -254,7 +254,7 @@ fn create_dir_with_variants() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn test_canary_ferron_sets_sticky_cookie() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = create_dir_with_variants();
     let mut config_file = common::create_temp_file();

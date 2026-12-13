@@ -42,7 +42,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_include_extra_config() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();
@@ -104,7 +104,7 @@ async fn test_include_extra_config() {
 
 #[tokio::test]
 async fn test_include_glob_pattern() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();
@@ -199,7 +199,7 @@ async fn test_include_glob_pattern() {
 
 #[tokio::test]
 async fn test_include_multiple_files() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("index.html"), b"hello").unwrap();

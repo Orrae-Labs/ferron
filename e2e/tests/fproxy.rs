@@ -19,7 +19,7 @@ struct ForwardProxyTestContext {
 
 impl ForwardProxyTestContext {
     async fn new(test_name: &str, ferron_config: &[u8]) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let network = format!("e2e-test-fproxy-{test_name}");
 

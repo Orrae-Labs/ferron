@@ -2,7 +2,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_handle_error_redirect_on_404() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("basic.txt"), b"fallback page").unwrap();
@@ -61,7 +61,7 @@ async fn test_handle_error_redirect_on_404() {
 
 #[tokio::test]
 async fn test_handle_error_catch_all() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("basic.txt"), b"catch-all fallback").unwrap();
@@ -124,7 +124,7 @@ async fn test_handle_error_catch_all() {
 
 #[tokio::test]
 async fn test_handle_error_normal_requests_unaffected() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::write(webroot_dir.path().join("index.html"), b"hello world").unwrap();

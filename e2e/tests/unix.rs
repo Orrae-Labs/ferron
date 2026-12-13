@@ -91,7 +91,7 @@ async fn exec_curl_tcp_should_fail(container: &ContainerAsync<GenericImage>, por
 
 #[tokio::test]
 async fn test_unix_absolute() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     #[cfg(not(unix))]
     {
@@ -192,7 +192,7 @@ while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
 
 #[tokio::test]
 async fn test_unix_relative() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     #[cfg(not(unix))]
     {
@@ -281,7 +281,7 @@ while kill -0 $(cat /tmp/ferron.pid) 2>/dev/null; do sleep 1; done",
 
 #[tokio::test]
 async fn test_unix_tcp_disabled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     #[cfg(not(unix))]
     {

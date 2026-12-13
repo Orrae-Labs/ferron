@@ -32,7 +32,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_header_add_custom() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
 
@@ -87,7 +87,7 @@ async fn test_header_add_custom() {
 
 #[tokio::test]
 async fn test_header_add_then_remove() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
 
@@ -139,7 +139,7 @@ async fn test_header_add_then_remove() {
 
 #[tokio::test]
 async fn test_header_replace() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
 

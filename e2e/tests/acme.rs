@@ -344,7 +344,7 @@ async fn test_acme_common(
     dns_config: Option<DnsConfig>,
     csr_config: CsrConfig,
 ) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let cert_dir = crate::common::create_temp_dir();
@@ -790,7 +790,7 @@ async fn test_acme_dns01_ondemand() {
 
 #[tokio::test]
 async fn test_acme_fallback_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let cert_dir = crate::common::create_temp_dir();
@@ -930,7 +930,7 @@ ferron-fallback {
 /// duplicate orders or lockfiles remain.
 #[tokio::test]
 async fn test_acme_http01_shared_cache_two_nodes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let hostname = "ferron-shared";
     let webroot_dir = self::common::create_temp_dir();

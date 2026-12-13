@@ -21,7 +21,7 @@ impl ForwardProxySecurityContext {
     async fn new(test_name: &str, ferron_config: &[u8]) -> Self {
         // Required by testcontainers' HTTP wait strategy (reqwest with
         // rustls-no-provider needs a process-wide crypto provider).
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let network = format!("e2e-test-sec-fproxy-{test_name}");
 

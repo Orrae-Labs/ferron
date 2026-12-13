@@ -62,7 +62,7 @@ struct FAuthTestContext {
 
 impl FAuthTestContext {
     async fn new(test_name: &str, config: &str) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let webroot_dir = crate::common::create_temp_dir();
         let mut config_file = crate::common::create_temp_file();
@@ -327,7 +327,7 @@ async fn test_fauth_request_header_replace() {
 
 #[tokio::test]
 async fn test_fauth_connection_refused() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = crate::common::create_temp_dir();
     let mut config_file = crate::common::create_temp_file();

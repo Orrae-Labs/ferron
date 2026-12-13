@@ -16,7 +16,7 @@ struct StaticTestContext {
 
 impl StaticTestContext {
     async fn new() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let webroot_dir = common::create_temp_dir();
         let mut config_file = common::create_temp_file();

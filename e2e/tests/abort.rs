@@ -22,7 +22,7 @@ async fn raw_http_expect_empty(host: &str, port: u16, request: &[u8]) -> bool {
 
 #[tokio::test]
 async fn test_abort_true() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -68,7 +68,7 @@ abort.example.com:80 {
 
 #[tokio::test]
 async fn test_abort_false_allows_requests() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -115,7 +115,7 @@ normal.example.com:80 {
 
 #[tokio::test]
 async fn test_abort_bare_directive() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 

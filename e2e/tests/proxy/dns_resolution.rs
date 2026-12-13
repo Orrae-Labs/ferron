@@ -78,7 +78,7 @@ async fn create_ferron_container(
 
 #[tokio::test]
 async fn test_proxy_dns_resolution_stale() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let zones_dir = crate::common::create_temp_dir();
     let mut bind9_config = crate::common::create_temp_file();

@@ -64,7 +64,7 @@ struct InterceptTestContext {
 
 impl InterceptTestContext {
     async fn new(test_name: &str, config_body: &[u8], unstable_fails: u32) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let mut config_file = common::create_temp_file();
 

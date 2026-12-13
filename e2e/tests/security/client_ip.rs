@@ -68,7 +68,7 @@ async fn raw_http_get_with_header(
 
 #[tokio::test]
 async fn test_client_ip_from_x_forwarded_for() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -142,7 +142,7 @@ async fn test_client_ip_from_x_forwarded_for() {
 
 #[tokio::test]
 async fn test_client_ip_from_forwarded_header() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 
@@ -208,7 +208,7 @@ async fn test_client_ip_from_forwarded_header() {
 
 #[tokio::test]
 async fn test_client_ip_untrusted_proxy_ignored() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
 

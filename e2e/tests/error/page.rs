@@ -4,7 +4,7 @@ use crate::common;
 
 #[tokio::test]
 async fn test_error_page_custom_404() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::create_dir_all(webroot_dir.path().join("custom")).unwrap();
@@ -59,7 +59,7 @@ async fn test_error_page_custom_404() {
 
 #[tokio::test]
 async fn test_error_page_normal_request_unaffected() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::create_dir_all(webroot_dir.path().join("custom")).unwrap();
@@ -115,7 +115,7 @@ async fn test_error_page_normal_request_unaffected() {
 
 #[tokio::test]
 async fn test_error_page_multiple_codes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let webroot_dir = common::create_temp_dir();
     std::fs::create_dir_all(webroot_dir.path().join("custom")).unwrap();
