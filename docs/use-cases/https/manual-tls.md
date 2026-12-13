@@ -69,7 +69,7 @@ api.example.com {
 
 ## Custom crypto settings
 
-Combine manual TLS with protocol versions, cipher suites, and ECDH curves:
+Combine manual TLS with cipher suites and post-quantum key exchange groups:
 
 ```ferron
 api.example.com {
@@ -78,13 +78,11 @@ api.example.com {
         cert /etc/ssl/certs/api.example.com.crt
         key /etc/ssl/private/api.example.com.key
 
-        min_version TLSv1.3
-        max_version TLSv1.3
-
         cipher_suite TLS_AES_256_GCM_SHA384
         cipher_suite TLS_CHACHA20_POLY1305_SHA256
 
-        ecdh_curve x25519
+        ecdh_curve x25519mlkem768
+        ecdh_curve secp384r1mlkem1024
     }
 
     proxy http://localhost:3000

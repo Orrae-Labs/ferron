@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 async-trait = "0.1"
 ferron-core = { path = "../../core" }
+ferron-tls = { path = "../../types/tls" }
 ferron-http = { path = "../../types/http" }
 ferron-observability = { path = "../../types/observability" }
 http = "1"

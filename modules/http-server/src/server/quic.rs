@@ -57,12 +57,9 @@ impl TryFrom<QuicTlsSniResolvers> for QuicTlsResolver {
             .host
             .into_iter()
             .map(|(ip, resolver)| {
-                let mut rustls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::aws_lc_rs::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()?
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(resolver));
+                let mut rustls_config = ferron_tls::builder::server_config_builder()?
+                    .with_no_client_auth()
+                    .with_cert_resolver(Arc::new(resolver));
                 rustls_config.max_early_data_size = u32::MAX;
                 rustls_config.alpn_protocols.insert(0, b"h3-29".to_vec());
                 rustls_config.alpn_protocols.insert(0, b"h3".to_vec());
@@ -75,12 +72,9 @@ impl TryFrom<QuicTlsSniResolvers> for QuicTlsResolver {
             .collect::<Result<HashMap<_, _>, Self::Error>>()?;
 
         let fallback = if let Some(resolver) = value.fallback {
-            let mut rustls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(resolver));
+            let mut rustls_config = ferron_tls::builder::server_config_builder()?
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(resolver));
             rustls_config.max_early_data_size = u32::MAX;
             rustls_config.alpn_protocols.insert(0, b"h3-29".to_vec());
             rustls_config.alpn_protocols.insert(0, b"h3".to_vec());
@@ -201,17 +195,14 @@ fn build_endpoint(
     udp_socket: std::net::UdpSocket,
     quinn_runtime: Arc<QuinnMTRuntime<zincio_quinn::ZincioRuntime>>,
 ) -> io::Result<quinn::Endpoint> {
-    let rustls_server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| {
-        io::Error::other(format!(
-            "Failed to create Rustls ServerConfig builder: {error}"
-        ))
-    })?
-    .with_no_client_auth()
-    .with_cert_resolver(Arc::new(NoCertResolver));
+    let rustls_server_config = ferron_tls::builder::server_config_builder()
+        .map_err(|error| {
+            io::Error::other(format!(
+                "Failed to create Rustls ServerConfig builder: {error}"
+            ))
+        })?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(NoCertResolver));
     let quinn_crypto_config: quinn::crypto::rustls::QuicServerConfig =
         rustls_server_config.try_into().map_err(|error| {
             io::Error::other(format!("Failed to create Quinn crypto config: {error}"))

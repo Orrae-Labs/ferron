@@ -108,8 +108,9 @@ fn register_crypto_directives(
             Directive {
                 name: "cipher_suite",
                 usage: "cipher_suite <name>",
-                description: "This directive specifies a cipher suite to add to the allowed \
-            list. Repeatable — each occurrence adds one suite.",
+                description: "This directive specifies a TLS 1.3 cipher suite to add to the \
+            allowed list. Repeatable: each occurrence adds one suite. Supported values: \
+            TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,
@@ -120,9 +121,10 @@ fn register_crypto_directives(
             Directive {
                 name: "ecdh_curve",
                 usage: "ecdh_curve <name>",
-                description: "This directive specifies an ECDH key exchange group to add to \
-            the allowed list, in priority order. Repeatable — each occurrence adds one \
-            curve.",
+                description: "This directive specifies a post-quantum key exchange group to \
+            add to the allowed list, in priority order. Repeatable: each occurrence adds one \
+            group. Supported values: x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, \
+            mlkem768, mlkem1024",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,
@@ -134,7 +136,7 @@ fn register_crypto_directives(
                 name: "min_version",
                 usage: "min_version <version>",
                 description: "This directive specifies the minimum allowed TLS version. \
-            Supported values: TLSv1.2, TLSv1.3. Default: TLSv1.2",
+            Supported value: TLSv1.3. Default: TLSv1.3",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,
@@ -146,7 +148,7 @@ fn register_crypto_directives(
                 name: "max_version",
                 usage: "max_version <version>",
                 description: "This directive specifies the maximum allowed TLS version. \
-            Supported values: TLSv1.2, TLSv1.3. Default: TLSv1.3",
+            Supported value: TLSv1.3. Default: TLSv1.3",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,

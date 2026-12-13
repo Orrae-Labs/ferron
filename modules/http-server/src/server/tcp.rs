@@ -636,10 +636,7 @@ async fn reject_without_certificate(
     hinted_hostname: Option<&str>,
 ) {
     // Construct empty rustls `ServerConfig`
-    let Ok(builder) = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions() else {
+    let Ok(builder) = ferron_tls::builder::server_config_builder() else {
         return;
     };
     let tls_config = builder

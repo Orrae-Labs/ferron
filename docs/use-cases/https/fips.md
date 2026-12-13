@@ -54,7 +54,7 @@ FIPS builds restrict configuration to approved algorithms. Non-approved selectio
 
 ### TLS protocol versions
 
-FIPS builds support TLS 1.2 and TLS 1.3 only. Older versions are not available in any build. See [Security and TLS](/docs/configuration/security/tls).
+FIPS builds, like every build, negotiate TLS 1.3 only. See [Security and TLS](/docs/configuration/security/tls).
 
 ### TLS cipher suites
 
@@ -62,21 +62,17 @@ FIPS builds allow only AES-GCM suites:
 
 - `TLS_AES_128_GCM_SHA256`
 - `TLS_AES_256_GCM_SHA384`
-- `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`
-- `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`
 
-ChaCha20-Poly1305 suites are not approved. If you configure only ChaCha20 suites in a FIPS build, the server reports an error at startup.
+ChaCha20-Poly1305 is not approved. If you configure only ChaCha20 suites in a FIPS build, the server reports an error at startup.
 
 ### TLS key exchange groups
 
-FIPS builds allow only NIST curves:
+FIPS builds use the same post-quantum groups as other builds: `x25519mlkem768`, `secp256r1mlkem768`, `secp384r1mlkem1024`, `mlkem1024` and `mlkem768`. Classical-only groups are not available in any build.
 
-- `secp256r1`
-- `secp384r1`
+rustls treats every one of these groups as approved when AWS-LC runs in FIPS mode. Two points need checking against your compliance requirements:
 
-`x25519`, `x25519mlkem768`, and `mlkem768` are not approved. If you configure only these groups in a FIPS build, the server reports an error at startup.
+- ML-KEM in the AWS-LC-FIPS 3.0 module is FIPS-pending, not yet validated. rustls follows the reading that some regimes allow, such as FedRAMP rev 5 SC-13, which accept FIPS-pending implementations.
+- `x25519mlkem768` puts ML-KEM first in the combined secret, so its approval rests on ML-KEM. `secp256r1mlkem768` and `secp384r1mlkem1024` put the NIST curve first, so their approval also rests on the validated ECDH implementation. To rely only on hybrids whose classical part is validated, list just those two groups with `ecdh_curve`.
 
 ### TLS session tickets
 

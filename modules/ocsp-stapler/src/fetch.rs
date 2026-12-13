@@ -37,8 +37,6 @@ pub(crate) fn build_https_connector() -> Result<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     std::io::Error,
 > {
-    use rustls::ClientConfig;
-
     let mut root_store = rustls::RootCertStore::empty();
     let mut found_any = false;
 
@@ -78,12 +76,10 @@ pub(crate) fn build_https_connector() -> Result<
         ));
     }
 
-    let tls_config =
-        ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
-            .with_safe_default_protocol_versions()
-            .map_err(std::io::Error::other)?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
+    let tls_config = ferron_tls::builder::client_config_builder()
+        .map_err(std::io::Error::other)?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
 
     Ok(hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)

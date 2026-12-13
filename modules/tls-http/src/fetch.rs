@@ -828,8 +828,6 @@ impl ResolvesServerCert for TlsHttpResolver {
 fn build_rustls_client_config(
     no_verification: bool,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-
     if no_verification {
         #[derive(Debug)]
         struct NoVerifier;
@@ -882,16 +880,14 @@ fn build_rustls_client_config(
             }
         }
 
-        Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
+        Ok(ferron_tls::builder::client_config_builder()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth())
     } else {
         let root_store = build_root_cert_store()?;
 
-        Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
+        Ok(ferron_tls::builder::client_config_builder()?
             .with_root_certificates(root_store)
             .with_no_client_auth())
     }

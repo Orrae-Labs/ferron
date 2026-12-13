@@ -12,29 +12,17 @@ use rustls_pki_types::pem::PemObject;
 use std::sync::Arc;
 
 /// Supported TLS cipher suites.
+///
+/// Only TLS 1.3 suites are listed: Ferron negotiates TLS 1.3 only, because
+/// the post-quantum key exchange groups exist only in TLS 1.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsCipherSuite {
-    // TLS 1.3 cipher suites
     /// `TLS_AES_128_GCM_SHA256` (TLS 1.3)
     Tls13Aes128GcmSha256,
     /// `TLS_AES_256_GCM_SHA384` (TLS 1.3)
     Tls13Aes256GcmSha384,
     /// `TLS_CHACHA20_POLY1305_SHA256` (TLS 1.3)
     Tls13Chacha20Poly1305Sha256,
-    // TLS 1.2 cipher suites (ECDHE_ECDSA)
-    /// `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (TLS 1.2)
-    Tls12EcdheEcdsaAes128GcmSha256,
-    /// `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (TLS 1.2)
-    Tls12EcdheEcdsaAes256GcmSha384,
-    /// `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2)
-    Tls12EcdheEcdsaChacha20Poly1305Sha256,
-    // TLS 1.2 cipher suites (ECDHE_RSA)
-    /// `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (TLS 1.2)
-    Tls12EcdheRsaAes128GcmSha256,
-    /// `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (TLS 1.2)
-    Tls12EcdheRsaAes256GcmSha384,
-    /// `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2)
-    Tls12EcdheRsaChacha20Poly1305Sha256,
 }
 
 impl TlsCipherSuite {
@@ -45,46 +33,39 @@ impl TlsCipherSuite {
             "TLS_AES_128_GCM_SHA256" => Some(Self::Tls13Aes128GcmSha256),
             "TLS_AES_256_GCM_SHA384" => Some(Self::Tls13Aes256GcmSha384),
             "TLS_CHACHA20_POLY1305_SHA256" => Some(Self::Tls13Chacha20Poly1305Sha256),
-            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" => Some(Self::Tls12EcdheEcdsaAes128GcmSha256),
-            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => Some(Self::Tls12EcdheEcdsaAes256GcmSha384),
-            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
-                Some(Self::Tls12EcdheEcdsaChacha20Poly1305Sha256)
-            }
-            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => Some(Self::Tls12EcdheRsaAes128GcmSha256),
-            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => Some(Self::Tls12EcdheRsaAes256GcmSha384),
-            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => {
-                Some(Self::Tls12EcdheRsaChacha20Poly1305Sha256)
-            }
             _ => None,
         }
     }
 }
 
-/// Supported ECDH key exchange groups.
+/// Supported key exchange groups.
+///
+/// Every group uses ML-KEM (FIPS 203), alone or in a hybrid with a classical
+/// curve. Classical-only groups such as `x25519` are not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsKxGroup {
-    /// NIST P-256 (secp256r1).
-    Secp256r1,
-    /// NIST P-384 (secp384r1).
-    Secp384r1,
-    /// X25519 (Curve25519).
-    X25519,
-    /// X25519 with ML-KEM-768 hybrid key exchange (post-quantum).
+    /// X25519 with ML-KEM-768 hybrid key exchange.
     X25519Mlkem768,
-    /// ML-KEM-768 standalone (post-quantum).
+    /// NIST P-256 with ML-KEM-768 hybrid key exchange.
+    Secp256r1Mlkem768,
+    /// NIST P-384 with ML-KEM-1024 hybrid key exchange.
+    Secp384r1Mlkem1024,
+    /// ML-KEM-768 standalone.
     Mlkem768,
+    /// ML-KEM-1024 standalone.
+    Mlkem1024,
 }
 
 impl TlsKxGroup {
-    /// Parse an ECDH curve name from a string.
+    /// Parse a key exchange group name from a string.
     #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
-            "secp256r1" => Some(Self::Secp256r1),
-            "secp384r1" => Some(Self::Secp384r1),
-            "x25519" => Some(Self::X25519),
             "x25519mlkem768" => Some(Self::X25519Mlkem768),
+            "secp256r1mlkem768" => Some(Self::Secp256r1Mlkem768),
+            "secp384r1mlkem1024" => Some(Self::Secp384r1Mlkem1024),
             "mlkem768" => Some(Self::Mlkem768),
+            "mlkem1024" => Some(Self::Mlkem1024),
             _ => None,
         }
     }
@@ -93,9 +74,7 @@ impl TlsKxGroup {
 /// Supported TLS protocol versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsVersion {
-    /// TLS 1.2.
-    Tls12,
-    /// TLS 1.3.
+    /// TLS 1.3, the only version Ferron negotiates.
     Tls13,
 }
 
@@ -104,7 +83,6 @@ impl TlsVersion {
     #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
-            "TLSv1.2" => Some(Self::Tls12),
             "TLSv1.3" => Some(Self::Tls13),
             _ => None,
         }
@@ -114,13 +92,13 @@ impl TlsVersion {
 /// Crypto provider settings parsed from configuration.
 #[derive(Debug, Clone, Default)]
 pub struct TlsCryptoConfig {
-    /// Cipher suites to use (empty = rustls defaults).
+    /// Cipher suites to use (empty = all TLS 1.3 suites).
     pub cipher_suites: Vec<TlsCipherSuite>,
-    /// Key exchange groups to use (empty = rustls defaults).
+    /// Key exchange groups to use (empty = all post-quantum groups).
     pub kx_groups: Vec<TlsKxGroup>,
-    /// Minimum TLS version (None = default).
+    /// Minimum TLS version (None = TLS 1.3).
     pub min_version: Option<TlsVersion>,
-    /// Maximum TLS version (None = default).
+    /// Maximum TLS version (None = TLS 1.3).
     pub max_version: Option<TlsVersion>,
 }
 
@@ -408,6 +386,80 @@ fn directive_value<'a>(
     Some((value, entry_span(entry)))
 }
 
+/// Reject TLS settings that would allow a key exchange without ML-KEM.
+///
+/// Ferron negotiates only TLS 1.3 with post-quantum key exchange groups, so
+/// an `ecdh_curve`, `cipher_suite`, `min_version` or `max_version` value
+/// outside that set is a configuration error rather than an ignored value.
+///
+/// # Errors
+///
+/// Returns an error naming the first value that is not allowed.
+pub fn validate_tls_crypto(
+    config: &ServerConfigurationBlock,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    let invalid = |message: String, entry: &ServerConfigurationDirectiveEntry| {
+        ferron_core::config::validator::ConfigurationValidationError {
+            inner: message.into(),
+            span: entry_span(entry),
+        }
+    };
+    let string_args = |name: &str| {
+        config
+            .directives
+            .get(name)
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| {
+                entry.args.iter().filter_map(move |value| {
+                    value
+                        .as_string_with_interpolations(
+                            &std::collections::HashMap::<String, String>::new(),
+                        )
+                        .map(|text| (text, entry))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (curve, entry) in string_args("ecdh_curve") {
+        if TlsKxGroup::try_parse(&curve).is_none() {
+            return Err(invalid(
+                format!(
+                    "`ecdh_curve {curve}` is not allowed: Ferron uses post-quantum key exchange only. \
+                     Use x25519mlkem768, secp256r1mlkem768, secp384r1mlkem1024, mlkem768 or mlkem1024"
+                ),
+                entry,
+            ));
+        }
+    }
+    for (suite, entry) in string_args("cipher_suite") {
+        if TlsCipherSuite::try_parse(&suite).is_none() {
+            return Err(invalid(
+                format!(
+                    "`cipher_suite {suite}` is not allowed: Ferron negotiates TLS 1.3 only. \
+                     Use TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384 or TLS_CHACHA20_POLY1305_SHA256"
+                ),
+                entry,
+            ));
+        }
+    }
+    for name in ["min_version", "max_version"] {
+        for (version, entry) in string_args(name) {
+            if TlsVersion::try_parse(&version).is_none() {
+                return Err(invalid(
+                    format!(
+                        "`{name} {version}` is not allowed: Ferron negotiates TLS 1.3 only, \
+                         because post-quantum key exchange needs TLS 1.3"
+                    ),
+                    entry,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where OCSP stapling was turned off; the span is `None` when the entry has no location.
 struct OcspDisabledAt(Option<ServerConfigurationSpan>);
 
@@ -451,7 +503,6 @@ fn ticket_keys_auto_rotate(block: &ServerConfigurationBlock) -> bool {
 /// Emit best-practice diagnostics for common TLS misconfigurations.
 ///
 /// Checks for:
-/// - `max_version TLSv1.2` (disables TLS 1.3)
 /// - `client_auth` with public trust stores (should use private CA)
 /// - `ocsp` disabled
 /// - `ticket_keys` without `auto_rotate`
@@ -461,17 +512,6 @@ pub fn add_tls_common_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) {
-    if let Some((ServerConfigurationValue::String(version, _), span)) =
-        directive_value(config, "max_version")
-    {
-        if version == "TLSv1.2" {
-            validator_ctx.add_best_practice_violation(
-                "`max_version TLSv1.2` disables TLS 1.3; prefer allowing TLS 1.3 unless legacy clients require TLS 1.2 only",
-                span,
-            );
-        }
-    }
-
     if config.get_flag("client_auth") {
         if let Some((ServerConfigurationValue::Boolean(false, _), span)) =
             directive_value(config, "client_auth_required")
@@ -607,7 +647,65 @@ macro_rules! validate_tls_common {
            });
            }
 
+           $crate::config::validate_tls_crypto($config)?;
            $crate::config::add_tls_common_best_practice_diagnostics($config, $validator_ctx);
        }
     };
+}
+
+#[cfg(test)]
+mod crypto_validation_tests {
+    use super::*;
+
+    /// A block with one entry per `(directive, value)` pair.
+    fn block(directives: &[(&str, &str)]) -> ServerConfigurationBlock {
+        let mut map: std::collections::HashMap<String, Vec<ServerConfigurationDirectiveEntry>> =
+            std::collections::HashMap::new();
+        for (name, value) in directives {
+            map.entry((*name).to_owned())
+                .or_default()
+                .push(ServerConfigurationDirectiveEntry {
+                    args: vec![ServerConfigurationValue::String((*value).to_owned(), None)],
+                    children: None,
+                    span: None,
+                });
+        }
+        ServerConfigurationBlock {
+            directives: Arc::new(map.into_iter().collect()),
+            matchers: rustc_hash::FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    #[test]
+    fn accepts_post_quantum_groups_tls13_suites_and_versions() {
+        let config = block(&[
+            ("ecdh_curve", "x25519mlkem768"),
+            ("ecdh_curve", "secp256r1mlkem768"),
+            ("ecdh_curve", "secp384r1mlkem1024"),
+            ("ecdh_curve", "mlkem768"),
+            ("ecdh_curve", "mlkem1024"),
+            ("cipher_suite", "TLS_AES_256_GCM_SHA384"),
+            ("min_version", "TLSv1.3"),
+            ("max_version", "TLSv1.3"),
+        ]);
+        assert!(validate_tls_crypto(&config).is_ok());
+        assert!(validate_tls_crypto(&block(&[])).is_ok());
+    }
+
+    #[test]
+    fn rejects_classical_groups() {
+        for curve in ["x25519", "secp256r1", "secp384r1", "no-such-curve"] {
+            let err = validate_tls_crypto(&block(&[("ecdh_curve", curve)])).unwrap_err();
+            assert!(err.to_string().contains("post-quantum"), "{curve}: {err}");
+        }
+    }
+
+    #[test]
+    fn rejects_tls12_cipher_suites_and_versions() {
+        let suite = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+        assert!(validate_tls_crypto(&block(&[("cipher_suite", suite)])).is_err());
+        assert!(validate_tls_crypto(&block(&[("min_version", "TLSv1.2")])).is_err());
+        assert!(validate_tls_crypto(&block(&[("max_version", "TLSv1.2")])).is_err());
+    }
 }

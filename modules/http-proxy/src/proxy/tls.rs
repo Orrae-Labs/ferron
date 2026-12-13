@@ -26,11 +26,8 @@ fn build_tls_config(
     mtls_credentials: Option<Arc<MtlsCredentials>>,
     ca_bundle: Option<Arc<Vec<CertificateDer<'static>>>>,
 ) -> ClientConfig {
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("failed to initialize Rustls client builder");
+    let builder = ferron_tls::builder::client_config_builder()
+        .expect("failed to initialize Rustls client builder");
     let builder = if no_verification {
         builder
             .dangerous()

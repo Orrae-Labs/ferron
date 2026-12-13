@@ -101,7 +101,7 @@ localhost {
 
 ## See also
 
-- [Security and TLS](/docs/configuration/security/tls): cipher suites, ECDH curves, mTLS
+- [Security and TLS](/docs/configuration/security/tls): post-quantum key exchange, cipher suites, mTLS
 - [ACME automatic TLS](/docs/configuration/security/acme): production TLS certificates
 - [HTTP host directives](/docs/configuration/server/host): per-host TLS configuration
 

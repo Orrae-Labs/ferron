@@ -24,6 +24,13 @@
 
 ### Changed
 
+#### TLS
+
+- **Post-quantum key exchange only**: every TLS connection now uses ML-KEM (FIPS 203) key exchange. This covers connections clients make to Ferron and connections Ferron makes to backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks. The groups are `x25519mlkem768`, `secp256r1mlkem768`, `secp384r1mlkem1024`, `mlkem1024` and `mlkem768`. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is no longer offered or accepted, and no directive restores it. Clients and servers without ML-KEM support fail the handshake.
+- **TLS 1.3 only**: the ML-KEM groups exist only in TLS 1.3, so Ferron no longer negotiates TLS 1.2. `min_version` and `max_version` accept only `TLSv1.3`.
+- **Classical TLS settings are configuration errors**: `ecdh_curve x25519`, `ecdh_curve secp256r1`, `ecdh_curve secp384r1`, TLS 1.2 `cipher_suite` values and `TLSv1.2` now fail configuration validation. Previously, unknown `ecdh_curve` and `cipher_suite` values were ignored without a message.
+- **`secp384r1mlkem1024` key exchange group**: the P-384 + ML-KEM-1024 hybrid is available, along with standalone `mlkem1024` and `secp256r1mlkem768`.
+
 #### Reverse proxy
 
 - **Extended CONNECT support for HTTP/2 backends**: the reverse proxy now "upgrades" HTTP/2 requests via extended CONNECT, if the request specifies an HTTP upgrade.
@@ -41,6 +48,7 @@
 - **`DnsContext` owns its configuration block**: `ferron_dns::DnsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. DNS providers implement `Provider<DnsContext>`. This removes an unsafe `'static` cast in the ACME module.
 - **`TlsContext` owns its configuration block**: `ferron_tls::TlsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. TLS providers implement `Provider<TlsContext>`. This removes an unsafe `'static` transmute in the HTTP server module.
 - **`TicketKeyRotator::new` takes `max_keys`**: the number of keys to keep, current key included.
+- **Post-quantum TLS builders in `ferron_tls::builder`**: `post_quantum_provider()`, `client_config_builder()` and `server_config_builder()` return the aws-lc-rs provider restricted to ML-KEM groups and TLS 1.3. Modules that open TLS connections should start from them. `TlsKxGroup` loses `Secp256r1`, `Secp384r1` and `X25519` and gains `Secp256r1Mlkem768`, `Secp384r1Mlkem1024` and `Mlkem1024`. `TlsCipherSuite` loses its TLS 1.2 variants, and `TlsVersion` loses `Tls12`.
 - **`ModuleLoader` requires `Send`**: the Windows service moves the loader list to its service thread. All loaders in this repository already are `Send`. This removes an unsafe raw-pointer hand-off in the entrypoint.
 
 ### Fixed

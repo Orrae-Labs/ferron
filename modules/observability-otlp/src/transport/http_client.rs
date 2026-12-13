@@ -97,11 +97,6 @@ impl HyperOtelClient {
     pub(super) fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
         use hyper_rustls::HttpsConnectorBuilder;
         use rustls::client::danger::ServerCertVerifier;
-        use rustls::crypto::CryptoProvider;
-
-        let crypto = CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
 
         let tls_config = if no_verify {
             #[derive(Debug)]
@@ -157,16 +152,14 @@ impl HyperOtelClient {
                     ]
                 }
             }
-            rustls::ClientConfig::builder_with_provider(crypto)
-                .with_safe_default_protocol_versions()
+            ferron_tls::builder::client_config_builder()
                 .map_err(|e| format!("Failed to build TLS config: {e}"))?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
                 .with_no_client_auth()
         } else {
             let root_store = build_root_cert_store()?;
-            rustls::ClientConfig::builder_with_provider(crypto)
-                .with_safe_default_protocol_versions()
+            ferron_tls::builder::client_config_builder()
                 .map_err(|e| format!("Failed to build TLS config: {e}"))?
                 .with_root_certificates(root_store)
                 .with_no_client_auth()
@@ -253,13 +246,8 @@ pub(super) fn build_tonic_channel(
     use hyper::Uri;
     use hyper_rustls::HttpsConnectorBuilder;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::crypto::CryptoProvider;
     use rustls::pki_types::ServerName;
     use tonic::transport::Endpoint;
-
-    let crypto = CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
 
     let tls_config = if no_verify {
         #[derive(Debug)]
@@ -309,16 +297,14 @@ pub(super) fn build_tonic_channel(
                 ]
             }
         }
-        rustls::ClientConfig::builder_with_provider(crypto)
-            .with_safe_default_protocol_versions()
+        ferron_tls::builder::client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth()
     } else {
         let root_store = build_root_cert_store()?;
-        rustls::ClientConfig::builder_with_provider(crypto)
-            .with_safe_default_protocol_versions()
+        ferron_tls::builder::client_config_builder()
             .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .with_root_certificates(root_store)
             .with_no_client_auth()

@@ -289,12 +289,9 @@ pub fn get_ocsp_handle_if_enabled(ocsp_config: &OcspConfig) -> OcspHandle {
 
 /// Builds a `ServerConfig` for the TLS-ALPN-01 challenge response.
 ///
-/// Fails only if the crypto provider supports none of the default TLS
-/// protocol versions.
+/// Fails only if rustls rejects Ferron's post-quantum crypto provider.
 fn build_challenge_config(certified_key: Arc<CertifiedKey>) -> Result<ServerConfig, rustls::Error> {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()?
+    let mut config = ferron_tls::builder::server_config_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertResolver(certified_key)));
     config.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];

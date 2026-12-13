@@ -37,6 +37,12 @@ fips = ["rustls/fips"]
 
 [dev-dependencies]
 tempfile = "3"
+rustc-hash = "2.1"
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+    "pem",
+] }
 
 [lints]
 workspace = true

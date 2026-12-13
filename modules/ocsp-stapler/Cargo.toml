@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 ferron-core = { path = "../../core" }
+ferron-tls = { path = "../../types/tls" }
 ferron-ocsp = { path = "../../types/ocsp" }
 ferron-observability = { path = "../../types/observability" }
 
@@ -40,7 +41,7 @@ chrono = "0.4.44"
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 
 [features]
-fips = ["aws-lc-rs/fips", "rustls/fips"]
+fips = ["aws-lc-rs/fips", "rustls/fips", "ferron-tls/fips"]
 
 [lints]
 workspace = true

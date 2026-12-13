@@ -47,6 +47,7 @@ parking_lot = "0.12.5"
 zincio = { version = "0.2.22", default-features = false, features = ["fs"] }
 
 ferron-core = { path = "../../core" }
+ferron-tls = { path = "../../types/tls" }
 ferron-http = { path = "../../types/http" }
 ferron-observability = { path = "../../types/observability" }
 

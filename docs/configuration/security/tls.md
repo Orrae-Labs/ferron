@@ -1,6 +1,6 @@
 ---
 title: "Configuration: security and TLS"
-description: "Certificate and key files, cipher suites, ECDH curves, TLS versions, and client certificate authentication (mTLS)."
+description: "Certificate and key files, post-quantum key exchange, cipher suites, TLS versions, and client certificate authentication (mTLS)."
 ---
 
 TLS options live in a `tls { ... }` block and apply to every provider: `manual`, `acme`, `http`, and `local`. Ferron uses safe defaults when you omit a setting.
@@ -24,9 +24,30 @@ example.com {
 }
 ```
 
-## Cipher suites
+## Post-quantum key exchange
 
-`cipher_suite <suite>` adds one suite to the allowed list. Repeat the directive to add more suites. When you omit it, the rustls defaults apply.
+Ferron uses post-quantum key exchange on every TLS connection: connections that clients make to Ferron, and connections that Ferron makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.
+
+The ML-KEM groups exist only in TLS 1.3, so Ferron negotiates TLS 1.3 only.
+
+> [!warning]
+> A client or server without ML-KEM support cannot connect to Ferron, and Ferron cannot connect to it. Current Chrome, Edge, Firefox and Safari releases support `x25519mlkem768`. So do OpenSSL 3.5 and later, Go 1.24 and later, and rustls with the aws-lc-rs provider. Older clients, monitoring probes and backends fail the handshake. Check each backend, ACME server and collector that Ferron connects to before you upgrade.
+
+Post-quantum key exchange protects recorded traffic from later decryption by a quantum computer ("harvest now, decrypt later"). NIST IR 8547 names key establishment as the first part of TLS to migrate. Certificates and handshake signatures still use RSA, ECDSA or Ed25519 unless you issue post-quantum certificates; see `cert_algo` in [ACME](/docs/configuration/security/acme).
+
+### Key exchange groups
+
+`ecdh_curve <group>` adds one key exchange group to the allowed list, in priority order. Repeat the directive to add more groups. When you omit it, Ferron uses all of these groups in the order shown.
+
+| Group                | Type                        | Notes                                                    |
+| -------------------- | --------------------------- | -------------------------------------------------------- |
+| `x25519mlkem768`     | Hybrid (X25519 + ML-KEM-768) | Offered by current browsers; Ferron's first choice       |
+| `secp256r1mlkem768`  | Hybrid (P-256 + ML-KEM-768)  | Hybrid with a NIST curve                                 |
+| `secp384r1mlkem1024` | Hybrid (P-384 + ML-KEM-1024) | Highest security level                                   |
+| `mlkem1024`          | ML-KEM-1024                 | Post-quantum only, no classical component                |
+| `mlkem768`           | ML-KEM-768                  | Post-quantum only, no classical component                |
+
+Any other value, including `x25519`, `secp256r1` and `secp384r1`, is a configuration error.
 
 ```ferron
 example.com {
@@ -34,63 +55,44 @@ example.com {
         provider manual
         cert /path/cert.pem
         key /path/key.pem
-        cipher_suite TLS_AES_128_GCM_SHA256
-        cipher_suite TLS_AES_256_GCM_SHA384
+        ecdh_curve secp384r1mlkem1024
+        ecdh_curve mlkem1024
     }
 }
 ```
 
-### Supported cipher suites
+## Cipher suites
 
-| Suite                                           | Protocol | Key exchange  | Notes                               |
-| ----------------------------------------------- | -------- | ------------- | ----------------------------------- |
-| `TLS_AES_128_GCM_SHA256`                        | TLS 1.3  | Any           | Default in most deployments         |
-| `TLS_AES_256_GCM_SHA384`                        | TLS 1.3  | Any           | Stronger encryption                 |
-| `TLS_CHACHA20_POLY1305_SHA256`                  | TLS 1.3  | Any           | Software-optimized, good for mobile |
-| `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`       | TLS 1.2  | ECDHE + ECDSA | ECDSA certificate required          |
-| `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`       | TLS 1.2  | ECDHE + ECDSA | ECDSA certificate required          |
-| `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` | TLS 1.2  | ECDHE + ECDSA | ECDSA certificate required          |
-| `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`         | TLS 1.2  | ECDHE + RSA   | RSA certificate                     |
-| `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`         | TLS 1.2  | ECDHE + RSA   | RSA certificate                     |
-| `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256`   | TLS 1.2  | ECDHE + RSA   | RSA certificate                     |
+`cipher_suite <suite>` adds one TLS 1.3 suite to the allowed list. Repeat the directive to add more suites. When you omit it, all three suites below are allowed.
 
-> [!note]
-> TLS 1.2 cipher suites take effect only when `min_version` allows TLS 1.2.
+```ferron
+example.com {
+    tls {
+        provider manual
+        cert /path/cert.pem
+        key /path/key.pem
+        cipher_suite TLS_AES_256_GCM_SHA384
+        cipher_suite TLS_AES_128_GCM_SHA256
+    }
+}
+```
 
-## ECDH curves
+| Suite                          | Notes                               |
+| ------------------------------ | ----------------------------------- |
+| `TLS_AES_128_GCM_SHA256`       | Default in most deployments         |
+| `TLS_AES_256_GCM_SHA384`       | Stronger encryption                 |
+| `TLS_CHACHA20_POLY1305_SHA256` | Software-optimized, good for mobile |
 
-`ecdh_curve <curve>` adds one key exchange group to the allowed list, in priority order. Repeat the directive to add more curves. When you omit it, the rustls defaults apply.
-
-### Supported curves
-
-| Curve            | Type                   | Notes                                              |
-| ---------------- | ---------------------- | -------------------------------------------------- |
-| `x25519`         | ECDH                   | Fast, widely supported, recommended default        |
-| `secp256r1`      | ECDH                   | NIST P-256, required for some compliance standards |
-| `secp384r1`      | ECDH                   | NIST P-384, higher security level                  |
-| `x25519mlkem768` | Hybrid (ECDH + ML-KEM) | Post-quantum hybrid with `x25519`                  |
-| `mlkem768`       | ML-KEM                 | Pure post-quantum KEM                              |
+TLS 1.2 suites such as `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` are a configuration error.
 
 ## TLS protocol versions
 
-| Directive     | Values              | Default   |
-| ------------- | ------------------- | --------- |
-| `min_version` | `TLSv1.2`, `TLSv1.3` | `TLSv1.2` |
-| `max_version` | `TLSv1.2`, `TLSv1.3` | `TLSv1.3` |
+| Directive     | Values    | Default   |
+| ------------- | --------- | --------- |
+| `min_version` | `TLSv1.3` | `TLSv1.3` |
+| `max_version` | `TLSv1.3` | `TLSv1.3` |
 
-Omitting both keeps the TLS 1.2 to 1.3 range. Setting only `min_version` restricts the lower bound. Setting only `max_version` restricts the upper bound. Ferron rejects a `max_version` older than `min_version`.
-
-```ferron
-example.com {
-    tls {
-        provider manual
-        cert /path/cert.pem
-        key /path/key.pem
-        min_version TLSv1.3
-        max_version TLSv1.3
-    }
-}
-```
+Ferron negotiates TLS 1.3 only, because the post-quantum key exchange groups exist only in TLS 1.3. Both directives still accept `TLSv1.3`, so existing configurations that set it keep working. `TLSv1.2` is a configuration error.
 
 ## Client certificate authentication (mTLS)
 
@@ -119,8 +121,8 @@ api.example.com {
         cipher_suite TLS_AES_256_GCM_SHA384
         cipher_suite TLS_CHACHA20_POLY1305_SHA256
 
-        ecdh_curve x25519
-        ecdh_curve secp256r1
+        ecdh_curve x25519mlkem768
+        ecdh_curve secp256r1mlkem768
 
         client_auth
         client_auth_ca /etc/ssl/internal-ca/ca-bundle.pem
@@ -157,7 +159,6 @@ The `system` trust store includes every OS-trusted root CA. Use it only when you
 
 `ferron doctor` reports the following best-practice checks for directives on this page.
 
-- `max_version TLSv1.2`: Disabling TLS 1.3 reduces security and performance. Allow TLS 1.3 unless legacy clients require TLS 1.2 only.
 - `client_auth` with public trust store: Using `system` or `webpki` roots for mTLS client authentication trusts any certificate from the public PKI. Use a private CA bundle file for mTLS instead.
 - `client_auth_required false`: This setting allows unauthenticated connections. If possible, deny unauthenticated connections for better access control.
 - `ocsp` disabled: OCSP stapling improves TLS privacy, performance, and revocation behavior. Keep it enabled.

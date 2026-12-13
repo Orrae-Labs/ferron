@@ -14,6 +14,7 @@ http = "1"
 http-body-util = "0.1"
 bytes = "1"
 ferron-core = { path = "../../core" }
+ferron-tls = { path = "../../types/tls" }
 ferron-http = { path = "../../types/http" }
 ferron-observability = { path = "../../types/observability" }
 futures-util = "0.3"

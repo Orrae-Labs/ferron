@@ -515,6 +515,8 @@ example.com {
 > [!warning]
 > Use `no_verification true` only in testing or trusted internal networks. For trusted internal networks, prefer `ca` with a CA bundle path.
 
+HTTPS upstreams must support TLS 1.3 with ML-KEM key exchange, for example `x25519mlkem768`. Ferron offers only post-quantum key exchange groups, so a backend without them fails the handshake and the request gets a `502 Bad Gateway`. See [Post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange).
+
 ### Client certificate authentication (mTLS)
 
 To authenticate to an HTTPS upstream, present a client certificate with `cert` and `key` on the upstream:

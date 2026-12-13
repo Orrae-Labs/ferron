@@ -395,7 +395,7 @@ In OTLP `log_style modern`, the `summary` field acts as the log body and Ferron 
 ## See also
 
 - [DNS providers](/docs/configuration/security/dns-providers): all supported DNS-01 provider backends and their configuration
-- [Security and TLS](/docs/configuration/security/tls): cipher suites, ECDH curves, mTLS
+- [Security and TLS](/docs/configuration/security/tls): post-quantum key exchange, cipher suites, mTLS
 - [TLS session ticket keys](/docs/configuration/security/session-tickets): session resumption
 - [OCSP stapling](/docs/configuration/security/ocsp): OCSP response stapling
 - [HTTP host directives](/docs/configuration/server/host): per-host TLS configuration

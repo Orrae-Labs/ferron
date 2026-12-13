@@ -296,12 +296,9 @@ fn build_propagation_client() -> Result<PropagationClient, Box<dyn std::error::E
 
     let root_store = build_root_cert_store()?;
 
-    let tls_config = rustls::ClientConfig::builder_with_provider(
-        rustls::crypto::aws_lc_rs::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+    let tls_config = ferron_tls::builder::client_config_builder()?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
 
     let https = HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)

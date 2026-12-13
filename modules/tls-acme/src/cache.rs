@@ -282,22 +282,19 @@ mod tests {
             port: 443,
             profile: None,
 
-            rustls_client_config: rustls::ClientConfig::builder_with_provider(
-                crypto_provider.clone(),
-            )
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_webpki_verifier(
-                rustls::client::WebPkiServerVerifier::builder_with_provider(
-                    Arc::new(rustls::RootCertStore::from_iter(
-                        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                    )),
-                    crypto_provider,
+            rustls_client_config: ferron_tls::builder::client_config_builder()
+                .unwrap()
+                .with_webpki_verifier(
+                    rustls::client::WebPkiServerVerifier::builder_with_provider(
+                        Arc::new(rustls::RootCertStore::from_iter(
+                            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+                        )),
+                        crypto_provider,
+                    )
+                    .build()
+                    .unwrap(),
                 )
-                .build()
-                .unwrap(),
-            )
-            .with_no_client_auth(),
+                .with_no_client_auth(),
             challenge_type: instant_acme::ChallengeType::Http01,
             contact: vec![],
             directory: "https://directory.placeholder.invalid".into(),

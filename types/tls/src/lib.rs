@@ -43,7 +43,7 @@ pub mod tickets;
 /// stream to be kept alive.
 #[derive(Clone, Debug)]
 pub struct TlsConnectionParams {
-    /// Negotiated protocol version, e.g. `"TLSv1.3"` or `"TLSv1.2"`.
+    /// Negotiated protocol version, e.g. `"TLSv1.3"`.
     pub protocol_version: String,
     /// Negotiated cipher suite IANA name, e.g. `"TLS_AES_256_GCM_SHA384"`.
     pub cipher_suite: String,

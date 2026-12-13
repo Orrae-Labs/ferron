@@ -208,13 +208,10 @@ where
 /// Returns an error when the crypto provider does not support the safe default protocol versions.
 fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     Ok(Arc::new(
-        ClientConfig::builder_with_provider(
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        )
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-        .with_no_client_auth(),
+        ferron_tls::builder::client_config_builder()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
+            .with_no_client_auth(),
     ))
 }
 
@@ -305,13 +302,10 @@ impl ForwardedAuthClient {
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let tls_config = Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
-            .with_root_certificates(root_store)
-            .with_no_client_auth(),
+            ferron_tls::builder::client_config_builder()
+                .expect("failed to initialize Rustls client builder")
+                .with_root_certificates(root_store)
+                .with_no_client_auth(),
         );
 
         Self {

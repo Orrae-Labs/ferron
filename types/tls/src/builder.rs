@@ -21,26 +21,85 @@ use crate::tickets::{
 
 use rustls::crypto::aws_lc_rs::cipher_suite::{
     TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
-    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 };
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::crypto::aws_lc_rs::kx_group::{MLKEM768, SECP256R1, SECP384R1, X25519, X25519MLKEM768};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::kx_group::{
+    MLKEM1024, MLKEM768, SECP256R1MLKEM768, SECP384R1MLKEM1024, X25519MLKEM768,
+};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{ProducesTickets, WebPkiClientVerifier};
-use rustls::version::{TLS12, TLS13};
+use rustls::version::TLS13;
 
-/// Static protocol version arrays for returning from `resolve_protocol_versions`.
-static TLS12_ONLY: &[&rustls::SupportedProtocolVersion] = &[&TLS12];
-static TLS13_ONLY: &[&rustls::SupportedProtocolVersion] = &[&TLS13];
-static TLS12_AND_13: &[&rustls::SupportedProtocolVersion] = &[&TLS12, &TLS13];
+/// The protocol versions Ferron negotiates, as a client and as a server.
+///
+/// TLS 1.3 only: the ML-KEM key exchange groups exist only in TLS 1.3.
+pub static PROTOCOL_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13];
+
+/// The key exchange groups Ferron offers and accepts, in preference order.
+///
+/// Every group uses ML-KEM (FIPS 203). `X25519MLKEM768` comes first because
+/// browsers and most TLS libraries offer it; as a client, Ferron sends its key
+/// share in the first `ClientHello`. Classical-only groups are left out, so a
+/// peer without ML-KEM support fails the handshake instead of falling back.
+pub static POST_QUANTUM_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    X25519MLKEM768,
+    SECP256R1MLKEM768,
+    SECP384R1MLKEM1024,
+    MLKEM1024,
+    MLKEM768,
+];
+
+/// The aws-lc-rs crypto provider restricted to post-quantum key exchange and
+/// TLS 1.3 cipher suites.
+///
+/// Every TLS client and server in Ferron starts from this provider. Under the
+/// `fips` feature, groups and suites that are not FIPS-approved are removed.
+#[must_use]
+pub fn post_quantum_provider() -> CryptoProvider {
+    let mut provider = default_provider();
+    provider
+        .cipher_suites
+        .retain(|suite| suite.version() == &TLS13);
+    provider.kx_groups = POST_QUANTUM_KX_GROUPS.to_vec();
+    // STUB: Intentional FIPS stub filtering. Under `fips`, only FIPS-approved
+    // key exchange groups are kept; without `fips` every group above is used.
+    #[cfg(feature = "fips")]
+    provider.kx_groups.retain(|group| group.fips());
+    provider
+}
+
+/// A TLS client builder with the [`post_quantum_provider`] and
+/// [`PROTOCOL_VERSIONS`].
+///
+/// # Errors
+///
+/// Returns an error if rustls rejects the provider, which only happens if it
+/// is left with no cipher suites or key exchange groups.
+pub fn client_config_builder(
+) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, rustls::Error> {
+    rustls::ClientConfig::builder_with_provider(Arc::new(post_quantum_provider()))
+        .with_protocol_versions(PROTOCOL_VERSIONS)
+}
+
+/// A TLS server builder with the [`post_quantum_provider`] and
+/// [`PROTOCOL_VERSIONS`].
+///
+/// # Errors
+///
+/// Returns an error if rustls rejects the provider, which only happens if it
+/// is left with no cipher suites or key exchange groups.
+pub fn server_config_builder(
+) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>, rustls::Error> {
+    rustls::ServerConfig::builder_with_provider(Arc::new(post_quantum_provider()))
+        .with_protocol_versions(PROTOCOL_VERSIONS)
+}
 
 /// Build a `CryptoProvider` with cipher suites and key exchange groups
 /// from the given [`TlsCryptoConfig`].
 ///
-/// If `cipher_suites` or `kx_groups` are empty, the rustls defaults are used.
+/// Starts from [`post_quantum_provider`]. If `cipher_suites` or `kx_groups`
+/// are empty, all of that provider's suites or groups are used.
 ///
 /// # Errors
 ///
@@ -49,7 +108,7 @@ static TLS12_AND_13: &[&rustls::SupportedProtocolVersion] = &[&TLS12, &TLS13];
 pub fn build_crypto_provider(
     crypto: &TlsCryptoConfig,
 ) -> Result<CryptoProvider, Box<dyn std::error::Error>> {
-    let mut provider = default_provider();
+    let mut provider = post_quantum_provider();
 
     if !crypto.cipher_suites.is_empty() {
         // STUB: Intentional FIPS stub filtering. Under `fips`, only FIPS-approved
@@ -106,53 +165,34 @@ const fn cipher_suite_to_rustls(cs: TlsCipherSuite) -> rustls::SupportedCipherSu
         TlsCipherSuite::Tls13Aes128GcmSha256 => TLS13_AES_128_GCM_SHA256,
         TlsCipherSuite::Tls13Aes256GcmSha384 => TLS13_AES_256_GCM_SHA384,
         TlsCipherSuite::Tls13Chacha20Poly1305Sha256 => TLS13_CHACHA20_POLY1305_SHA256,
-        TlsCipherSuite::Tls12EcdheEcdsaAes128GcmSha256 => TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        TlsCipherSuite::Tls12EcdheEcdsaAes256GcmSha384 => TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-        TlsCipherSuite::Tls12EcdheEcdsaChacha20Poly1305Sha256 => {
-            TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-        }
-        TlsCipherSuite::Tls12EcdheRsaAes128GcmSha256 => TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-        TlsCipherSuite::Tls12EcdheRsaAes256GcmSha384 => TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-        TlsCipherSuite::Tls12EcdheRsaChacha20Poly1305Sha256 => {
-            TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
-        }
     }
 }
 
 /// Map a [`TlsKxGroup`] to the corresponding `rustls` key exchange group.
 const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::SupportedKxGroup {
     match kg {
-        TlsKxGroup::Secp256r1 => SECP256R1,
-        TlsKxGroup::Secp384r1 => SECP384R1,
-        TlsKxGroup::X25519 => X25519,
         TlsKxGroup::X25519Mlkem768 => X25519MLKEM768,
+        TlsKxGroup::Secp256r1Mlkem768 => SECP256R1MLKEM768,
+        TlsKxGroup::Secp384r1Mlkem1024 => SECP384R1MLKEM1024,
         TlsKxGroup::Mlkem768 => MLKEM768,
+        TlsKxGroup::Mlkem1024 => MLKEM1024,
     }
 }
 
 /// Resolve the TLS protocol version slice from [`TlsCryptoConfig`].
 ///
-/// Returns:
-/// - Both `min_version` and `max_version` `None` -> default (TLS 1.2 + 1.3)
-/// - Specific range -> `[min, ..., max]`
+/// Always [`PROTOCOL_VERSIONS`] (TLS 1.3): `min_version` and `max_version`
+/// accept only `TLSv1.3`, which the configuration validator enforces.
 ///
 /// # Errors
 ///
-/// Returns an error if the minimum version is newer than the maximum version.
+/// Does not fail today; the `Result` keeps the signature stable for callers.
 pub fn resolve_protocol_versions(
     crypto: &TlsCryptoConfig,
 ) -> Result<&'static [&'static rustls::SupportedProtocolVersion], Box<dyn std::error::Error>> {
-    let min_v = crypto.min_version;
-    let max_v = crypto.max_version;
-
-    match (min_v, max_v) {
-        (None | Some(TlsVersion::Tls12), None | Some(TlsVersion::Tls13)) => Ok(TLS12_AND_13),
-        (Some(TlsVersion::Tls13), None | Some(TlsVersion::Tls13)) => Ok(TLS13_ONLY),
-        (None | Some(TlsVersion::Tls12), Some(TlsVersion::Tls12)) => Ok(TLS12_ONLY),
-        (Some(TlsVersion::Tls13), Some(TlsVersion::Tls12)) => {
-            Err("Maximum TLS version is older than minimum TLS version".into())
-        }
-    }
+    let (None | Some(TlsVersion::Tls13), None | Some(TlsVersion::Tls13)) =
+        (crypto.min_version, crypto.max_version);
+    Ok(PROTOCOL_VERSIONS)
 }
 
 /// Build a `ProducesTickets` implementation from a TLS configuration block.
@@ -301,67 +341,193 @@ pub fn build_server_config_builder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
-    #[test]
-    fn test_resolve_protocol_versions_defaults() {
-        let crypto = TlsCryptoConfig::default();
-        let versions = resolve_protocol_versions(&crypto).unwrap();
-        assert_eq!(versions.len(), 2);
+    /// A self-signed certificate for `localhost` and a root store that trusts it.
+    fn test_identity() -> (
+        CertificateDer<'static>,
+        PrivateKeyDer<'static>,
+        rustls::RootCertStore,
+    ) {
+        let key_pair = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .unwrap()
+            .self_signed(&key_pair)
+            .unwrap();
+        let cert_der = cert.der().clone();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der()));
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert_der.clone()).unwrap();
+        (cert_der, key, roots)
+    }
+
+    /// Run a handshake in memory and return the group the server chose.
+    fn handshake(
+        server: rustls::ServerConfig,
+        client: rustls::ClientConfig,
+    ) -> Result<rustls::NamedGroup, rustls::Error> {
+        let mut client = rustls::ClientConnection::new(
+            Arc::new(client),
+            ServerName::try_from("localhost").unwrap(),
+        )?;
+        let mut server = rustls::ServerConnection::new(Arc::new(server))?;
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut buf = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut buf).unwrap();
+            }
+            server.read_tls(&mut buf.as_slice()).unwrap();
+            server.process_new_packets()?;
+            buf.clear();
+            while server.wants_write() {
+                server.write_tls(&mut buf).unwrap();
+            }
+            client.read_tls(&mut buf.as_slice()).unwrap();
+            client.process_new_packets()?;
+        }
+        Ok(server.negotiated_key_exchange_group().unwrap().name())
+    }
+
+    fn ferron_server(
+        cert: CertificateDer<'static>,
+        key: PrivateKeyDer<'static>,
+    ) -> rustls::ServerConfig {
+        server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap()
+    }
+
+    /// A client config with the given groups and protocol versions, trusting `roots`.
+    fn client_with(
+        groups: Vec<&'static dyn SupportedKxGroup>,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+        roots: rustls::RootCertStore,
+    ) -> rustls::ClientConfig {
+        let mut provider = default_provider();
+        provider.kx_groups = groups;
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth()
     }
 
     #[test]
-    fn test_resolve_protocol_versions_tls13_only() {
-        let crypto = TlsCryptoConfig {
-            min_version: Some(TlsVersion::Tls13),
-            max_version: Some(TlsVersion::Tls13),
-            ..Default::default()
-        };
-        let versions = resolve_protocol_versions(&crypto).unwrap();
-        assert_eq!(versions.len(), 1);
-    }
-
-    #[test]
-    fn test_resolve_protocol_versions_min_max() {
-        let crypto = TlsCryptoConfig {
-            min_version: Some(TlsVersion::Tls12),
-            max_version: Some(TlsVersion::Tls13),
-            ..Default::default()
-        };
-        let versions = resolve_protocol_versions(&crypto).unwrap();
-        assert_eq!(versions.len(), 2);
-    }
-
-    #[test]
-    fn test_resolve_protocol_versions_invalid_range() {
-        let crypto = TlsCryptoConfig {
-            min_version: Some(TlsVersion::Tls13),
-            max_version: Some(TlsVersion::Tls12),
-            ..Default::default()
-        };
-        assert!(resolve_protocol_versions(&crypto).is_err());
-    }
-
-    #[test]
-    fn test_build_crypto_provider_defaults() {
-        let crypto = TlsCryptoConfig::default();
-        let provider = build_crypto_provider(&crypto).unwrap();
-        // defaults should be present
-        assert_ne!(
-            provider.cipher_suites,
-            [] as [rustls::SupportedCipherSuite; 0]
+    fn provider_offers_only_post_quantum_groups_and_tls13_suites() {
+        let provider = post_quantum_provider();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups,
+            [
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::NamedGroup::secp256r1MLKEM768,
+                rustls::NamedGroup::secp384r1MLKEM1024,
+                rustls::NamedGroup::MLKEM1024,
+                rustls::NamedGroup::MLKEM768,
+            ]
         );
-        assert!(!provider.kx_groups.is_empty());
+        // AES-128-GCM and AES-256-GCM, plus ChaCha20-Poly1305 outside FIPS builds.
+        let expected_suites = if cfg!(feature = "fips") { 2 } else { 3 };
+        assert_eq!(provider.cipher_suites.len(), expected_suites);
+        assert!(provider
+            .cipher_suites
+            .iter()
+            .all(|suite| suite.version() == &TLS13));
     }
 
     #[test]
-    fn test_build_crypto_provider_custom() {
+    fn server_negotiates_hybrid_ml_kem_with_a_browser_like_client() {
+        let (cert, key, roots) = test_identity();
+        let server = server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let client = client_with(vec![X25519MLKEM768, X25519], &[&TLS13], roots);
+        assert_eq!(
+            handshake(server, client).unwrap(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+
+    #[test]
+    fn server_refuses_a_client_without_ml_kem() {
+        let (cert, key, roots) = test_identity();
+        let client = client_with(vec![X25519, SECP256R1], &[&TLS13], roots);
+        assert!(handshake(ferron_server(cert, key), client).is_err());
+    }
+
+    #[test]
+    fn server_refuses_tls12() {
+        let (cert, key, roots) = test_identity();
+        let client = client_with(vec![X25519, SECP256R1], &[&rustls::version::TLS12], roots);
+        assert!(handshake(ferron_server(cert, key), client).is_err());
+    }
+
+    #[test]
+    fn client_refuses_a_server_without_ml_kem() {
+        let (cert, key, roots) = test_identity();
+        let mut provider = default_provider();
+        provider.kx_groups = vec![X25519, SECP256R1];
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let client = client_config_builder()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        assert!(handshake(server, client).is_err());
+    }
+
+    #[test]
+    fn client_negotiates_hybrid_ml_kem_with_a_ferron_server() {
+        let (cert, key, roots) = test_identity();
+        let server = server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let client = client_config_builder()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        assert_eq!(
+            handshake(server, client).unwrap(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+
+    #[test]
+    fn protocol_versions_are_tls13_only() {
+        let crypto = TlsCryptoConfig {
+            min_version: Some(TlsVersion::Tls13),
+            max_version: Some(TlsVersion::Tls13),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_protocol_versions(&crypto).unwrap(),
+            PROTOCOL_VERSIONS
+        );
+        let defaults = resolve_protocol_versions(&TlsCryptoConfig::default()).unwrap();
+        assert_eq!(defaults, PROTOCOL_VERSIONS);
+    }
+
+    #[test]
+    fn build_crypto_provider_keeps_the_configured_groups() {
         let crypto = TlsCryptoConfig {
             cipher_suites: vec![TlsCipherSuite::Tls13Aes128GcmSha256],
-            kx_groups: vec![TlsKxGroup::Secp384r1],
+            kx_groups: vec![TlsKxGroup::Mlkem1024],
             ..Default::default()
         };
         let provider = build_crypto_provider(&crypto).unwrap();
         assert_eq!(provider.cipher_suites.len(), 1);
         assert_eq!(provider.kx_groups.len(), 1);
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::MLKEM1024);
     }
 }
