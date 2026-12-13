@@ -807,6 +807,7 @@ impl TicketKeyRotator {
                     write.next_switch_time = self
                         .rotation_interval
                         .map(|interval| now.saturating_add(u64::from(interval)));
+                    write.stek_hash = stek_hash;
 
                     ferron_core::log_info!(
                         "TLS session ticket keys already rotated, \
@@ -828,6 +829,7 @@ impl TicketKeyRotator {
 
         // Persist the new key to file
         // Read existing keys, prepend new one, trim to reasonable count
+        let mut persisted_hash = None;
         if let Ok(mut existing_keys) = existing_keys {
             // Prepend new key
             existing_keys.insert(
@@ -845,10 +847,15 @@ impl TicketKeyRotator {
 
             // Don't fail rotation if the file write fails; the new key still
             // serves this instance.
-            if let Err(error) = persist_ticket_keys(&self.key_file, &existing_keys) {
-                ferron_core::log_warn!(
+            match persist_ticket_keys(&self.key_file, &existing_keys) {
+                Ok(()) => {
+                    let mut hasher = std::hash::DefaultHasher::default();
+                    existing_keys.hash(&mut hasher);
+                    persisted_hash = Some(hasher.finish());
+                }
+                Err(error) => ferron_core::log_warn!(
                     "Failed to persist rotated TLS session ticket keys: {error}"
-                );
+                ),
             }
         }
 
@@ -866,6 +873,11 @@ impl TicketKeyRotator {
         write.next_switch_time = self
             .rotation_interval
             .map(|interval| now.saturating_add(u64::from(interval)));
+        // Record the file as this instance wrote it, so the next rotation doesn't mistake its own
+        // write for a rotation by another instance.
+        if let Some(hash) = persisted_hash {
+            write.stek_hash = hash;
+        }
 
         ferron_core::log_info!("TLS session ticket keys rotated successfully");
 

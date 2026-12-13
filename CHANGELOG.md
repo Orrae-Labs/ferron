@@ -142,6 +142,10 @@
 
 - **Body order with `replace`**: with `once` set, up to the search string's length of bytes after the match were sent at the end of the body instead of in place. With or without `once`, held-back bytes could also be sent after the response trailers. Both now go out in order.
 
+#### TLS
+
+- **Session ticket key rotation stopped after the first rotation**: the server didn't record the key file it had just written, so at the next interval it took its own key for one written by another server and rotated the same key into place instead of generating a new one. Rotation now generates a new key every interval.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

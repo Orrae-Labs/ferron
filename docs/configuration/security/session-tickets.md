@@ -46,7 +46,7 @@ example.com {
 With `auto_rotate`, Ferron does the following:
 
 - Creates the file with initial keys when the file does not exist.
-- Rotates the keys every `rotation_interval`.
+- Rotates the keys every `rotation_interval`. Each rotation adds a new key at the front of the file. If another server sharing the file has already added a newer key, Ferron uses that key instead of adding one.
 - Keeps up to `max_keys` keys, so old tickets remain readable.
 - Writes each new key set to disk atomically.
 

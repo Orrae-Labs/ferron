@@ -464,3 +464,40 @@ fn test_ticket_key_rotator_empty_keys_fails() {
 
     assert!(result.is_err());
 }
+
+#[test]
+fn rotation_keeps_generating_keys_after_the_first() {
+    let keys = vec![create_test_ticket_key()];
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let key_file = temp_dir.path().join("repeat.keys");
+    let path = key_file.to_str().unwrap();
+    persist_ticket_keys(
+        path,
+        &[(keys[0].key_name, keys[0].aes_key, keys[0].hmac_key)],
+    )
+    .expect("Failed to persist keys");
+    let rotator = TicketKeyRotator::new(&keys, Some(Duration::from_secs(10)), path.to_owned())
+        .expect("Failed to create rotator");
+    let start = UnixTime::now().as_secs();
+    let at = |offset: u64| UnixTime::since_unix_epoch(Duration::from_secs(start + offset));
+
+    drop(rotator.maybe_roll(at(20)));
+    let after_first = load_ticket_keys(path).expect("Failed to load keys");
+    drop(rotator.maybe_roll(at(40)));
+    let after_second = load_ticket_keys(path).expect("Failed to load keys");
+
+    assert_eq!(after_first.len(), 2);
+    assert_eq!(after_second.len(), 3);
+    assert_ne!(
+        after_second[0].0, after_first[0].0,
+        "no new key was written"
+    );
+    let ticket = <TicketKeyRotator as ProducesTickets>::encrypt(&rotator, b"probe")
+        .expect("Failed to encrypt");
+    let newest = CustomTicketEncryptor::new(&after_second[0].into()).expect("Bad key");
+    assert_eq!(
+        newest.decrypt(&ticket).as_deref(),
+        Some(&b"probe"[..]),
+        "tickets are not issued with the newest key"
+    );
+}
