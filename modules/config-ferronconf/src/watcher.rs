@@ -6,7 +6,11 @@ use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult};
 use tokio::sync::mpsc;
 
-pub(super) struct DisabledConfigurationWatcher;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DisabledConfigurationWatcher;
 
 #[async_trait]
 impl ferron_core::config::adapter::ConfigurationWatcher for DisabledConfigurationWatcher {
@@ -15,7 +19,11 @@ impl ferron_core::config::adapter::ConfigurationWatcher for DisabledConfiguratio
     }
 }
 
-pub(super) struct FerronConfConfigurationWatcher {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FerronConfConfigurationWatcher {
     _debouncer: notify_debouncer_full::Debouncer<
         notify::RecommendedWatcher,
         notify_debouncer_full::NoCache,
@@ -36,13 +44,13 @@ impl FerronConfConfigurationWatcher {
             move |result: DebounceEventResult| {
                 let new_result: Result<(), Box<dyn std::error::Error + Send + Sync>> =
                     result.map(|_| ()).map_err(|e| {
-                        if let Some(e) = e.into_iter().next() {
-                            Box::new(e).into()
-                        } else {
-                            "Unknown watcher error".into()
-                        }
+                        e.into_iter()
+                            .next()
+                            .map_or_else(|| "Unknown watcher error".into(), |e| Box::new(e).into())
                     });
-                let _ = tx.blocking_send(new_result);
+                // Sending fails only when the watcher (and its receiver) was dropped,
+                // in which case nobody is waiting for the change notification.
+                let _receiver_gone = tx.blocking_send(new_result);
             },
             notify_debouncer_full::NoCache,
         )?;
@@ -62,7 +70,7 @@ impl FerronConfConfigurationWatcher {
 impl ferron_core::config::adapter::ConfigurationWatcher for FerronConfConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         match self.change_rx.recv().await {
-            Some(Ok(_)) => Ok(()),
+            Some(Ok(())) => Ok(()),
             Some(Err(e)) => Err(e),
             None => Err("Watcher channel closed".into()),
         }

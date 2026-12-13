@@ -1,7 +1,6 @@
 //! Admin API module loader implementation.
 
-use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use ferron_core::admin::ADMIN_METRICS;
 use ferron_core::loader::ModuleLoader;
@@ -9,6 +8,41 @@ use ferron_core::loader::ModuleLoader;
 use crate::config::AdminConfig;
 use crate::server::AdminApiModule;
 use crate::validator::AdminConfigurationValidator;
+
+/// The per-endpoint on/off directives inside `admin { ... }`, as
+/// `(name, usage, description)`.
+const ENDPOINT_TOGGLE_DIRECTIVES: [(&str, &str, &str); 6] = [
+    (
+        "health",
+        "health [bool]",
+        "This directive enables the /health endpoint for the admin API.",
+    ),
+    (
+        "status",
+        "status [bool]",
+        "This directive enables the /status endpoint for the admin API.",
+    ),
+    (
+        "config",
+        "config [bool]",
+        "This directive enables the /config endpoint for the admin API.",
+    ),
+    (
+        "reload",
+        "reload [bool]",
+        "This directive enables the POST /reload endpoint to trigger configuration reloads.",
+    ),
+    (
+        "reload_get",
+        "reload_get [bool]",
+        "This directive enables the GET /reload endpoint to retrieve reload status.",
+    ),
+    (
+        "runtime",
+        "runtime [bool]",
+        "This directive enables the /runtime endpoint for runtime variable inspection.",
+    ),
+];
 
 /// Module loader for the admin API.
 ///
@@ -64,73 +98,21 @@ impl ModuleLoader for AdminApiModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("admin"),
-            )
-            .register(
+            );
+
+        for (name, usage, description) in ENDPOINT_TOGGLE_DIRECTIVES {
+            registry.register(
                 Directive {
-                    name: "health",
-                    usage: "health [bool]",
-                    description: "This directive enables the /health endpoint for the admin API.",
-                    applicable_protocols: None,
-                    global_only: true,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("admin"),
-            )
-            .register(
-                Directive {
-                    name: "status",
-                    usage: "status [bool]",
-                    description: "This directive enables the /status endpoint for the admin API.",
-                    applicable_protocols: None,
-                    global_only: true,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("admin"),
-            )
-            .register(
-                Directive {
-                    name: "config",
-                    usage: "config [bool]",
-                    description: "This directive enables the /config endpoint for the admin API.",
-                    applicable_protocols: None,
-                    global_only: true,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("admin"),
-            )
-            .register(
-                Directive {
-                    name: "reload",
-                    usage: "reload [bool]",
-                    description: "This directive enables the POST /reload endpoint to trigger configuration reloads.",
-                    applicable_protocols: None,
-                    global_only: true,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("admin"),
-            )
-            .register(
-                Directive {
-                    name: "reload_get",
-                    usage: "reload_get [bool]",
-                    description: "This directive enables the GET /reload endpoint to retrieve reload status.",
-                    applicable_protocols: None,
-                    global_only: true,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("admin"),
-            )
-            .register(
-                Directive {
-                    name: "runtime",
-                    usage: "runtime [bool]",
-                    description: "This directive enables the /runtime endpoint for runtime variable inspection.",
+                    name,
+                    usage,
+                    description,
                     applicable_protocols: None,
                     global_only: true,
                     subblock_link: None,
                 },
                 DirectiveSubblock::custom("admin"),
             );
+        }
     }
 
     fn register_modules(
@@ -139,7 +121,7 @@ impl ModuleLoader for AdminApiModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let _ = ADMIN_METRICS.deref();
+        LazyLock::force(&ADMIN_METRICS);
 
         let admin_config = AdminConfig::from_global(&config.global_config);
 

@@ -38,6 +38,11 @@ pub struct AdminApiModule {
 
 impl AdminApiModule {
     /// Create a new admin API module.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the observability sink for the admin API cannot be
+    /// built from the global configuration.
     pub fn new(
         registry: &Arc<Registry>,
         admin_config: AdminConfig,
@@ -60,6 +65,12 @@ impl AdminApiModule {
     /// Called during configuration reload (SIGHUP) when the `admin {}` block changes.
     /// Atomically replaces the config and cancels the old reload token to gracefully
     /// shut down the existing listener.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the observability sink cannot be rebuilt from the
+    /// new global configuration. The old listener has already been told to shut
+    /// down at that point, and the stored configuration is left unchanged.
     pub fn reload(
         &self,
         registry: &Arc<Registry>,
@@ -87,7 +98,7 @@ impl AdminApiModule {
 }
 
 impl Module for AdminApiModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "admin-api"
     }
 
@@ -118,7 +129,7 @@ impl Module for AdminApiModule {
                     let mut server = Box::pin(async move {
                         loop {
                             let Ok((sock, _)) = (tokio::select! {
-                                _ = reload_tokenc.cancelled() => {
+                                () = reload_tokenc.cancelled() => {
                                     let _ = listener;
                                     break;
                                 }
@@ -129,7 +140,8 @@ impl Module for AdminApiModule {
                                 continue;
                             };
 
-                            let _ = sock.set_nodelay(true);
+                            // Nagle only adds latency here; the connection works either way.
+                            let _nodelay_is_best_effort = sock.set_nodelay(true);
 
                             let state = state.clone();
                             let config = config.clone();
@@ -146,9 +158,11 @@ impl Module for AdminApiModule {
                                     );
                                 let mut conn_fut_pin = std::pin::Pin::new(&mut conn_fut);
                                 tokio::select! {
-                                    _ = reload_token.cancelled() => {
+                                    () = reload_token.cancelled() => {
                                         conn_fut_pin.graceful_shutdown();
-                                        let _ = conn_fut.await;
+                                        // The listener is reloading; a connection error at
+                                        // this point has no one left to report to.
+                                        let _connection_result_after_shutdown = conn_fut.await;
                                     }
                                     _ = &mut conn_fut_pin => {}
                                 }
@@ -156,11 +170,11 @@ impl Module for AdminApiModule {
                         }
                     });
                     tokio::select! {
-                        _ = reload_token.cancelled() => {
+                        () = reload_token.cancelled() => {
                             ferron_core::log_info!("Admin API shutting down (reload)");
-                            server.await
+                            server.await;
                         }
-                        _ = &mut server => {}
+                        () = &mut server => {}
                     }
                 }
                 Err(e) => {

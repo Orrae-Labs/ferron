@@ -34,7 +34,9 @@ impl TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        // Best-effort cleanup of the temporary directory; a leftover directory
+        // does not affect the test result.
+        let _cleanup_result = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -162,11 +164,11 @@ fn adapt_expands_snippets_inside_blocks() {
     let dir = TestDir::new();
     dir.write(
         "shared.conf",
-        r#"
+        r"
 snippet shared_defaults {
     header X-Shared 1
 }
-"#,
+",
     );
 
     let main = dir.write(
@@ -231,19 +233,19 @@ fn write_two_sites_claiming_same_host(dir: &TestDir, global: &str) -> PathBuf {
     fs::create_dir_all(dir.path.join("sites")).expect("failed to create sites directory");
     dir.write(
         "sites/org-a.ferron",
-        r#"
+        r"
 shop.example.com {
     root /srv/org-a
 }
-"#,
+",
     );
     dir.write(
         "sites/org-b.ferron",
-        r#"
+        r"
 shop.example.com {
     root /srv/org-b
 }
-"#,
+",
     );
     dir.write(
         "main.conf",
@@ -314,7 +316,7 @@ fn adapt_strict_hosts_allows_same_host_twice_in_one_file() {
     let dir = TestDir::new();
     let main = dir.write(
         "main.conf",
-        r#"
+        r"
 {
     strict_hosts
 }
@@ -326,7 +328,7 @@ example.com {
 example.com {
     header X-Test 1
 }
-"#,
+",
     );
 
     let config = adapt_file(&main);

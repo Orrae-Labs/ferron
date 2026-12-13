@@ -26,7 +26,11 @@ type GroupedPorts = BTreeMap<
 >;
 
 #[derive(Debug, Clone)]
-pub(super) struct SourceStatement {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SourceStatement {
     statement: Statement,
     file: PathBuf,
 }
@@ -45,7 +49,7 @@ struct TranslationScope {
 
 impl TranslationScope {
     #[inline]
-    fn extend(&self, local: TranslationScope) -> Self {
+    fn extend(&self, local: Self) -> Self {
         let mut matchers = self.matchers.clone();
         matchers.extend(local.matchers);
 
@@ -126,7 +130,11 @@ struct HostMergeKey {
     host: Option<String>,
 }
 
-pub(super) fn load_top_level_statements(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn load_top_level_statements(
     path: &Path,
     include_stack: &mut Vec<PathBuf>,
     loaded_files: &mut Vec<PathBuf>,
@@ -135,8 +143,9 @@ pub(super) fn load_top_level_statements(
         .with_context(|| format!("Failed to resolve configuration file '{}'", path.display()))?;
 
     if let Some(existing) = include_stack.iter().position(|included| included == &path) {
-        let mut cycle = include_stack[existing..]
+        let mut cycle = include_stack
             .iter()
+            .skip(existing)
             .map(|entry| entry.display().to_string())
             .collect::<Vec<_>>();
         cycle.push(path.display().to_string());
@@ -208,7 +217,12 @@ pub(super) fn load_top_level_statements(
                     }
                 }
             }
-            statement => statements.push(SourceStatement {
+            statement @ (Statement::Directive(_)
+            | Statement::HostBlock(_)
+            | Statement::MatchBlock(_)
+            | Statement::GlobalBlock(_)
+            | Statement::SnippetBlock(_)
+            | Statement::Comment(..)) => statements.push(SourceStatement {
                 statement,
                 file: path.clone(),
             }),
@@ -220,17 +234,21 @@ pub(super) fn load_top_level_statements(
 }
 
 fn extract_top_level_include_path(directive: &Directive, file: &Path) -> anyhow::Result<String> {
-    if directive.args.len() != 1 {
+    let [include_path] = directive.args.as_slice() else {
         anyhow::bail!(
             "Top-level include directives require exactly one string argument ({})",
             format_source_location(file, directive.span.line, directive.span.column)
         );
-    }
+    };
 
-    value_to_plain_string(&directive.args[0], file, "Top-level include directives")
+    value_to_plain_string(include_path, file, "Top-level include directives")
 }
 
-pub(super) fn translate_configuration(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn translate_configuration(
     statements: &[SourceStatement],
 ) -> anyhow::Result<ServerConfiguration> {
     let top_scope = collect_top_level_scope(statements)?;
@@ -239,11 +257,7 @@ pub(super) fn translate_configuration(
         ..Default::default()
     };
 
-    let mut hosts = BTreeMap::<HostMergeKey, MergedBlock>::new();
-    // First file (and position) that defined each host, used to detect the
-    // same host being claimed by host blocks in different files.
-    let mut host_origins = BTreeMap::<HostMergeKey, (&Path, usize, usize)>::new();
-    let mut cross_file_duplicates = Vec::new();
+    let mut hosts = HostCollector::default();
 
     for statement in statements {
         match &statement.statement {
@@ -271,52 +285,9 @@ pub(super) fn translate_configuration(
                     &top_scope,
                     &mut Vec::new(),
                 )?;
-                let mut seen_keys = BTreeSet::new();
-
-                for host_pattern in &host_block.hosts {
-                    let (protocol, filters, port) = translate_host_pattern(host_pattern);
-                    let key = HostMergeKey {
-                        protocol,
-                        port,
-                        ip: filters.ip,
-                        host: filters.host,
-                    };
-
-                    if !seen_keys.insert(key.clone()) {
-                        continue;
-                    }
-
-                    let (line, column) = (host_block.span.line, host_block.span.column);
-                    match host_origins.entry(key.clone()) {
-                        std::collections::btree_map::Entry::Occupied(origin) => {
-                            let (first_file, first_line, first_column) = *origin.get();
-                            if first_file != statement.file.as_path() {
-                                cross_file_duplicates.push(format!(
-                                    "Host '{}' is defined in more than one file: first in {}, again in {}",
-                                    describe_host_key(&key),
-                                    format_source_location(first_file, first_line, first_column),
-                                    format_source_location(&statement.file, line, column)
-                                ));
-                            }
-                        }
-                        std::collections::btree_map::Entry::Vacant(origin) => {
-                            origin.insert((statement.file.as_path(), line, column));
-                        }
-                    }
-
-                    match hosts.entry(key) {
-                        std::collections::btree_map::Entry::Occupied(mut entry) => {
-                            entry
-                                .get_mut()
-                                .merge(MergedBlock::from(host_config.clone()));
-                        }
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            entry.insert(MergedBlock::from(host_config.clone()));
-                        }
-                    }
-                }
+                hosts.add_host_block(host_block, &statement.file, &host_config);
             }
-            _ => {}
+            Statement::MatchBlock(_) | Statement::SnippetBlock(_) | Statement::Comment(..) => {}
         }
     }
 
@@ -324,14 +295,89 @@ pub(super) fn translate_configuration(
         .directives
         .get("strict_hosts")
         .and_then(|entries| entries.first())
-        .is_some_and(|entry| entry.get_flag());
-    if strict_hosts && !cross_file_duplicates.is_empty() {
+        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
+    if strict_hosts && !hosts.cross_file_duplicates.is_empty() {
         anyhow::bail!(
             "{} (`strict_hosts` is enabled)",
-            cross_file_duplicates.join("; ")
+            hosts.cross_file_duplicates.join("; ")
         );
     }
 
+    Ok(ServerConfiguration {
+        global_config: Arc::new(global.into_block()),
+        ports: group_hosts_by_port(hosts.hosts),
+    })
+}
+
+/// Host blocks merged by host key, plus what is needed to report a host that is
+/// defined in more than one file.
+#[derive(Default)]
+struct HostCollector<'a> {
+    hosts: BTreeMap<HostMergeKey, MergedBlock>,
+    /// First file (and position) that defined each host, used to detect the
+    /// same host being claimed by host blocks in different files.
+    host_origins: BTreeMap<HostMergeKey, (&'a Path, usize, usize)>,
+    cross_file_duplicates: Vec<String>,
+}
+
+impl<'a> HostCollector<'a> {
+    fn add_host_block(
+        &mut self,
+        host_block: &ferronconf::HostBlock,
+        file: &'a Path,
+        host_config: &ServerConfigurationBlock,
+    ) {
+        let mut seen_keys = BTreeSet::new();
+
+        for host_pattern in &host_block.hosts {
+            let (protocol, filters, port) = translate_host_pattern(host_pattern);
+            let key = HostMergeKey {
+                protocol,
+                port,
+                ip: filters.ip,
+                host: filters.host,
+            };
+
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+
+            let (line, column) = (host_block.span.line, host_block.span.column);
+            match self.host_origins.entry(key.clone()) {
+                std::collections::btree_map::Entry::Occupied(origin) => {
+                    let (first_file, first_line, first_column) = *origin.get();
+                    if first_file != file {
+                        self.cross_file_duplicates.push(format!(
+                            "Host '{}' is defined in more than one file: first in {}, again in {}",
+                            describe_host_key(&key),
+                            format_source_location(first_file, first_line, first_column),
+                            format_source_location(file, line, column)
+                        ));
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(origin) => {
+                    origin.insert((file, line, column));
+                }
+            }
+
+            match self.hosts.entry(key) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry
+                        .get_mut()
+                        .merge(MergedBlock::from(host_config.clone()));
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(MergedBlock::from(host_config.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// Groups merged host blocks by protocol, then by port.
+fn group_hosts_by_port(
+    hosts: BTreeMap<HostMergeKey, MergedBlock>,
+) -> BTreeMap<String, Vec<ServerConfigurationPort>> {
     let mut grouped_ports: GroupedPorts = BTreeMap::new();
 
     for (key, block) in hosts {
@@ -349,7 +395,7 @@ pub(super) fn translate_configuration(
             ));
     }
 
-    let ports = grouped_ports
+    grouped_ports
         .into_iter()
         .map(|(protocol, port_groups)| {
             let ports = port_groups
@@ -358,12 +404,7 @@ pub(super) fn translate_configuration(
                 .collect::<Vec<_>>();
             (protocol, ports)
         })
-        .collect::<BTreeMap<_, _>>();
-
-    Ok(ServerConfiguration {
-        global_config: Arc::new(global.into_block()),
-        ports,
-    })
+        .collect::<BTreeMap<_, _>>()
 }
 
 fn collect_top_level_scope(statements: &[SourceStatement]) -> anyhow::Result<TranslationScope> {
@@ -389,7 +430,7 @@ fn collect_global_scope_from_statement(
                 collect_global_scope_from_statement(nested, file, scope)?;
             }
         }
-        _ => {}
+        Statement::Directive(_) | Statement::HostBlock(_) | Statement::Comment(..) => {}
     }
 
     Ok(())
@@ -402,9 +443,12 @@ fn collect_block_scope(statements: &[Statement], file: &Path) -> anyhow::Result<
         match statement {
             Statement::MatchBlock(match_block) => register_matcher(&mut scope, match_block, file)?,
             Statement::SnippetBlock(snippet_block) => {
-                register_snippet(&mut scope, snippet_block, file)?
+                register_snippet(&mut scope, snippet_block, file)?;
             }
-            _ => {}
+            Statement::Directive(_)
+            | Statement::HostBlock(_)
+            | Statement::GlobalBlock(_)
+            | Statement::Comment(..) => {}
         }
     }
 
@@ -416,7 +460,7 @@ fn register_matcher(
     match_block: &MatchBlock,
     file: &Path,
 ) -> anyhow::Result<()> {
-    let matcher = translate_match_block(match_block, file)?;
+    let matcher = translate_match_block(match_block, file);
     if scope
         .matchers
         .insert(match_block.matcher.clone(), matcher)
@@ -467,7 +511,7 @@ fn translate_block(
     let scope = inherited_scope.extend(local_scope);
     let mut translated =
         MergedBlock::new(Some(span_from(file, block.span.line, block.span.column)));
-    translated.matchers = scope.matchers.clone();
+    translated.matchers.clone_from(&scope.matchers);
 
     for statement in &block.statements {
         match statement {
@@ -494,7 +538,7 @@ fn translate_block(
                     format_source_location(file, block.span.line, block.span.column)
                 );
             }
-            _ => {}
+            Statement::MatchBlock(_) | Statement::SnippetBlock(_) | Statement::Comment(..) => {}
         }
     }
 
@@ -560,11 +604,11 @@ fn resolve_snippet_directive(
         return Ok(None);
     }
 
-    if directive.args.len() != 1 {
+    let [snippet_arg] = directive.args.as_slice() else {
         return Ok(None);
-    }
+    };
 
-    let snippet_name = value_to_plain_string(&directive.args[0], file, "Snippet references")?;
+    let snippet_name = value_to_plain_string(snippet_arg, file, "Snippet references")?;
 
     Ok(scope
         .snippets
@@ -604,37 +648,33 @@ fn describe_host_key(key: &HostMergeKey) -> String {
         (None, Some(ip)) => ip.to_string(),
         (None, None) => "*".to_string(),
     };
-    match key.port {
-        Some(port) => format!("{} {host}:{port}", key.protocol),
-        None => format!("{} {host}", key.protocol),
-    }
+    key.port.map_or_else(
+        || format!("{} {host}", key.protocol),
+        |port| format!("{} {host}:{port}", key.protocol),
+    )
 }
 
-fn translate_match_block(
-    match_block: &MatchBlock,
-    file: &Path,
-) -> anyhow::Result<ServerConfigurationMatcher> {
-    Ok(ServerConfigurationMatcher {
+fn translate_match_block(match_block: &MatchBlock, file: &Path) -> ServerConfigurationMatcher {
+    ServerConfigurationMatcher {
         exprs: match_block
             .expr
             .iter()
-            .map(|expr| translate_match_expression(expr, file))
-            .collect::<anyhow::Result<Vec<_>>>()?,
+            .map(translate_match_expression)
+            .collect(),
         span: Some(span_from(
             file,
             match_block.span.line,
             match_block.span.column,
         )),
-    })
+    }
 }
 
 fn translate_match_expression(
     expression: &ferronconf::MatcherExpression,
-    file: &Path,
-) -> anyhow::Result<ServerConfigurationMatcherExpr> {
-    Ok(ServerConfigurationMatcherExpr {
-        left: translate_operand(&expression.left, file)?,
-        right: translate_operand(&expression.right, file)?,
+) -> ServerConfigurationMatcherExpr {
+    ServerConfigurationMatcherExpr {
+        left: translate_operand(&expression.left),
+        right: translate_operand(&expression.right),
         op: match expression.op {
             Operator::Eq => ServerConfigurationMatcherOperator::Eq,
             Operator::NotEq => ServerConfigurationMatcherOperator::NotEq,
@@ -642,21 +682,18 @@ fn translate_match_expression(
             Operator::NotRegex => ServerConfigurationMatcherOperator::NotRegex,
             Operator::In => ServerConfigurationMatcherOperator::In,
         },
-    })
+    }
 }
 
-fn translate_operand(
-    operand: &Operand,
-    _file: &Path,
-) -> anyhow::Result<ServerConfigurationMatcherOperand> {
-    Ok(match operand {
+fn translate_operand(operand: &Operand) -> ServerConfigurationMatcherOperand {
+    match operand {
         Operand::Identifier(parts, _) => {
             ServerConfigurationMatcherOperand::Identifier(parts.join("."))
         }
         Operand::String(value, _) => ServerConfigurationMatcherOperand::String(value.clone()),
         Operand::Integer(value, _) => ServerConfigurationMatcherOperand::Integer(*value),
         Operand::Float(value, _) => ServerConfigurationMatcherOperand::Float(*value),
-    })
+    }
 }
 
 fn translate_value(value: &Value, file: &Path) -> ServerConfigurationValue {
@@ -693,28 +730,25 @@ fn translate_string_part(part: &StringPart) -> ServerConfigurationInterpolatedSt
 }
 
 fn value_to_plain_string(value: &Value, file: &Path, context: &str) -> anyhow::Result<String> {
-    match value {
-        Value::String(value, _) => Ok(value.clone()),
-        Value::InterpolatedString(parts, _span)
-            if parts
-                .iter()
-                .all(|part| matches!(part, StringPart::Literal(_))) =>
-        {
-            let value = parts
-                .iter()
-                .map(|part| match part {
-                    StringPart::Literal(literal) => literal.as_str(),
-                    StringPart::Expression(_) => unreachable!(),
-                })
-                .collect::<String>();
-            Ok(value)
-        }
-        _ => anyhow::bail!(
+    let plain = match value {
+        Value::String(value, _) => Some(value.clone()),
+        // An interpolated string is plain only when every part is a literal.
+        Value::InterpolatedString(parts, _span) => parts
+            .iter()
+            .map(|part| match part {
+                StringPart::Literal(literal) => Some(literal.as_str()),
+                StringPart::Expression(_) => None,
+            })
+            .collect::<Option<String>>(),
+        Value::Integer(..) | Value::Float(..) | Value::Boolean(..) => None,
+    };
+    plain.ok_or_else(|| {
+        anyhow::anyhow!(
             "{} must use a plain string literal ({})",
             context,
             format_source_location(file, value.span().line, value.span().column)
-        ),
-    }
+        )
+    })
 }
 
 #[inline]

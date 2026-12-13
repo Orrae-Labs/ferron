@@ -20,7 +20,11 @@ use self::status::StatusResponse;
 
 /// Shared state passed to all admin handlers via axum `State` extractor.
 #[derive(Clone)]
-pub struct AdminState {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AdminState {
     /// The full server configuration, used by the `/config` endpoint.
     pub full_config: std::sync::Arc<ServerConfiguration>,
     /// Observability event sink for emitting metrics and logs.
@@ -30,6 +34,10 @@ pub struct AdminState {
 /// Axum middleware that emits per-request metrics for the admin API.
 ///
 /// Skips metrics for `/health` (high-frequency probe, low signal).
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn admin_metrics_middleware<F, Fut>(
     request: Request<Incoming>,
     state: AdminState,
@@ -57,7 +65,7 @@ where
             ("url.path", MetricAttributeValue::String(path.clone())),
             (
                 "http.response.status_code",
-                MetricAttributeValue::I64(status_code as i64),
+                MetricAttributeValue::I64(i64::from(status_code)),
             ),
         ];
 
@@ -104,6 +112,31 @@ fn method_to_label(method: &str) -> &'static str {
     }
 }
 
+/// Build a response with a static plain body and no extra headers.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn plain_response(
+    status: http::StatusCode,
+    body: &'static [u8],
+) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(body)));
+    *response.status_mut() = status;
+    response
+}
+
+/// Build a response with a JSON body and `Content-Type: application/json`.
+fn json_response(status: http::StatusCode, body: String) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_owner(body)));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 /// Emit a structured log event through the observability pipeline.
 fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summary: &'static str) {
     events.emit(Event::Log(LogEvent {
@@ -117,49 +150,53 @@ fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summa
 }
 
 /// `GET /health`: returns 200 OK if the server is running, or 503 during shutdown.
-pub async fn health_handler() -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn health_handler() -> Response<Full<Bytes>> {
     let shutdown_token = ferron_core::shutdown::SHUTDOWN_TOKEN.load();
     if shutdown_token.is_cancelled() {
-        http::Response::builder()
-            .status(http::StatusCode::SERVICE_UNAVAILABLE)
-            .body(Full::new(Bytes::from_static(
-                "Service unavailable".as_bytes(),
-            )))
-            .expect("invalid HTTP response state")
+        plain_response(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            b"Service unavailable",
+        )
     } else {
-        http::Response::builder()
-            .status(http::StatusCode::OK)
-            .body(Full::new(Bytes::from_static("OK".as_bytes())))
-            .expect("invalid HTTP response state")
+        plain_response(http::StatusCode::OK, b"OK")
     }
 }
 
 /// `GET /status`: returns JSON with uptime, connection counts, and reload stats.
-pub async fn status_handler() -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn status_handler() -> Response<Full<Bytes>> {
     let metrics = StatusResponse::from_global();
-    http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from_owner(
-            serde_json::json!({
-                "uptime_sec": metrics.uptime_sec,
-                "connections_active": metrics.connections_active,
-                "requests_total": metrics.requests_total,
-                "reloads": metrics.reloads,
-                "observability_events_dropped": metrics.observability_events_dropped,
-                "observability_event_queue_len": metrics.observability_event_queue_len,
-                "config_file_hash": metrics.config_file_hash,
-                "config_file_mtime": metrics.config_file_mtime,
-                "config_drift": metrics.config_drift,
-                "config_drift_hints_enabled": metrics.config_drift_hints_enabled,
-            })
-            .to_string(),
-        )))
-        .expect("invalid HTTP response state")
+    json_response(
+        http::StatusCode::OK,
+        serde_json::json!({
+            "uptime_sec": metrics.uptime_sec,
+            "connections_active": metrics.connections_active,
+            "requests_total": metrics.requests_total,
+            "reloads": metrics.reloads,
+            "observability_events_dropped": metrics.observability_events_dropped,
+            "observability_event_queue_len": metrics.observability_event_queue_len,
+            "config_file_hash": metrics.config_file_hash,
+            "config_file_mtime": metrics.config_file_mtime,
+            "config_drift": metrics.config_drift,
+            "config_drift_hints_enabled": metrics.config_drift_hints_enabled,
+        })
+        .to_string(),
+    )
 }
 
 /// `GET /config`: returns the current effective configuration as sanitized JSON.
-pub async fn config_handler(state: AdminState) -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn config_handler(state: AdminState) -> Response<Full<Bytes>> {
     let sanitized = config::sanitize_config(&state.full_config);
     emit_log(
         &state.events,
@@ -167,15 +204,15 @@ pub async fn config_handler(state: AdminState) -> Response<Full<Bytes>> {
         "Admin config queried".to_string(),
         "Admin config queried",
     );
-    http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from_owner(sanitized.to_string())))
-        .expect("invalid HTTP response state")
+    json_response(http::StatusCode::OK, sanitized.to_string())
 }
 
 /// `POST /reload`: triggers a configuration reload by cancelling the global reload token.
-pub async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
     let start = std::time::Instant::now();
     {
         let previous_state = ferron_core::shutdown::RELOAD_STATE.load();
@@ -203,13 +240,10 @@ pub async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
             description: Some("Total admin config reload attempts"),
             trace_context: None,
         }));
-        http::Response::builder()
-            .status(http::StatusCode::INTERNAL_SERVER_ERROR)
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from_owner(
-                serde_json::json!({ "status": "reload_failed", "error": error }).to_string(),
-            )))
-            .expect("invalid HTTP response state")
+        json_response(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "status": "reload_failed", "error": error }).to_string(),
+        )
     } else {
         emit_log(
             &state.events,
@@ -226,46 +260,45 @@ pub async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
             description: Some("Total admin config reload attempts"),
             trace_context: None,
         }));
-        http::Response::builder()
-            .status(http::StatusCode::OK)
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from_owner(
-                serde_json::json!({ "status": "reload_initiated", "error": null }).to_string(),
-            )))
-            .expect("invalid HTTP response state")
+        json_response(
+            http::StatusCode::OK,
+            serde_json::json!({ "status": "reload_initiated", "error": null }).to_string(),
+        )
     }
 }
 
 /// `GET /reload`: returns the status of the reload operation.
-pub async fn reload_get_handler() -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn reload_get_handler() -> Response<Full<Bytes>> {
     let metrics = ferron_core::admin::ADMIN_METRICS.reload_metrics.read();
-    http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from_owner(
-            serde_json::json!({
-                "last_reload_time": chrono::DateTime::<chrono::Utc>::from(metrics.last_reload_time).to_rfc3339(), // ISO 8601 format
-                "last_reload_error": metrics.last_reload_error,
-                "active_generation": metrics.active_generation,
-            })
-            .to_string(),
-        )))
-        .expect("invalid HTTP response state")
+    json_response(
+        http::StatusCode::OK,
+        serde_json::json!({
+            "last_reload_time": chrono::DateTime::<chrono::Utc>::from(metrics.last_reload_time).to_rfc3339(), // ISO 8601 format
+            "last_reload_error": metrics.last_reload_error,
+            "active_generation": metrics.active_generation,
+        })
+        .to_string(),
+    )
 }
 
 /// `GET /runtime`: returns the runtime status.
-pub async fn runtime_handler() -> Response<Full<Bytes>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn runtime_handler() -> Response<Full<Bytes>> {
     let metrics = ferron_core::admin::ADMIN_METRICS.runtime_metrics.read();
-    http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from_owner(
-            serde_json::json!({
-                "primary_threads": metrics.primary_threads,
-                "io_uring_supported": metrics.io_uring_supported,
-                "io_uring_runtime_enabled": metrics.io_uring_runtime_enabled,
-            })
-            .to_string(),
-        )))
-        .expect("invalid HTTP response state")
+    json_response(
+        http::StatusCode::OK,
+        serde_json::json!({
+            "primary_threads": metrics.primary_threads,
+            "io_uring_supported": metrics.io_uring_supported,
+            "io_uring_runtime_enabled": metrics.io_uring_runtime_enabled,
+        })
+        .to_string(),
+    )
 }

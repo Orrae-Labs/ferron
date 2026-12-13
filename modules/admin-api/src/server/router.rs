@@ -14,15 +14,15 @@ use subtle::ConstantTimeEq;
 
 use crate::config::AdminConfig;
 use crate::handlers::{
-    admin_metrics_middleware, config_handler, health_handler, reload_get_handler, reload_handler,
-    runtime_handler, status_handler, AdminState,
+    admin_metrics_middleware, config_handler, health_handler, plain_response, reload_get_handler,
+    reload_handler, runtime_handler, status_handler, AdminState,
 };
 
 /// A middleware that enforces Bearer token authentication.
 ///
 /// Extracts the `Authorization` header and validates it against the configured token.
 /// Requests to `/health` are always exempt from authentication.
-async fn bearer_auth_middleware(
+fn bearer_auth_middleware(
     request: &Request<Incoming>,
     auth_token: Option<&str>,
 ) -> Option<Response<Full<Bytes>>> {
@@ -38,32 +38,22 @@ async fn bearer_auth_middleware(
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
 
-    match auth_header {
-        Some(header_value) => {
-            if let Some(token) = header_value.strip_prefix("Bearer ") {
-                if token.as_bytes().ct_eq(required_token.as_bytes()).into() {
-                    return None;
-                }
-            }
-            Some(
-                http::Response::builder()
-                    .status(http::StatusCode::UNAUTHORIZED)
-                    .header(http::header::WWW_AUTHENTICATE, "Bearer")
-                    .body(Full::new(Bytes::from_static("Unauthorized".as_bytes())))
-                    .expect("invalid HTTP response state"),
-            )
-        }
-        None => Some(
-            http::Response::builder()
-                .status(http::StatusCode::UNAUTHORIZED)
-                .header(http::header::WWW_AUTHENTICATE, "Bearer")
-                .body(Full::new(Bytes::from_static("Unauthorized".as_bytes())))
-                .expect("invalid HTTP response state"),
-        ),
+    let token_matches = auth_header
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| token.as_bytes().ct_eq(required_token.as_bytes()).into());
+    if token_matches {
+        return None;
     }
+
+    let mut response = plain_response(http::StatusCode::UNAUTHORIZED, b"Unauthorized");
+    response.headers_mut().insert(
+        http::header::WWW_AUTHENTICATE,
+        http::HeaderValue::from_static("Bearer"),
+    );
+    Some(response)
 }
 
-pub async fn request_fn(
+pub(super) async fn request_fn(
     request: Request<Incoming>,
     state: AdminState,
     config: Arc<AdminConfig>,
@@ -71,9 +61,7 @@ pub async fn request_fn(
     let state2 = state.clone();
     Ok(
         admin_metrics_middleware(request, state2, |request| async move {
-            if let Some(auth_res) =
-                bearer_auth_middleware(&request, config.auth_token.as_deref()).await
-            {
+            if let Some(auth_res) = bearer_auth_middleware(&request, config.auth_token.as_deref()) {
                 return auth_res;
             }
 
@@ -114,10 +102,7 @@ pub async fn request_fn(
                 return runtime_handler().await;
             }
 
-            http::Response::builder()
-                .status(http::StatusCode::NOT_FOUND)
-                .body(Full::new(Bytes::from_static("Not found".as_bytes())))
-                .expect("invalid HTTP response state")
+            plain_response(http::StatusCode::NOT_FOUND, b"Not found")
         })
         .await,
     )

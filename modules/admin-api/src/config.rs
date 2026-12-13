@@ -11,6 +11,10 @@ use ferron_core::config::ServerConfigurationBlock;
 ///
 /// Created from the `admin { ... }` global configuration block.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent on/off switch for one endpoint, read from its own directive; every combination is valid, so there is no state machine to model"
+)]
 pub struct AdminConfig {
     /// Address to bind the admin HTTP listener.
     pub listen: SocketAddr,
@@ -37,14 +41,15 @@ impl AdminConfig {
     ///
     /// Looks for the `admin` directive with a nested configuration block.
     /// Returns `None` if the `admin` directive is not present (admin API disabled).
+    #[must_use]
     pub fn from_global(global_config: &ServerConfigurationBlock) -> Option<Self> {
         let admin_entries = global_config.directives.get("admin")?;
         let admin_entry = admin_entries.first()?;
-        let empty_block = Default::default();
+        let empty_block = ServerConfigurationBlock::default();
         let admin_block = admin_entry.children.as_ref().unwrap_or(&empty_block);
 
-        let listen = parse_listen(admin_block)
-            .unwrap_or_else(|| "127.0.0.1:8081".parse().expect("default listen address"));
+        let listen =
+            parse_listen(admin_block).unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8081)));
         let auth_token = parse_string_value(admin_block, "auth_token");
         let health = parse_bool_flag(admin_block, "health").unwrap_or(true);
         let status = parse_bool_flag(admin_block, "status").unwrap_or(true);

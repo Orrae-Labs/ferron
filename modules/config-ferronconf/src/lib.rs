@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 use std::hash::Hasher;
 use std::time::SystemTime;
@@ -19,7 +21,7 @@ struct FerronConfConfigurationAdapter;
 
 impl FerronConfConfigurationAdapter {
     #[inline]
-    pub fn new() -> Self {
+    const fn new() -> Self {
         Self
     }
 }
@@ -36,9 +38,9 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
         ),
         ConfigurationAdapterError,
     > {
-        let filename = params.get("file").ok_or(anyhow!(
-            "'file' parameter is required for 'ferronconf' configuration adapter"
-        ))?;
+        let filename = params.get("file").ok_or_else(|| {
+            anyhow!("'file' parameter is required for 'ferronconf' configuration adapter")
+        })?;
 
         let mut include_stack = Vec::new();
         let mut loaded_files = Vec::new();
@@ -64,10 +66,7 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
         }
         let config_hash = format!("{:016x}", hasher.finish());
 
-        let watch_enabled = params
-            .get("watch")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
+        let watch_enabled = params.get("watch").is_some_and(|v| v == "true" || v == "1");
 
         let watcher: Box<dyn ferron_core::config::adapter::ConfigurationWatcher> = if watch_enabled
         {

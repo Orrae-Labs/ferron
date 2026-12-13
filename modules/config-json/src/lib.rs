@@ -1,5 +1,7 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -26,27 +28,24 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
         ),
         ConfigurationAdapterError,
     > {
-        let filename = params.get("file").ok_or(anyhow::anyhow!(
-            "'file' parameter is required for 'json' configuration adapter"
-        ))?;
+        let filename = params.get("file").ok_or_else(|| {
+            anyhow::anyhow!("'file' parameter is required for 'json' configuration adapter")
+        })?;
         let file_contents = std::fs::read_to_string(filename)
-            .map_err(|e| anyhow::anyhow!("Failed to read configuration file '{filename}': {e}",))?;
+            .map_err(|e| anyhow::anyhow!("Failed to read configuration file '{filename}': {e}"))?;
 
         // Compute content hash from the file contents
         let hash = xxhash_rust::xxh3::xxh3_64(file_contents.as_bytes());
-        let config_hash = format!("{:016x}", hash);
+        let config_hash = format!("{hash:016x}");
 
         let config_mtime = std::fs::metadata(filename)
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
 
-        let watch_enabled = params
-            .get("watch")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
+        let watch_enabled = params.get("watch").is_some_and(|v| v == "true" || v == "1");
 
         let watcher = if watch_enabled {
-            Box::new(JsonConfigurationWatcher::new(PathBuf::from(filename))?)
+            Box::new(JsonConfigurationWatcher::new(Path::new(filename))?)
                 as Box<dyn ferron_core::config::adapter::ConfigurationWatcher>
         } else {
             Box::new(DisabledConfigurationWatcher)
@@ -61,12 +60,12 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
 
         Ok((
             serde_json::from_str(&file_contents).map_err(|e| ConfigurationAdapterError {
-                inner: anyhow::anyhow!("Failed to parse configuration file '{filename}': {e}",)
+                inner: anyhow::anyhow!("Failed to parse configuration file '{filename}': {e}")
                     .into_boxed_dyn_error(),
                 span: Some(ServerConfigurationSpan {
                     line: e.line(),
                     column: e.column(),
-                    file: Some(filename.to_string()),
+                    file: Some(filename.clone()),
                 }),
             })?,
             watcher,
@@ -98,7 +97,7 @@ struct JsonConfigurationWatcher {
 }
 
 impl JsonConfigurationWatcher {
-    fn new(path: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let (tx, rx) = mpsc::channel(32);
 
         // Default notify::Config would exclude access events.
@@ -110,18 +109,17 @@ impl JsonConfigurationWatcher {
             move |result: DebounceEventResult| {
                 let new_result: Result<(), Box<dyn std::error::Error + Send + Sync>> =
                     result.map(|_| ()).map_err(|e| {
-                        if let Some(e) = e.into_iter().next() {
-                            Box::new(e).into()
-                        } else {
-                            "Unknown watcher error".into()
-                        }
+                        e.into_iter()
+                            .next()
+                            .map_or_else(|| "Unknown watcher error".into(), |e| Box::new(e).into())
                     });
-                let _ = tx.blocking_send(new_result);
+                // A send fails only once the watcher has been dropped.
+                let _watcher_dropped = tx.blocking_send(new_result);
             },
             notify_debouncer_full::NoCache,
         )?;
 
-        debouncer.watch(&path, RecursiveMode::NonRecursive)?;
+        debouncer.watch(path, RecursiveMode::NonRecursive)?;
 
         Ok(Self {
             _debouncer: debouncer,
@@ -134,7 +132,7 @@ impl JsonConfigurationWatcher {
 impl ferron_core::config::adapter::ConfigurationWatcher for JsonConfigurationWatcher {
     async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         match self.change_rx.recv().await {
-            Some(Ok(_)) => Ok(()),
+            Some(Ok(())) => Ok(()),
             Some(Err(e)) => Err(e),
             None => Err("Watcher channel closed".into()),
         }

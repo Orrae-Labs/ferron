@@ -3,6 +3,8 @@
 //! Provides a separate HTTP server on a configurable port
 //! for administrative endpoints (/health, /status, /config, /reload).
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod handlers;
 mod loader;

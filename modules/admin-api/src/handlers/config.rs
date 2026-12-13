@@ -43,10 +43,12 @@ fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value
             for part in parts {
                 match part {
                     ferron_core::config::ServerConfigurationInterpolatedStringPart::String(t) => {
-                        s.push_str(t)
+                        s.push_str(t);
                     }
                     ferron_core::config::ServerConfigurationInterpolatedStringPart::Variable(v) => {
-                        s.push_str(&format!("{{{{{}}}}}", v))
+                        s.push_str("{{");
+                        s.push_str(v);
+                        s.push_str("}}");
                     }
                 }
             }
@@ -97,7 +99,7 @@ fn block_to_json(
 }
 
 /// Sanitize the full server configuration for safe public exposure.
-pub fn sanitize_config(config: &ServerConfiguration) -> Value {
+pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
     let mut result = Map::new();
 
     // Global config

@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use ferron_core::admin::ADMIN_METRICS;
 
 /// Response payload for the `/status` endpoint.
-pub struct StatusResponse {
+pub(super) struct StatusResponse {
     /// Seconds since server start.
     pub uptime_sec: u64,
     /// Currently active TCP connections.
@@ -28,12 +28,11 @@ pub struct StatusResponse {
 
 impl StatusResponse {
     /// Build from the global `ADMIN_METRICS`.
-    pub fn from_global() -> Self {
-        let config_mtime = ADMIN_METRICS.config_mtime.read();
+    pub(super) fn from_global() -> Self {
+        let config_mtime = *ADMIN_METRICS.config_mtime.read();
         let mtime_epoch = config_mtime
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         let config_hash = ADMIN_METRICS.config_hash.read().clone();
 
         Self {
