@@ -89,6 +89,7 @@
 #### Observability
 
 - **`max_distinct` with no value no longer crashes validation**: in a Prometheus or StatsD `baggage` key, `max_distinct` without an argument made `ferron validate` and startup panic with an index out of bounds error. It now reports "expected exactly 1 argument".
+- **OTLP traces batch size error**: an `export_batch_size` below 1 in the `traces` block was reported as an error in the OTLP logs settings. The message now names traces.
 
 #### FastCGI
 

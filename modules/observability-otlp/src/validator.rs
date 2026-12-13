@@ -105,7 +105,7 @@ fn validate_signal_directives(
         if let Some(entries) = traces.directives.get("export_batch_size") {
             for entry in entries {
                 if entry.get_value().and_then(ferron_core::config::ServerConfigurationValue::as_number).is_some_and(|n| n < 1) {
-                    return Err(ConfigurationValidationError::from("Export batch size for OTLP logs cannot be smaller than 1".to_string())
+                    return Err(ConfigurationValidationError::from("Export batch size for OTLP traces cannot be smaller than 1".to_string())
                     .with_span(
                         entry.span.clone()
                     ));
@@ -258,4 +258,73 @@ fn validate_baggage_block(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ferron_core::config::validator::ConfigurationValidatorContext;
+    use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+
+    use super::*;
+
+    fn block(
+        directives: Vec<(&str, ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, entry)| (name.to_owned(), vec![entry]))
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn signal_with_batch_size(size: i64) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(
+                "http://127.0.0.1:4318".to_owned(),
+                None,
+            )],
+            children: Some(block(vec![(
+                "export_batch_size",
+                ServerConfigurationDirectiveEntry {
+                    args: vec![ServerConfigurationValue::Number(size, None)],
+                    ..ServerConfigurationDirectiveEntry::default()
+                },
+            )])),
+            span: None,
+        }
+    }
+
+    fn validate_signal(signal: &str, size: i64) -> Result<(), String> {
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: true,
+            scoped_validators: Arc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        validate_signal_directives(
+            &block(vec![(signal, signal_with_batch_size(size))]),
+            &mut ctx,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_zero_batch_size_names_its_own_signal() {
+        let logs = validate_signal("logs", 0).unwrap_err();
+        let traces = validate_signal("traces", 0).unwrap_err();
+        assert!(logs.contains("OTLP logs"), "{logs}");
+        assert!(traces.contains("OTLP traces"), "{traces}");
+    }
+
+    #[test]
+    fn a_positive_batch_size_passes() {
+        assert_eq!(validate_signal("traces", 1), Ok(()));
+    }
 }
