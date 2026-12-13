@@ -8,7 +8,7 @@ use crate::{AccessEvent, Event};
 
 /// An event bundled with its configuration for channel transport.
 ///
-/// Observability backend modules (console, file, Prometheus, StatsD, OTLP)
+/// Observability backend modules (console, file, Prometheus, `StatsD`, OTLP)
 /// receive events through an `async_channel`. This wrapper carries the event
 /// along with the configuration block and control plane metadata needed
 /// to format and emit it.
@@ -23,7 +23,7 @@ pub struct ConfiguredEvent {
 
 /// A no-op [`AccessEvent`] used during provider initialization.
 ///
-/// Prometheus and StatsD providers send this fake event to capture the
+/// Prometheus and `StatsD` providers send this fake event to capture the
 /// initial log configuration without requiring a real access event.
 pub struct InitAccessEvent;
 
@@ -39,7 +39,7 @@ impl AccessEvent for InitAccessEvent {
 ///
 /// Each queue slot holds a `ConfiguredEvent` envelope; the events themselves
 /// are reference-counted so payloads are shared between sender and receiver.
-pub const EVENT_CHANNEL_CAPACITY: usize = 131072;
+pub const EVENT_CHANNEL_CAPACITY: usize = 131_072;
 
 /// Lazily-initialized bounded event channel shared between an observability
 /// backend's provider factory and its background module.
@@ -58,7 +58,8 @@ pub struct SharedEventChannel {
 
 impl SharedEventChannel {
     /// Create an empty (unallocated) channel cell.
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             cell: std::sync::OnceLock::new(),
         }
@@ -88,6 +89,7 @@ impl Default for SharedEventChannel {
 /// This covers both explicit `observability { provider <name>; ... }` blocks
 /// and alias directives (`log`/`error_log` map to `file`, `console_log`
 /// maps to `console`).
+#[must_use]
 pub fn config_uses_provider(
     config: &ferron_core::config::ServerConfiguration,
     provider_name: &str,
@@ -138,39 +140,40 @@ pub fn try_send_event(
     control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
     backend_name: &str,
 ) {
-    match sender.try_send(ConfiguredEvent {
-        event,
-        log_config: log_config.clone(),
-        control_plane_metadata: control_plane_metadata.clone(),
-    }) {
-        Ok(_) => {
-            ferron_core::admin::ADMIN_METRICS
-                .observability_event_queue_len
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        Err(_) => {
-            ferron_core::admin::ADMIN_METRICS
-                .observability_events_dropped
-                .fetch_add(1, Ordering::Relaxed);
+    if matches!(
+        sender.try_send(ConfiguredEvent {
+            event,
+            log_config: log_config.clone(),
+            control_plane_metadata: control_plane_metadata.clone(),
+        }),
+        Ok(())
+    ) {
+        ferron_core::admin::ADMIN_METRICS
+            .observability_event_queue_len
+            .fetch_add(1, Ordering::Relaxed);
+    } else {
+        ferron_core::admin::ADMIN_METRICS
+            .observability_events_dropped
+            .fetch_add(1, Ordering::Relaxed);
 
-            DROPPED_EVENT.call_once(|| {
-                ferron_core::log_warn!(
-                    "Observability event dropped (`{}` observability backend). \
-                     This may be caused by high server load.",
-                    backend_name
-                );
-            });
-        }
+        DROPPED_EVENT.call_once(|| {
+            ferron_core::log_warn!(
+                "Observability event dropped (`{}` observability backend). \
+                 This may be caused by high server load.",
+                backend_name
+            );
+        });
     }
 }
 
 /// Format control-plane metadata as a `[k=v ...] ` prefix for log lines.
 ///
 /// Returns an empty string when there is no metadata.
+#[must_use]
 pub fn format_metadata_prefix(metadata: Option<&Arc<BTreeMap<String, String>>>) -> String {
     match metadata {
         Some(meta) if !meta.is_empty() => {
-            let parts: Vec<String> = meta.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+            let parts: Vec<String> = meta.iter().map(|(k, v)| format!("{k}={v}")).collect();
             format!("[{}] ", parts.join(" "))
         }
         _ => String::new(),

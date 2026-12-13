@@ -65,18 +65,17 @@ pub enum TryAcquireOutcome {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn now_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_nanos())
 }
 
 /// Builds a unique owner token for this acquisition.
+#[must_use]
 pub fn owner_token() -> String {
     let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "ferron".to_string());
     let host: String = host
@@ -94,7 +93,8 @@ pub fn owner_token() -> String {
 }
 
 /// Returns true when `header` should be considered stale/dead at `now`.
-pub fn is_stale(header: &LockHeader, now: u64) -> bool {
+#[must_use]
+pub const fn is_stale(header: &LockHeader, now: u64) -> bool {
     // Peer clock ahead of us: never break, avoid false stale during skew.
     if header.heartbeat_at_unix > now.saturating_add(FUTURE_SKEW_TOLERANCE_SECS) {
         return false;
@@ -137,11 +137,13 @@ impl std::fmt::Debug for DistributedLockGuard {
 
 impl DistributedLockGuard {
     /// Lockfile key (e.g. `lock_certificate_...`).
+    #[must_use]
     pub fn key(&self) -> &str {
         &self.key
     }
 
     /// Owner token recorded in the lockfile.
+    #[must_use]
     pub fn owner(&self) -> &str {
         &self.owner
     }
@@ -155,10 +157,9 @@ impl DistributedLockGuard {
         // Only delete our own lock — a peer may have taken over after a stale break.
         let ours = tokio::fs::read(&path)
             .await
-            .ok()
-            .is_some_and(|b| holds(&b, &self.owner, self.started_at));
+            .is_ok_and(|b| holds(&b, &self.owner, self.started_at));
         if ours {
-            let _ = tokio::fs::remove_file(&path).await;
+            let _best_effort_removal = tokio::fs::remove_file(&path).await;
         }
         // Released: `Drop` has nothing left to do. Until here, a cancelled
         // `release()` still leaves the handle for `Drop` to clean up after.
@@ -188,7 +189,7 @@ impl Drop for DistributedLockGuard {
             let started_at = self.started_at;
             let remove = move || {
                 if std::fs::read(&path).is_ok_and(|b| holds(&b, &owner, started_at)) {
-                    let _ = std::fs::remove_file(&path);
+                    let _best_effort_removal = std::fs::remove_file(&path);
                 }
             };
             // Off the async worker, so a hung cache filesystem can't stall it.
@@ -287,7 +288,7 @@ pub async fn try_acquire(
             }
             .await
             {
-                let _ = tokio::fs::remove_file(&path).await;
+                let _best_effort_removal = tokio::fs::remove_file(&path).await;
                 return TryAcquireOutcome::Error(e);
             }
             drop(file);
@@ -307,38 +308,35 @@ pub async fn try_acquire(
             let parsed: Option<LockHeader> = existing
                 .as_deref()
                 .and_then(|b| serde_json::from_slice(b).ok());
-            match parsed {
-                Some(header) => {
-                    if is_stale(&header, now_unix()) {
-                        // Break the dead lock; caller retries and races fairly.
-                        let _ = tokio::fs::remove_file(&path).await;
-                        let age = now_unix().saturating_sub(header.heartbeat_at_unix);
-                        TryAcquireOutcome::Contended {
-                            owner: format!("stale-broken:{}", header.owner),
-                            age_secs: age,
-                        }
-                    } else {
-                        let age = now_unix().saturating_sub(header.heartbeat_at_unix);
-                        TryAcquireOutcome::Contended {
-                            owner: header.owner,
-                            age_secs: age,
-                        }
+            if let Some(header) = parsed {
+                if is_stale(&header, now_unix()) {
+                    // Break the dead lock; caller retries and races fairly.
+                    let _best_effort_removal = tokio::fs::remove_file(&path).await;
+                    let age = now_unix().saturating_sub(header.heartbeat_at_unix);
+                    TryAcquireOutcome::Contended {
+                        owner: format!("stale-broken:{}", header.owner),
+                        age_secs: age,
+                    }
+                } else {
+                    let age = now_unix().saturating_sub(header.heartbeat_at_unix);
+                    TryAcquireOutcome::Contended {
+                        owner: header.owner,
+                        age_secs: age,
                     }
                 }
-                None => {
-                    // Unparseable (peer mid-write or crashed mid-write).
-                    let age = file_age_secs(&path).await.unwrap_or(0);
-                    if age > UNPARSEABLE_GRACE_SECS {
-                        let _ = tokio::fs::remove_file(&path).await;
-                        TryAcquireOutcome::Contended {
-                            owner: "stale-broken:unparseable".to_string(),
-                            age_secs: age,
-                        }
-                    } else {
-                        TryAcquireOutcome::Contended {
-                            owner: "unknown (mid-write)".to_string(),
-                            age_secs: age,
-                        }
+            } else {
+                // Unparseable (peer mid-write or crashed mid-write).
+                let age = file_age_secs(&path).await.unwrap_or(0);
+                if age > UNPARSEABLE_GRACE_SECS {
+                    let _best_effort_removal = tokio::fs::remove_file(&path).await;
+                    TryAcquireOutcome::Contended {
+                        owner: "stale-broken:unparseable".to_string(),
+                        age_secs: age,
+                    }
+                } else {
+                    TryAcquireOutcome::Contended {
+                        owner: "unknown (mid-write)".to_string(),
+                        age_secs: age,
                     }
                 }
             }
@@ -352,6 +350,11 @@ pub async fn try_acquire(
 /// Returns `Some(guard)` on success, `None` on timeout (peer holds a live
 /// lock). I/O errors other than contention abort early with the error.
 /// The `stale_broken` flag reports whether a dead lock was cleared while waiting.
+///
+/// # Errors
+///
+/// Returns the I/O error when creating, writing or inspecting the lockfile
+/// fails for a reason other than the lock being held.
 pub async fn acquire_with_timeout(
     dir: &Path,
     lock_key: &str,
@@ -376,7 +379,7 @@ pub async fn acquire_with_timeout(
                     attempt += 1;
                     // Deterministic jitter from time+pid so restarted peers desynchronize
                     // without needing a `rand` dependency (thundering-herd damping).
-                    let jitter = (now_nanos() % 250) as u64 + (std::process::id() as u64 % 100);
+                    let jitter = (now_nanos() % 250) as u64 + (u64::from(std::process::id()) % 100);
                     let backoff = RETRY_DELAY_MS
                         .saturating_mul(attempt.min(4))
                         .saturating_add(jitter)
@@ -384,7 +387,7 @@ pub async fn acquire_with_timeout(
                     // Don't oversleep past the deadline.
                     let remaining = deadline.saturating_sub(start.elapsed());
                     let sleep_ms =
-                        backoff.min(remaining.as_millis().min(u128::from(u64::MAX)) as u64);
+                        backoff.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX));
                     if sleep_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
                     }
@@ -452,7 +455,7 @@ mod tests {
                 .unwrap();
         assert!(third.is_some());
         third.unwrap().release().await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -477,7 +480,7 @@ mod tests {
         assert!(guard.is_some());
         assert!(stale_broken);
         guard.unwrap().release().await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -504,7 +507,7 @@ mod tests {
         guard.release().await;
         // Peer's lock must survive our release.
         assert!(tokio::fs::try_exists(dir.join(key)).await.unwrap());
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -526,7 +529,7 @@ mod tests {
         assert!(next.is_some());
         assert!(!stale_broken);
         next.unwrap().release().await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -551,7 +554,7 @@ mod tests {
         // Give the background removal time to run before checking.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(tokio::fs::try_exists(dir.join(key)).await.unwrap());
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]

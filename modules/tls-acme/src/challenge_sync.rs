@@ -41,8 +41,7 @@ struct TlsAlpn01ChallengeFile {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Returns the shared directory for challenge files, if file caching is used.
@@ -50,6 +49,7 @@ fn now_unix() -> u64 {
 /// Prefers the account cache directory (which is always the shared base dir,
 /// even for on-demand configs where the certificate cache is a per-host
 /// subdir), falling back to the certificate cache directory.
+#[must_use]
 pub fn shared_cache_dir(config: &crate::config::AcmeConfig) -> Option<PathBuf> {
     if let Some(dir) = config.account_cache.cache_dir() {
         return Some(dir);
@@ -58,6 +58,7 @@ pub fn shared_cache_dir(config: &crate::config::AcmeConfig) -> Option<PathBuf> {
 }
 
 /// Same as [`shared_cache_dir`] but for an on-demand base cache path.
+#[must_use]
 pub fn shared_dir_for_cache_path(cache_path: &Option<PathBuf>) -> Option<PathBuf> {
     cache_path.clone()
 }
@@ -89,7 +90,7 @@ pub async fn load_http01_challenge(dir: &Path, token: &str) -> Option<String> {
     let bytes = tokio::fs::read(dir.join(&key)).await.ok()?;
     let payload: Http01ChallengeFile = serde_json::from_slice(&bytes).ok()?;
     if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
-        let _ = tokio::fs::remove_file(dir.join(&key)).await;
+        let _best_effort_removal = tokio::fs::remove_file(dir.join(&key)).await;
         return None;
     }
     Some(payload.key_authorization)
@@ -97,16 +98,24 @@ pub async fn load_http01_challenge(dir: &Path, token: &str) -> Option<String> {
 
 /// Sync variant of [`load_http01_challenge`] for request paths running on the
 /// primary (non-Tokio) runtime, where `tokio::fs` would panic.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 pub async fn load_http01_challenge_zincio(dir: &Path, token: &str) -> Option<String> {
     let key = get_challenge_http_key(token);
     let bytes = zincio::fs::read(dir.join(&key)).await.ok()?;
     parse_http01_bytes_zincio(&bytes, dir, &key).await
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 async fn parse_http01_bytes_zincio(bytes: &[u8], dir: &Path, key: &str) -> Option<String> {
     let payload: Http01ChallengeFile = serde_json::from_slice(bytes).ok()?;
     if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
-        let _ = zincio::fs::remove_file(dir.join(key)).await;
+        let _best_effort_removal = zincio::fs::remove_file(dir.join(key)).await;
         return None;
     }
     Some(payload.key_authorization)
@@ -114,7 +123,8 @@ async fn parse_http01_bytes_zincio(bytes: &[u8], dir: &Path, key: &str) -> Optio
 
 /// Removes a published HTTP-01 challenge (best-effort).
 pub async fn remove_http01_challenge(dir: &Path, token: &str) {
-    let _ = tokio::fs::remove_file(dir.join(get_challenge_http_key(token))).await;
+    let _best_effort_removal =
+        tokio::fs::remove_file(dir.join(get_challenge_http_key(token))).await;
 }
 
 /// Publishes TLS-ALPN-01 challenge certificate material for peers.
@@ -144,12 +154,16 @@ pub async fn load_tlsalpn01_challenge_data(
     if let Some(result) = parse_tlsalpn01_bytes(&bytes) {
         Some(result)
     } else {
-        let _ = tokio::fs::remove_file(dir.join(&key)).await;
+        let _best_effort_removal = tokio::fs::remove_file(dir.join(&key)).await;
         None
     }
 }
 
 /// Sync variant for request paths running on the primary (non-Tokio) runtime.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 pub async fn load_tlsalpn01_challenge_data_zincio(
     dir: &Path,
     identifier: &str,
@@ -159,7 +173,7 @@ pub async fn load_tlsalpn01_challenge_data_zincio(
     if let Some(result) = parse_tlsalpn01_bytes(&bytes) {
         Some(result)
     } else {
-        let _ = zincio::fs::remove_file(dir.join(&key)).await;
+        let _best_effort_removal = zincio::fs::remove_file(dir.join(&key)).await;
         None
     }
 }
@@ -209,6 +223,10 @@ pub async fn load_tlsalpn01_challenge_cert(
 
 /// Sync variant of [`load_tlsalpn01_challenge_cert`] for request paths running
 /// on the primary (non-Tokio) runtime, where `tokio::fs` would panic.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 pub async fn load_tlsalpn01_challenge_cert_zincio(
     dir: &Path,
     identifier: &str,
@@ -219,7 +237,8 @@ pub async fn load_tlsalpn01_challenge_cert_zincio(
 
 /// Removes a published TLS-ALPN-01 challenge (best-effort).
 pub async fn remove_tlsalpn01_challenge(dir: &Path, identifier: &str) {
-    let _ = tokio::fs::remove_file(dir.join(get_challenge_tls_key(identifier))).await;
+    let _best_effort_removal =
+        tokio::fs::remove_file(dir.join(get_challenge_tls_key(identifier))).await;
 }
 
 /// Removes expired challenge files. Returns the number removed.
@@ -246,15 +265,15 @@ pub async fn prune_expired_challenges(dir: &Path) -> usize {
         };
         // Both payload shapes share `expires_at_unix`; try TLS shape first
         // (superset), then HTTP shape.
-        let expired = serde_json::from_slice::<TlsAlpn01ChallengeFile>(&bytes)
-            .map(|p| p.expires_at_unix <= now)
-            .unwrap_or_else(|_| {
+        let expired = serde_json::from_slice::<TlsAlpn01ChallengeFile>(&bytes).map_or_else(
+            |_| {
                 serde_json::from_slice::<Http01ChallengeFile>(&bytes)
-                    .map(|p| p.expires_at_unix <= now)
-                    .unwrap_or(true)
-            });
+                    .map_or(true, |p| p.expires_at_unix <= now)
+            },
+            |p| p.expires_at_unix <= now,
+        );
         if expired {
-            let _ = tokio::fs::remove_file(entry.path()).await;
+            let _best_effort_removal = tokio::fs::remove_file(entry.path()).await;
             removed += 1;
         }
     }
@@ -271,8 +290,7 @@ mod tests {
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ))
     }
 
@@ -290,7 +308,7 @@ mod tests {
         assert_eq!(load_http01_challenge(&dir, "other").await, None);
         remove_http01_challenge(&dir, "tok").await;
         assert_eq!(load_http01_challenge(&dir, "tok").await, None);
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -311,7 +329,7 @@ mod tests {
         assert!(load_tlsalpn01_challenge_cert(&dir, "example.com")
             .await
             .is_none());
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -335,7 +353,7 @@ mod tests {
             .unwrap();
         assert_eq!(load_http01_challenge(&dir, "exp").await, None);
         assert!(!tokio::fs::try_exists(dir.join(&exp_key)).await.unwrap());
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -365,6 +383,6 @@ mod tests {
             load_http01_challenge(&dir, "fresh").await,
             Some("fresh.auth".to_string())
         );
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 }

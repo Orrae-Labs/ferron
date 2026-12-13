@@ -2,7 +2,11 @@ use ferron_core::config::validator::{validate_scoped_block_flat, ConfigurationVa
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::validate_directive;
 
-pub struct LogFileObservabilityConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LogFileObservabilityConfigurationValidator;
 
 impl ConfigurationValidator for LogFileObservabilityConfigurationValidator {
     fn validate_block(

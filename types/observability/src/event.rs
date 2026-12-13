@@ -230,7 +230,10 @@ pub enum Parent {
 
 /// A distributed trace event: either start or end a span.
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a span start is built once and moved into the sink; boxing it adds an allocation per span"
+)]
 pub enum TraceEvent {
     /// Start a new span with the given name, optional parent, and attributes.
     ///
@@ -248,7 +251,7 @@ pub enum TraceEvent {
         parent: Option<Parent>,
         /// W3C trace context for this span.
         trace_context: Option<EventTraceContext>,
-        /// Attributes set on the SpanBuilder before building (visible to the sampler).
+        /// Attributes set on the `SpanBuilder` before building (visible to the sampler).
         builder_attributes: Vec<(Cow<'static, str>, TraceAttributeValue)>,
         /// Attributes set after the span is built (not visible to the sampler).
         attributes: Vec<(&'static str, TraceAttributeValue)>,
@@ -258,16 +261,16 @@ pub enum TraceEvent {
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     },
     /// End the span with the given name, optional error description, and final attributes.
-    /// Attributes here are merged with those from StartSpan and are useful for values
+    /// Attributes here are merged with those from `StartSpan` and are useful for values
     /// only known at response time (e.g. `http.response.status_code`).
     EndSpan {
-        /// Unique key identifying this span (must match the corresponding StartSpan).
+        /// Unique key identifying this span (must match the corresponding `StartSpan`).
         key: Cow<'static, str>,
-        /// Human-readable span name (should match the corresponding StartSpan).
+        /// Human-readable span name (should match the corresponding `StartSpan`).
         name: Cow<'static, str>,
         /// Optional error description if the span ended with a failure.
         error: Option<String>,
-        /// Final attributes merged with those from StartSpan (e.g. response status code).
+        /// Final attributes merged with those from `StartSpan` (e.g. response status code).
         attributes: Vec<(&'static str, TraceAttributeValue)>,
         /// Control plane metadata to include as `ferron.control_plane.*` attributes.
         control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,

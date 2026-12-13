@@ -17,21 +17,22 @@ pub enum AcmeCause {
 impl std::fmt::Display for AcmeCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AcmeCause::DnsNxDomain => write!(f, "DNS NXDOMAIN"),
-            AcmeCause::DnsServFail => write!(f, "DNS SERVFAIL"),
-            AcmeCause::Timeout => write!(f, "timeout"),
-            AcmeCause::ConnectionRefused => write!(f, "connection refused"),
-            AcmeCause::ConnectionReset => write!(f, "connection reset"),
-            AcmeCause::TlsHandshakeFailed => write!(f, "TLS handshake failed"),
-            AcmeCause::Http4xx => write!(f, "HTTP 4xx"),
-            AcmeCause::Http5xx => write!(f, "HTTP 5xx"),
-            AcmeCause::InvalidResponse => write!(f, "invalid response"),
-            AcmeCause::Forbidden => write!(f, "forbidden by policy"),
-            AcmeCause::Unknown => write!(f, "unknown (see details)"),
+            Self::DnsNxDomain => write!(f, "DNS NXDOMAIN"),
+            Self::DnsServFail => write!(f, "DNS SERVFAIL"),
+            Self::Timeout => write!(f, "timeout"),
+            Self::ConnectionRefused => write!(f, "connection refused"),
+            Self::ConnectionReset => write!(f, "connection reset"),
+            Self::TlsHandshakeFailed => write!(f, "TLS handshake failed"),
+            Self::Http4xx => write!(f, "HTTP 4xx"),
+            Self::Http5xx => write!(f, "HTTP 5xx"),
+            Self::InvalidResponse => write!(f, "invalid response"),
+            Self::Forbidden => write!(f, "forbidden by policy"),
+            Self::Unknown => write!(f, "unknown (see details)"),
         }
     }
 }
 
+#[must_use]
 pub fn parse_acme_cause(detail: &str) -> AcmeCause {
     let s = detail.to_lowercase();
 
@@ -85,9 +86,9 @@ fn contains_http_status(s: &str, range: std::ops::RangeInclusive<u16>) -> bool {
     for code in range {
         // match " 404 ", ":404", "(404)", etc.
         let code_str = code.to_string();
-        if s.contains(&format!(" {}", code_str))
-            || s.contains(&format!(":{}", code_str))
-            || s.contains(&format!("({})", code_str))
+        if s.contains(&format!(" {code_str}"))
+            || s.contains(&format!(":{code_str}"))
+            || s.contains(&format!("({code_str})"))
         {
             return true;
         }
@@ -95,11 +96,22 @@ fn contains_http_status(s: &str, range: std::ops::RangeInclusive<u16>) -> bool {
     false
 }
 
+#[must_use]
 pub fn acme_error_to_string(e: &instant_acme::Error) -> String {
     match e {
         instant_acme::Error::Api(e) => {
             format!("{}\nFull error: {e}", parse_acme_cause(&e.to_string()))
         }
-        e => e.to_string(),
+        e @ (instant_acme::Error::Crypto
+        | instant_acme::Error::KeyRejected
+        | instant_acme::Error::Http(_)
+        | instant_acme::Error::Hyper(_)
+        | instant_acme::Error::InvalidUri(_)
+        | instant_acme::Error::Json(_)
+        | instant_acme::Error::Timeout(_)
+        | instant_acme::Error::Unsupported(_)
+        | instant_acme::Error::Other(_)
+        | instant_acme::Error::Str(_)
+        | _) => e.to_string(),
     }
 }

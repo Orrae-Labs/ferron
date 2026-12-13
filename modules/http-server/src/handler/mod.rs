@@ -192,7 +192,7 @@ pub async fn request_handler(
                 key: Cow::Owned(request_span_key.clone()),
                 name: Cow::Borrowed("ferron.request"),
                 parent: external_parent.clone(),
-                trace_context: request_trace_context.as_ref().map(to_event_trace_context),
+                trace_context: request_trace_context.as_ref().and_then(to_event_trace_context),
                 builder_attributes,
                 attributes: vec![(
                     "url.full",
@@ -223,7 +223,7 @@ pub async fn request_handler(
     let active_request_guard = metric_attrs.as_ref().map(|metric_attrs| {
         ActiveRequestGuard::new(
             metric_attrs.clone(),
-            request_trace_context.as_ref().map(to_event_trace_context),
+            request_trace_context.as_ref().and_then(to_event_trace_context),
             &events,
         )
     });
@@ -343,7 +343,7 @@ pub async fn request_handler(
             value: MetricValue::F64(duration_secs),
             unit: Some("s"),
             description: Some("Duration of HTTP server requests."),
-            trace_context: request_trace_context.as_ref().map(to_event_trace_context),
+            trace_context: request_trace_context.as_ref().and_then(to_event_trace_context),
         }));
 
         events.emit(Event::Metric(MetricEvent {
@@ -353,7 +353,7 @@ pub async fn request_handler(
             value: MetricValue::U64(1),
             unit: Some("{request}"),
             description: Some("Number of HTTP server requests."),
-            trace_context: request_trace_context.as_ref().map(to_event_trace_context),
+            trace_context: request_trace_context.as_ref().and_then(to_event_trace_context),
         }));
 
         // Use the potentially modified remote_address (e.g. from X-Forwarded-For stage)
@@ -387,7 +387,7 @@ pub async fn request_handler(
             request_headers,
             response_headers,
             timestamp,
-            trace_context: request_trace_context.as_ref().map(to_event_trace_context),
+            trace_context: request_trace_context.as_ref().and_then(to_event_trace_context),
             custom_fields,
             control_plane_metadata: resolved_control_plane_metadata.clone(),
         })));
@@ -473,7 +473,7 @@ async fn request_handler_inner(
     // Normalize "Host" header
     let request_log_trace_context = request_trace_context
         .as_ref()
-        .map(trace_context::to_event_trace_context);
+        .and_then(trace_context::to_event_trace_context);
     if let Err(e) = normalize_host_header(&mut request, &events) {
         emit_error_with_trace(
             &events,

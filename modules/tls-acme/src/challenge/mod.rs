@@ -20,6 +20,7 @@ pub type TlsAlpn01DataLock = Arc<RwLock<Option<(Arc<CertifiedKey>, String)>>>;
 pub type Http01DataLock = Arc<RwLock<Option<(String, String)>>>;
 
 /// Parse challenge type from a string.
+#[must_use]
 pub fn parse_challenge_type(s: &str) -> Option<ChallengeType> {
     match s.to_lowercase().as_str() {
         "http-01" => Some(ChallengeType::Http01),

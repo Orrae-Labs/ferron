@@ -49,7 +49,7 @@ impl From<bool> for CustomAccessLogField {
     }
 }
 
-/// TypeMap key for custom access log fields in [`HttpContext::extensions`](crate::HttpContext::extensions).
+/// `TypeMap` key for custom access log fields in [`HttpContext::extensions`](crate::HttpContext::extensions).
 pub struct CustomAccessLogFields;
 
 impl TypeMapKey for CustomAccessLogFields {

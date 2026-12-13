@@ -1264,6 +1264,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "nix",
  "rand 0.10.4",
  "rasn",
  "rasn-pkix",
@@ -1813,7 +1814,6 @@ dependencies = [
  "chrono",
  "ferron-core",
  "ferron-observability",
- "once_cell",
  "parking_lot",
 ]
 
@@ -2039,6 +2039,7 @@ dependencies = [
  "ferron-observability",
  "getrandom 0.4.3",
  "num-bigint",
+ "parking_lot",
  "rasn",
  "rasn-pkix",
  "rustls",

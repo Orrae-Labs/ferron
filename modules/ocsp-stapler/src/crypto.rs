@@ -7,7 +7,11 @@ use rasn::types::ObjectIdentifier;
 ///
 /// This is used for computing the issuer name and key hashes in OCSP requests
 /// and responses.
-pub(crate) fn hash_oid(data: impl AsRef<[u8]>, oid: ObjectIdentifier) -> Result<Vec<u8>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn hash_oid(data: impl AsRef<[u8]>, oid: &ObjectIdentifier) -> Result<Vec<u8>> {
     let mut ctx = if oid == *rasn::types::Oid::JOINT_ISO_ITU_T_COUNTRY_US_ORGANIZATION_GOV_CSOR_NIST_ALGORITHMS_HASH_SHA256 {
         aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256)
     } else if oid == *rasn::types::Oid::JOINT_ISO_ITU_T_COUNTRY_US_ORGANIZATION_GOV_CSOR_NIST_ALGORITHMS_HASH_SHA384 {
@@ -25,14 +29,12 @@ pub(crate) fn hash_oid(data: impl AsRef<[u8]>, oid: ObjectIdentifier) -> Result<
             // so this branch always errors; the full implementation is the
             // `#[cfg(not(feature = "fips"))]` variant above.
             return Err(anyhow!(
-                "Unsupported hash algorithm OID in OCSP response: {}",
-                oid
+                "Unsupported hash algorithm OID in OCSP response: {oid}"
             ));
         }
     } else {
         return Err(anyhow!(
-            "Unsupported hash algorithm OID in OCSP response: {}",
-            oid
+            "Unsupported hash algorithm OID in OCSP response: {oid}"
         ))
     };
     ctx.update(data.as_ref());

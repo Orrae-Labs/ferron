@@ -52,11 +52,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{parse_acme_config, AcmeConfigOrOnDemand, SniResolverLock};
 use crate::on_demand::{check_ask_endpoint, get_cached_domains, OnDemandRequest};
-use crate::resolver::{AcmeResolverInner, TlsAcmeResolver};
+use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
 
 /// Shared runtime state for the ACME module.
 ///
-/// Configuration-scoped state lives in [`AcmeGeneration`]. A configuration
+/// Configuration-scoped state lives in `AcmeGeneration`. A configuration
 /// load builds a staging generation; [`TlsAcmeModule::start`] promotes it and
 /// only then retires the previous generation. A failed load therefore leaves
 /// the active generation and its background task untouched.
@@ -141,6 +141,7 @@ impl Default for AcmeTaskState {
 }
 
 impl AcmeTaskState {
+    #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         Self {
@@ -250,14 +251,14 @@ fn spawn_retirement(runtime: &Runtime, state: Arc<AcmeTaskState>, previous: Acti
     });
 }
 
-/// Global AcmeTaskState holder with interior mutability for the event sink.
+/// Global `AcmeTaskState` holder with interior mutability for the event sink.
 struct GlobalTaskState {
     inner: std::sync::OnceLock<Arc<AcmeTaskState>>,
     event_sink: parking_lot::Mutex<Option<Arc<ferron_observability::CompositeEventSink>>>,
 }
 
 impl GlobalTaskState {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             inner: std::sync::OnceLock::new(),
             event_sink: parking_lot::Mutex::new(None),
@@ -273,7 +274,8 @@ impl GlobalTaskState {
             .inner
             .get_or_init(|| Arc::new(AcmeTaskState::new()))
             .clone();
-        if let Some(event_sink) = self.event_sink.lock().clone() {
+        let event_sink = self.event_sink.lock().clone();
+        if let Some(event_sink) = event_sink {
             state.set_event_sink(event_sink);
         }
         state
@@ -299,7 +301,7 @@ fn get_or_init_task_state() -> Arc<AcmeTaskState> {
 pub struct TlsAcmeProvider;
 
 impl Provider<TlsContext<'_>> for TlsAcmeProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "acme"
     }
 
@@ -322,16 +324,12 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
             ctx.config,
             &domain,
             port,
-            task_state.memory_account_cache.clone(),
-            task_state.tls_alpn_01_resolvers.clone(),
-            task_state.http_01_resolvers.clone(),
-            generation.sni_resolver_lock.clone(),
+            shared_handles(&task_state, &generation),
             dns_client,
         )
         .map_err(|e| format!("Failed to parse ACME config: {e}"))?;
 
-        let tls_config = ferron_tls::config::TlsServerConfig::from_config(ctx.config)
-            .map_err(|e| std::io::Error::other(format!("Invalid TLS configuration: {e}")))?;
+        let tls_config = ferron_tls::config::TlsServerConfig::from_config(ctx.config);
         let tls_config_builder = ferron_tls::builder::build_server_config_builder(
             &tls_config.crypto,
             &tls_config.client_auth,
@@ -360,20 +358,11 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
                     None
                 };
 
-                let alpn_protocols = ctx.alpn.clone().unwrap_or_default();
-
-                let ocsp_config = ferron_tls::config::OcspConfig::from_config(ctx.config);
-                let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
-                let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
-
                 let acme_resolver = TlsAcmeResolver::new(
                     tls_config_builder,
                     AcmeResolverInner::Eager(certified_key_lock),
                     tls_alpn_resolvers,
-                    alpn_protocols,
-                    ocsp_config,
-                    ocsp_handle,
-                    ticketer,
+                    serving_options(ctx),
                     None,
                     error_message,
                     generation.challenge_cache_dirs.clone(),
@@ -401,20 +390,11 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
                     None
                 };
 
-                let alpn_protocols = ctx.alpn.clone().unwrap_or_default();
-
-                let ocsp_config = ferron_tls::config::OcspConfig::from_config(ctx.config);
-                let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
-                let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
-
                 let acme_resolver = TlsAcmeResolver::new(
                     tls_config_builder,
                     AcmeResolverInner::OnDemand(sni_resolver_lock),
                     tls_alpn_resolvers,
-                    alpn_protocols,
-                    ocsp_config,
-                    ocsp_handle,
-                    ticketer,
+                    serving_options(ctx),
                     Some((task_state.on_demand_tx.clone(), on_demand_config.port)),
                     error_message,
                     generation.challenge_cache_dirs.clone(),
@@ -427,19 +407,44 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
     }
 }
 
+/// Collects the shared resolver state that parsed configurations register into.
+fn shared_handles(
+    task_state: &AcmeTaskState,
+    generation: &AcmeGeneration,
+) -> crate::config::AcmeSharedHandles {
+    crate::config::AcmeSharedHandles {
+        memory_account_cache: task_state.memory_account_cache.clone(),
+        sni_resolver_lock: generation.sni_resolver_lock.clone(),
+        tls_alpn_01_resolvers: task_state.tls_alpn_01_resolvers.clone(),
+        http_01_resolvers: task_state.http_01_resolvers.clone(),
+    }
+}
+
+/// Reads the ALPN, OCSP and session ticket settings for this listener.
+fn serving_options(ctx: &TlsContext<'_>) -> TlsServingOptions {
+    let ocsp_config = ferron_tls::config::OcspConfig::from_config(ctx.config);
+    let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
+    TlsServingOptions {
+        alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
+        ocsp_config,
+        ocsp_handle,
+        ticketer: ferron_tls::builder::build_ticketer(ctx.config),
+    }
+}
+
 /// The ACME TLS module that spawns the background provisioning task.
 pub struct TlsAcmeModule {
     task_state: Arc<AcmeTaskState>,
 }
 
 impl TlsAcmeModule {
-    fn new(task_state: Arc<AcmeTaskState>) -> Self {
+    const fn new(task_state: Arc<AcmeTaskState>) -> Self {
         Self { task_state }
     }
 }
 
 impl Module for TlsAcmeModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "tls-acme"
     }
 
@@ -475,7 +480,7 @@ impl Module for TlsAcmeModule {
             .event_sink
             .read()
             .clone()
-            .unwrap_or(Arc::new(CompositeEventSink::new(vec![])));
+            .unwrap_or_else(|| Arc::new(CompositeEventSink::new(vec![])));
         emit_log(
             &event_sink,
             LogLevel::Info,
@@ -489,7 +494,7 @@ impl Module for TlsAcmeModule {
             vec![
                 (
                     "ferron.acme.config_count",
-                    LogAttributeValue::I64(configs_count as i64),
+                    LogAttributeValue::I64(i64::try_from(configs_count).unwrap_or(i64::MAX)),
                 ),
                 (
                     "ferron.acme.domains",
@@ -500,11 +505,8 @@ impl Module for TlsAcmeModule {
 
         // Clone all state needed for the background task
         let on_demand_configs = generation.on_demand_configs.blocking_read().clone();
-        let memory_account_cache = self.task_state.memory_account_cache.clone();
         let on_demand_rx = self.task_state.on_demand_rx.clone();
-        let sni_resolver_lock = generation.sni_resolver_lock.clone();
-        let tls_alpn_01_resolvers = self.task_state.tls_alpn_01_resolvers.clone();
-        let http_01_resolvers = self.task_state.http_01_resolvers.clone();
+        let shared = shared_handles(&self.task_state, &generation);
         let challenge_cache_dirs = generation.challenge_cache_dirs.clone();
 
         let cancel_token = CancellationToken::new();
@@ -530,10 +532,7 @@ impl Module for TlsAcmeModule {
                     configs,
                     on_demand_rx,
                     on_demand_configs,
-                    memory_account_cache,
-                    sni_resolver_lock,
-                    tls_alpn_01_resolvers,
-                    http_01_resolvers,
+                    shared,
                     challenge_cache_dirs,
                     drain_token,
                     event_sink,
@@ -559,15 +558,11 @@ const MAX_CONCURRENT_ORDERS: usize = 4;
 ///
 /// Once `drain` is cancelled (on reload), it starts no new orders and returns
 /// after the one in progress.
-#[allow(clippy::too_many_arguments)]
 async fn run_acme_background_task(
     configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
-    memory_account_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
-    sni_resolver_lock: Arc<RwLock<HashMap<String, Arc<dyn rustls::server::ResolvesServerCert>>>>,
-    tls_alpn_01_resolvers: Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>,
-    http_01_resolvers: Arc<RwLock<Vec<crate::challenge::Http01DataLock>>>,
+    shared: crate::config::AcmeSharedHandles,
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
     drain: CancellationToken,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
@@ -575,53 +570,7 @@ async fn run_acme_background_task(
     // Track which (hostname, port) combinations we've already processed
     let mut existing_combinations = std::collections::HashSet::new();
 
-    // Insert cached on-demand config domains
-    for config in &on_demand_configs {
-        let domains = get_cached_domains(
-            config.port,
-            config.sni_hostname.as_deref(),
-            &config.cache_path,
-        )
-        .await;
-
-        for domain in domains {
-            emit_log(
-                &event_sink,
-                LogLevel::Info,
-                "On-demand certificate pre-loaded",
-                &format!(
-                    "On-demand certificate pre-loaded for SNI {domain}:{}",
-                    config.port
-                ),
-                "ferron-tls-acme",
-                vec![
-                    ("tls.sni", LogAttributeValue::String(domain.clone())),
-                    ("tls.port", LogAttributeValue::I64(config.port as i64)),
-                ],
-            );
-            emit_metric(
-                &event_sink,
-                "ferron.acme.on_demand_requests_total",
-                MetricValue::U64(1),
-                MetricType::Counter,
-                Some("{request}"),
-                Some("Total on-demand certificate requests"),
-                vec![],
-            );
-
-            let acme_config = crate::on_demand::convert_on_demand_config(
-                config,
-                domain,
-                memory_account_cache.clone(),
-                &sni_resolver_lock,
-                &tls_alpn_01_resolvers,
-                &http_01_resolvers,
-            )
-            .await;
-
-            configs.write().await.push(acme_config);
-        }
-    }
+    preload_cached_on_demand_domains(&on_demand_configs, &shared, &configs, &event_sink).await;
 
     // Pre-populate with eager configs that have domains
     {
@@ -642,174 +591,19 @@ async fn run_acme_background_task(
         Vec::new(),
     );
 
-    {
-        use rustls_pki_types::pem::PemObject;
-
-        for config in configs.read().await.iter() {
-            // Install TLS certificates from cache early
-            let certificate_cache_key = crate::cache::get_certificate_cache_key(config);
-            if let Some(serialized_data) =
-                config.certificate_cache.get(&certificate_cache_key).await
-            {
-                if let Ok(data) =
-                    serde_json::from_slice::<crate::cache::CertificateCacheData>(&serialized_data)
-                {
-                    if let Ok(certs) = rustls_pki_types::CertificateDer::pem_slice_iter(
-                        data.certificate_chain_pem.as_bytes(),
-                    )
-                    .collect::<Result<Vec<_>, _>>()
-                    {
-                        if let Ok(private_key) = rustls_pki_types::PrivateKeyDer::from_pem_slice(
-                            data.private_key_pem.as_bytes(),
-                        ) {
-                            // If installation fails, continue anyway.
-                            // This is early and best-effort certificate installation from cache...
-                            let _ = crate::provision::cert_install::install_certified_key(
-                                config,
-                                certs,
-                                private_key,
-                                &data,
-                                &event_sink,
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    install_cached_certificates(&configs, &event_sink).await;
 
     // Don't spawn on-demand request loop task when config struct is empty
     if !on_demand_configs.is_empty() {
-        let event_sink2 = event_sink.clone();
-        let configs2 = configs.clone();
-        let drain2 = drain.clone();
-        tokio::spawn(async move {
-            // On-demand request loop; after a reload, the next generation's
-            // loop receives the requests.
-            while let Some(Ok((sni_hostname, port))) =
-                drain2.run_until_cancelled(on_demand_rx.recv()).await
-            {
-                emit_log(
-                    &event_sink2,
-                    LogLevel::Info,
-                    "On-demand certificate requested",
-                    &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
-                    "ferron-tls-acme",
-                    vec![
-                        ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-                        ("tls.port", LogAttributeValue::I64(port as i64)),
-                    ],
-                );
-                emit_metric(
-                    &event_sink2,
-                    "ferron.acme.on_demand_requests_total",
-                    MetricValue::U64(1),
-                    MetricType::Counter,
-                    Some("{request}"),
-                    Some("Total on-demand certificate requests"),
-                    vec![],
-                );
-
-                if !existing_combinations.contains(&(sni_hostname.clone(), port)) {
-                    existing_combinations.insert((sni_hostname.clone(), port));
-
-                    // Find matching on-demand config and convert to eager config
-                    for on_demand_data in &on_demand_configs {
-                        if on_demand_data.port == port {
-                            if let Some(ref pattern) = on_demand_data.sni_hostname {
-                                if crate::on_demand::match_hostname(pattern, &sni_hostname) {
-                                    match check_ask_endpoint(
-                                        &sni_hostname,
-                                        on_demand_data.on_demand_ask.as_deref(),
-                                        on_demand_data.on_demand_ask_auth.as_deref(),
-                                        on_demand_data.on_demand_ask_no_verification,
-                                    )
-                                    .await
-                                    {
-                                        Ok(true) => (),
-                                        Ok(false) => {
-                                            emit_log(
-                                                &event_sink2,
-                                                LogLevel::Error,
-                                                "Certificate issuance denied",
-                                                &format!(
-                                                "The TLS certificate cannot be issued for \"{}\" \
-                                                hostname",
-                                                sni_hostname
-                                            ),
-                                                "ferron-tls-acme",
-                                                vec![(
-                                                    "tls.sni",
-                                                    LogAttributeValue::String(sni_hostname.clone()),
-                                                )],
-                                            );
-
-                                            continue;
-                                        }
-                                        Err(err) => {
-                                            emit_log(
-                                                &event_sink2,
-                                                LogLevel::Error,
-                                                "Ask endpoint error",
-                                                &format!(
-                                                "Error while determining if the TLS certificate \
-                                                can be issued for \"{}\" hostname: {err}",
-                                                sni_hostname
-                                            ),
-                                                "ferron-tls-acme",
-                                                vec![
-                                                    (
-                                                        "tls.sni",
-                                                        LogAttributeValue::String(
-                                                            sni_hostname.clone(),
-                                                        ),
-                                                    ),
-                                                    (
-                                                        "error.message",
-                                                        LogAttributeValue::String(err.to_string()),
-                                                    ),
-                                                ],
-                                            );
-
-                                            continue;
-                                        }
-                                    }
-
-                                    let _ = crate::on_demand::add_domain_to_cache(
-                                        port,
-                                        Some(pattern),
-                                        &on_demand_data.cache_path,
-                                        &sni_hostname,
-                                    )
-                                    .await;
-
-                                    // After a reload, leave the hostname to the next
-                                    // generation, which loads it from the domain cache
-                                    // or receives the next request for it.
-                                    if drain2.is_cancelled() {
-                                        break;
-                                    }
-
-                                    let acme_config = crate::on_demand::convert_on_demand_config(
-                                        on_demand_data,
-                                        sni_hostname.clone(),
-                                        memory_account_cache.clone(),
-                                        &sni_resolver_lock,
-                                        &tls_alpn_01_resolvers,
-                                        &http_01_resolvers,
-                                    )
-                                    .await;
-
-                                    configs2.write().await.push(acme_config);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        tokio::spawn(run_on_demand_request_loop(
+            on_demand_rx,
+            on_demand_configs,
+            existing_combinations,
+            shared,
+            configs.clone(),
+            drain.clone(),
+            event_sink.clone(),
+        ));
     }
 
     // Sleep for 2ms to ensure configurations are loaded
@@ -836,7 +630,9 @@ async fn run_acme_background_task(
                     "ferron-tls-acme",
                     vec![(
                         "ferron.acme.config_count",
-                        LogAttributeValue::I64(configs_guard.len() as i64),
+                        LogAttributeValue::I64(
+                            i64::try_from(configs_guard.len()).unwrap_or(i64::MAX),
+                        ),
                     )],
                 );
             }
@@ -853,11 +649,13 @@ async fn run_acme_background_task(
                 provision_and_report(config, &event_sink).await;
             })
             .await;
+            drop(configs_guard);
         }
 
         // Drop expired peer challenge files so the shared dir doesn't grow
         // unboundedly when a node crashes mid-order (TTL is the backstop).
-        for dir in challenge_cache_dirs.read().await.clone() {
+        let dirs = challenge_cache_dirs.read().await.clone();
+        for dir in dirs {
             crate::challenge_sync::prune_expired_challenges(&dir).await;
         }
 
@@ -867,9 +665,8 @@ async fn run_acme_background_task(
         // primary serialization).
         let jitter_ms = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() % 1000)
-            .unwrap_or(0) as u64
-            + std::process::id() as u64)
+            .map_or(0, |d| u64::from(d.subsec_millis()))
+            + u64::from(std::process::id()))
             % 2000;
         let cycle_delay = std::time::Duration::from_millis(10_000 + jitter_ms);
         if drain
@@ -878,6 +675,242 @@ async fn run_acme_background_task(
             .is_none()
         {
             return;
+        }
+    }
+}
+
+/// Registers the hostnames that on-demand configs issued certificates for
+/// before (from the hostname cache) as eager configs.
+async fn preload_cached_on_demand_domains(
+    on_demand_configs: &[crate::config::AcmeOnDemandConfigData],
+    shared: &crate::config::AcmeSharedHandles,
+    configs: &RwLock<Vec<crate::config::AcmeConfig>>,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) {
+    // Insert cached on-demand config domains
+    for config in on_demand_configs {
+        let domains = get_cached_domains(
+            config.port,
+            config.sni_hostname.as_deref(),
+            &config.cache_path,
+        )
+        .await;
+
+        for domain in domains {
+            emit_log(
+                event_sink,
+                LogLevel::Info,
+                "On-demand certificate pre-loaded",
+                &format!(
+                    "On-demand certificate pre-loaded for SNI {domain}:{}",
+                    config.port
+                ),
+                "ferron-tls-acme",
+                vec![
+                    ("tls.sni", LogAttributeValue::String(domain.clone())),
+                    ("tls.port", LogAttributeValue::I64(i64::from(config.port))),
+                ],
+            );
+            emit_metric(
+                event_sink,
+                "ferron.acme.on_demand_requests_total",
+                MetricValue::U64(1),
+                MetricType::Counter,
+                Some("{request}"),
+                Some("Total on-demand certificate requests"),
+                vec![],
+            );
+
+            let acme_config =
+                crate::on_demand::convert_on_demand_config(config, domain, shared).await;
+
+            configs.write().await.push(acme_config);
+        }
+    }
+}
+
+/// Installs certificates found in the certificate cache before any order is
+/// placed. Best-effort: entries that fail to parse or install are skipped.
+async fn install_cached_certificates(
+    configs: &RwLock<Vec<crate::config::AcmeConfig>>,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) {
+    {
+        use rustls_pki_types::pem::PemObject;
+
+        for config in configs.read().await.iter() {
+            // Install TLS certificates from cache early
+            let certificate_cache_key = crate::cache::get_certificate_cache_key(config);
+            if let Some(serialized_data) =
+                config.certificate_cache.get(&certificate_cache_key).await
+            {
+                if let Ok(data) =
+                    serde_json::from_slice::<crate::cache::CertificateCacheData>(&serialized_data)
+                {
+                    if let Ok(certs) = rustls_pki_types::CertificateDer::pem_slice_iter(
+                        data.certificate_chain_pem.as_bytes(),
+                    )
+                    .collect::<Result<Vec<_>, _>>()
+                    {
+                        if let Ok(private_key) = rustls_pki_types::PrivateKeyDer::from_pem_slice(
+                            data.private_key_pem.as_bytes(),
+                        ) {
+                            // If installation fails, continue anyway.
+                            // This is early and best-effort certificate installation from cache...
+                            let _install_result =
+                                crate::provision::cert_install::install_certified_key(
+                                    config,
+                                    certs,
+                                    private_key,
+                                    &data,
+                                    event_sink,
+                                )
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Handles on-demand certificate requests until `drain` is cancelled or the
+/// channel closes. After a reload, the next generation's loop receives the
+/// requests.
+async fn run_on_demand_request_loop(
+    on_demand_rx: async_channel::Receiver<OnDemandRequest>,
+    on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
+    mut existing_combinations: std::collections::HashSet<(String, u16)>,
+    shared: crate::config::AcmeSharedHandles,
+    configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
+    drain: CancellationToken,
+    event_sink: Arc<ferron_observability::CompositeEventSink>,
+) {
+    while let Some(Ok((sni_hostname, port))) = drain.run_until_cancelled(on_demand_rx.recv()).await
+    {
+        emit_log(
+            &event_sink,
+            LogLevel::Info,
+            "On-demand certificate requested",
+            &format!("On-demand certificate requested for SNI {sni_hostname}:{port}"),
+            "ferron-tls-acme",
+            vec![
+                ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
+                ("tls.port", LogAttributeValue::I64(i64::from(port))),
+            ],
+        );
+        emit_metric(
+            &event_sink,
+            "ferron.acme.on_demand_requests_total",
+            MetricValue::U64(1),
+            MetricType::Counter,
+            Some("{request}"),
+            Some("Total on-demand certificate requests"),
+            vec![],
+        );
+
+        if !existing_combinations.insert((sni_hostname.clone(), port)) {
+            continue;
+        }
+
+        // Find matching on-demand config and convert to eager config
+        for on_demand_data in &on_demand_configs {
+            if on_demand_data.port != port {
+                continue;
+            }
+            let Some(ref pattern) = on_demand_data.sni_hostname else {
+                continue;
+            };
+            if !crate::on_demand::match_hostname(pattern, &sni_hostname) {
+                continue;
+            }
+            if !is_issuance_allowed(&sni_hostname, on_demand_data, &event_sink).await {
+                continue;
+            }
+
+            // Best-effort: a failed cache write only means the hostname is not
+            // preloaded after a restart.
+            let _cache_result = crate::on_demand::add_domain_to_cache(
+                port,
+                Some(pattern),
+                &on_demand_data.cache_path,
+                &sni_hostname,
+            )
+            .await;
+
+            // After a reload, leave the hostname to the next
+            // generation, which loads it from the domain cache
+            // or receives the next request for it.
+            if drain.is_cancelled() {
+                break;
+            }
+
+            let acme_config = crate::on_demand::convert_on_demand_config(
+                on_demand_data,
+                sni_hostname.clone(),
+                &shared,
+            )
+            .await;
+
+            configs.write().await.push(acme_config);
+            break;
+        }
+    }
+}
+
+/// Asks the on-demand approval endpoint whether a certificate may be issued
+/// for `sni_hostname`. A denial or an endpoint error is logged and counts as
+/// not allowed.
+async fn is_issuance_allowed(
+    sni_hostname: &str,
+    on_demand_data: &crate::config::AcmeOnDemandConfigData,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> bool {
+    match check_ask_endpoint(
+        sni_hostname,
+        on_demand_data.on_demand_ask.as_deref(),
+        on_demand_data.on_demand_ask_auth.as_deref(),
+        on_demand_data.on_demand_ask_no_verification,
+    )
+    .await
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            emit_log(
+                event_sink,
+                LogLevel::Error,
+                "Certificate issuance denied",
+                &format!(
+                    "The TLS certificate cannot be issued for \"{sni_hostname}\" \
+                    hostname"
+                ),
+                "ferron-tls-acme",
+                vec![(
+                    "tls.sni",
+                    LogAttributeValue::String(sni_hostname.to_string()),
+                )],
+            );
+            false
+        }
+        Err(err) => {
+            emit_log(
+                event_sink,
+                LogLevel::Error,
+                "Ask endpoint error",
+                &format!(
+                    "Error while determining if the TLS certificate \
+                    can be issued for \"{sni_hostname}\" hostname: {err}"
+                ),
+                "ferron-tls-acme",
+                vec![
+                    (
+                        "tls.sni",
+                        LogAttributeValue::String(sni_hostname.to_string()),
+                    ),
+                    ("error.message", LogAttributeValue::String(err.to_string())),
+                ],
+            );
+            false
         }
     }
 }
@@ -1205,19 +1238,13 @@ fn resolve_dns_client_from_config(
     let global_registry = GLOBAL_REGISTRY
         .get()
         .ok_or_else(|| anyhow::anyhow!("DNS provider registry not initialized."))?;
-    // SAFETY: The ProviderRegistry stores provider factories (closures), not
-    // references to any DnsContext. The lifetime on DnsContext is only relevant
-    // during execute(), where the provider borrows the config temporarily.
-    // We transmute the lifetime to 'static so we can call execute with any config block.
-    let dns_registry: Arc<ProviderRegistry<DnsContext<'static>>> = unsafe {
-        std::mem::transmute(
-            global_registry
-                .get_provider_registry::<DnsContext<'_>>()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("DNS provider registry not found for ACME DNS-01 challenge.")
-                })?,
-        )
-    };
+    // Provider registries are keyed by a `'static` context type, so DNS
+    // providers are registered and looked up as `DnsContext<'static>`.
+    let dns_registry: Arc<ProviderRegistry<DnsContext<'static>>> = global_registry
+        .get_provider_registry::<DnsContext<'static>>()
+        .ok_or_else(|| {
+            anyhow::anyhow!("DNS provider registry not found for ACME DNS-01 challenge.")
+        })?;
     let provider = dns_registry.get(&provider_name).ok_or_else(|| {
         anyhow::anyhow!(
             "DNS provider not found for ACME DNS-01 challenge (provider: {provider_name})."
@@ -1225,20 +1252,36 @@ fn resolve_dns_client_from_config(
     })?;
 
     // Execute the provider with the dns block as config to get the client.
-    // SAFETY: The provider only borrows dns_block during execute() and does not
-    // store the reference. The returned Arc<dyn DnsClient> is 'static.
-    let mut dns_ctx: DnsContext<'static> = unsafe {
-        std::mem::transmute::<DnsContext<'_>, DnsContext<'static>>(DnsContext {
-            config: dns_block,
-            client: None,
-        })
+    // The registry only hands out `Provider<DnsContext<'static>>`, so the
+    // borrow of `dns_block` has to be presented as `'static`.
+    // SAFETY: `dns_block` borrows from `config`, which outlives this function
+    // call. The `'static` reference is stored only in `dns_ctx`, which is
+    // dropped before this function returns. `Provider::execute` takes
+    // `&mut DnsContext`, so the reference escapes only if a provider copies
+    // `ctx.config` into something that outlives the call (a static, a spawned
+    // task, or the returned client). The DNS providers in this workspace
+    // (`dns-command`, `dns-stalwartlite`) only read values out of the block
+    // into owned `String`s and numbers, so nothing dangles.
+    #[expect(
+        unsafe_code,
+        reason = "`DnsContext` (types/dns) borrows its config block and the provider registry only stores `DnsContext<'static>`; removing this needs an owned or `Arc` block in `DnsContext`"
+    )]
+    let static_dns_block: &'static ferron_core::config::ServerConfigurationBlock =
+        unsafe { &*std::ptr::from_ref(dns_block) };
+    let mut dns_ctx = DnsContext {
+        config: static_dns_block,
+        client: None,
     };
     provider
         .execute(&mut dns_ctx)
         .map_err(|e| anyhow::anyhow!("Error initializing '{provider_name}' DNS provider: {e}"))?;
-    Ok(Some(dns_ctx.client.ok_or(anyhow::anyhow!(
-        "No DNS client configured for ACME DNS-01 challenge (provider: {provider_name})."
-    ))?))
+    let client = dns_ctx.client.take();
+    drop(dns_ctx);
+    Ok(Some(client.ok_or_else(|| {
+        anyhow::anyhow!(
+            "No DNS client configured for ACME DNS-01 challenge (provider: {provider_name})."
+        )
+    })?))
 }
 
 #[cfg(test)]
@@ -1315,14 +1358,14 @@ mod tests {
         let state = AcmeTaskState::new();
 
         // A previous load attempt left a staging generation behind.
-        let stale = state.staging_generation_for(token());
-        stale.register_challenge_cache_dir(std::path::PathBuf::from("/tmp/stale"));
+        let leftover = state.staging_generation_for(token());
+        leftover.register_challenge_cache_dir(std::path::PathBuf::from("/tmp/stale"));
 
         // The next attempt removed all ACME configuration, so no provider built
         // a staging generation for its token.
         let promoted = state.promote_generation_for(token());
 
-        assert!(!Arc::ptr_eq(&stale, &promoted));
+        assert!(!Arc::ptr_eq(&leftover, &promoted));
         assert!(promoted.configs.blocking_read().is_empty());
         assert!(promoted.on_demand_configs.blocking_read().is_empty());
         assert!(promoted.challenge_cache_dirs.blocking_read().is_empty());

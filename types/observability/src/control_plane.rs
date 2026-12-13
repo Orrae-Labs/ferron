@@ -48,6 +48,7 @@ impl ControlPlaneConfig {
     /// collects all `key "value"` pairs inside it. Also extracts any `span_links`
     /// sub-blocks. Returns `None` when neither the `control_plane` block nor
     /// `metadata` is present.
+    #[must_use]
     pub fn from_block(block: &ferron_core::config::ServerConfigurationBlock) -> Option<Self> {
         let cp_entry = block.directives.get("control_plane")?.first()?;
         let cp_children = cp_entry.children.as_ref()?;
@@ -58,6 +59,7 @@ impl ControlPlaneConfig {
     ///
     /// Uses the most specific (highest priority) `control_plane` directive
     /// across all layers. This implements the precedence: location > host > global.
+    #[must_use]
     pub fn from_layered(config: &LayeredConfiguration) -> Option<Self> {
         let entries = config.get_entries("control_plane", true);
         let entry = entries.first()?;
@@ -92,7 +94,7 @@ impl ControlPlaneConfig {
                     .args
                     .first()
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                 {
                     metadata.insert(key.clone(), value);
                 }
@@ -149,7 +151,7 @@ impl ControlPlaneConfig {
                                     .args
                                     .first()
                                     .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
+                                    .map(std::string::ToString::to_string)
                                 {
                                     attributes.insert(key.clone(), value);
                                 }
@@ -171,11 +173,13 @@ impl ControlPlaneConfig {
     }
 
     /// Returns `true` if there is at least one metadata entry.
+    #[must_use]
     pub fn has_metadata(&self) -> bool {
         !self.metadata.is_empty()
     }
 
     /// Returns `true` if there is at least one span link.
+    #[must_use]
     pub fn has_span_links(&self) -> bool {
         !self.span_links.is_empty()
     }

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -10,7 +12,6 @@ use ferron_core::{config_validator_scoped_key, validate_directive};
 use ferron_observability::{
     AccessVisitor, ApplicationLogFormatterContext, LogFormatterContext, LogLevel,
 };
-use once_cell::sync::Lazy;
 
 // Default Enhanced Combined Log Format pattern
 const DEFAULT_ECLF_PATTERN: &str =
@@ -19,7 +20,7 @@ const DEFAULT_ECLF_PATTERN: &str =
 /// Represents a parsed format token
 #[derive(Debug, Clone, PartialEq)]
 enum FormatToken {
-    /// %field_name - Access log field
+    /// %`field_name` - Access log field
     Field(String),
     /// %{Header-Name}i - Request header
     Header(String),
@@ -128,8 +129,10 @@ impl FormatPattern {
         chars: &mut std::iter::Peekable<std::str::Chars>,
         tokens: &mut Vec<FormatToken>,
     ) {
-        let mut field_name = String::new();
-        field_name.push(chars.next().expect("peeked value must be present"));
+        let Some(first) = chars.next() else {
+            return;
+        };
+        let mut field_name = String::from(first);
         while let Some(&nc) = chars.peek() {
             if nc.is_alphanumeric() || nc == '_' {
                 field_name.push(nc);
@@ -152,17 +155,23 @@ impl FormatPattern {
         for token in &self.tokens {
             match token {
                 FormatToken::Field(name) => {
-                    let value = fields.get(name.as_str()).map(|s| s.as_str()).unwrap_or("-");
+                    let value = fields
+                        .get(name.as_str())
+                        .map_or("-", std::string::String::as_str);
                     output.push_str(value);
                 }
                 FormatToken::ResponseHeader(name) => {
-                    let key = format!("res_header_{}", name.to_ascii_lowercase().replace("-", "_"));
-                    let value = fields.get(key.as_str()).map(|s| s.as_str()).unwrap_or("-");
+                    let key = format!("res_header_{}", name.to_ascii_lowercase().replace('-', "_"));
+                    let value = fields
+                        .get(key.as_str())
+                        .map_or("-", std::string::String::as_str);
                     output.push_str(value);
                 }
                 FormatToken::Header(name) => {
-                    let key = format!("header_{}", name.to_ascii_lowercase().replace("-", "_"));
-                    let value = fields.get(key.as_str()).map(|s| s.as_str()).unwrap_or("-");
+                    let key = format!("header_{}", name.to_ascii_lowercase().replace('-', "_"));
+                    let value = fields
+                        .get(key.as_str())
+                        .map_or("-", std::string::String::as_str);
                     output.push_str(value);
                 }
                 FormatToken::Timestamp(Some(format)) => {
@@ -211,7 +220,7 @@ fn parse_config(
     let enabled_fields: Arc<Vec<String>> = log_config
         .directives
         .get("fields")
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .iter()
                 .flat_map(|entry| entry.args.iter())
@@ -220,7 +229,6 @@ fn parse_config(
                 })
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
         .into();
 
     let pattern = get_or_compile_pattern(&pattern_str);
@@ -228,8 +236,8 @@ fn parse_config(
 }
 
 /// Cache for compiled format patterns to avoid re-parsing
-static PATTERN_CACHE: Lazy<parking_lot::Mutex<HashMap<String, FormatPattern>>> =
-    Lazy::new(|| parking_lot::Mutex::new(HashMap::new()));
+static PATTERN_CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, FormatPattern>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
 fn get_or_compile_pattern(pattern_str: &str) -> FormatPattern {
     let mut cache = PATTERN_CACHE.lock();
@@ -241,7 +249,7 @@ fn get_or_compile_pattern(pattern_str: &str) -> FormatPattern {
     pattern
 }
 
-/// Text visitor that collects fields into a HashMap
+/// Text visitor that collects fields into a `HashMap`
 struct TextVisitor {
     fields: HashMap<String, String>,
     enabled_fields: Arc<Vec<String>>,
@@ -289,7 +297,7 @@ impl AccessVisitor for TextVisitor {
 struct TextFormatObservabilityProvider;
 
 impl Provider<LogFormatterContext> for TextFormatObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "text"
     }
 
@@ -307,22 +315,21 @@ impl Provider<LogFormatterContext> for TextFormatObservabilityProvider {
 
 struct TextFormatApplicationObservabilityProvider;
 
-impl Provider<ApplicationLogFormatterContext<'_>> for TextFormatApplicationObservabilityProvider {
-    fn name(&self) -> &str {
+impl Provider<ApplicationLogFormatterContext> for TextFormatApplicationObservabilityProvider {
+    fn name(&self) -> &'static str {
         "text"
     }
 
     fn execute(
         &self,
-        ctx: &mut ApplicationLogFormatterContext<'_>,
+        ctx: &mut ApplicationLogFormatterContext,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let trace_id_part = ctx
             .log_event
             .trace_context
             .as_ref()
             .and_then(|t| str::from_utf8(&t.trace_id).ok())
-            .map(|tid| format!("[trace={}] ", tid))
-            .unwrap_or_default();
+            .map_or_default(|tid| format!("[trace={tid}] "));
         let line = format!(
             "[{} {}] {}{}",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
@@ -350,7 +357,7 @@ impl ModuleLoader for TextFormatObservabilityModuleLoader {
     ) -> ferron_core::registry::RegistryBuilder {
         registry
             .with_provider::<LogFormatterContext, _>(|| Arc::new(TextFormatObservabilityProvider))
-            .with_provider::<ApplicationLogFormatterContext<'static>, _>(|| {
+            .with_provider::<ApplicationLogFormatterContext, _>(|| {
                 Arc::new(TextFormatApplicationObservabilityProvider)
             })
     }
@@ -552,7 +559,7 @@ mod tests {
 
         let output = pattern.format(&fields, None);
         // Should match format like "2026-04-05 12:34:56"
-        assert!(output.len() == 19); // Fixed length for this format
+        assert_eq!(output.len(), 19); // Fixed length for this format
         assert!(output.contains('-'));
         assert!(output.contains(':'));
     }

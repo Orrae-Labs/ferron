@@ -31,7 +31,7 @@ impl FromStr for HeaderValue {
                 .unwrap_or(0.0)
         });
 
-        Ok(HeaderValue { value, q_value })
+        Ok(Self { value, q_value })
     }
 }
 
@@ -47,6 +47,7 @@ impl FromStr for HeaderValue {
 /// let values = parse_q_value_header("text/html; q=0.8, text/plain; q=0.5");
 /// assert_eq!(values, vec!["text/html", "text/plain"]);
 /// ```
+#[must_use]
 pub fn parse_q_value_header(header: &str) -> Vec<String> {
     let mut values: Vec<HeaderValue> = header
         .split(',')

@@ -9,6 +9,10 @@ use crate::config::AcmeConfig;
 use crate::emit_log;
 
 /// Installs a certified key into the config and optionally saves to disk.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn install_certified_key(
     config: &AcmeConfig,
     certs: Vec<CertificateDer<'static>>,
@@ -38,7 +42,7 @@ pub(crate) async fn install_certified_key(
         ferron_tls::observability::emit_certificate_not_after(
             event_sink,
             "acme",
-            config.domains.first().map(String::as_str).unwrap_or(""),
+            config.domains.first().map_or("", String::as_str),
             leaf,
         );
     }
@@ -56,7 +60,9 @@ pub(crate) async fn install_certified_key(
             ),
             (
                 "ferron.acme.chain_length",
-                ferron_observability::LogAttributeValue::I64(chain_len as i64),
+                ferron_observability::LogAttributeValue::I64(
+                    i64::try_from(chain_len).unwrap_or(i64::MAX),
+                ),
             ),
         ],
     );
@@ -77,86 +83,100 @@ pub(crate) async fn install_certified_key(
         file.flush().await.unwrap_or_default();
 
         if let Some(command) = &config.post_obtain_command {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Info,
-                "ACME post-obtain command started",
-                &format!("Post-obtain command started for {domains}"),
-                "ferron-tls-acme",
-                vec![(
-                    "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains.clone()),
-                )],
-            );
-
-            let Some(parts) = shlex::split(command) else {
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Warn,
-                    "ACME post-obtain command malformed",
-                    &format!("Post-obtain command has malformed quoting for {domains}"),
-                    "ferron-tls-acme",
-                    vec![(
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    )],
-                );
-                return Ok(());
-            };
-
-            if let Some((program, args)) = parts.split_first() {
-                let mut cmd = tokio::process::Command::new(program);
-                for arg in args {
-                    cmd.arg(arg);
-                }
-                cmd.env("FERRON_ACME_DOMAIN", config.domains.join(","))
-                    .env("FERRON_ACME_CERT_PATH", cert_path)
-                    .env("FERRON_ACME_KEY_PATH", key_path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-
-                match cmd.spawn() {
-                    Ok(mut child) => {
-                        let _ = child.wait().await;
-                    }
-                    Err(e) => {
-                        emit_log(
-                            event_sink,
-                            ferron_observability::LogLevel::Warn,
-                            "ACME post-obtain command failed",
-                            &format!("Post-obtain command failed for {domains}: {e}"),
-                            "ferron-tls-acme",
-                            vec![
-                                (
-                                    "ferron.acme.domains",
-                                    ferron_observability::LogAttributeValue::String(
-                                        domains.clone(),
-                                    ),
-                                ),
-                                (
-                                    "error.message",
-                                    ferron_observability::LogAttributeValue::String(e.to_string()),
-                                ),
-                            ],
-                        );
-                    }
-                }
-            } else {
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Warn,
-                    "ACME post-obtain command empty",
-                    &format!("Post-obtain command is empty for {domains}"),
-                    "ferron-tls-acme",
-                    vec![(
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    )],
-                );
-            }
+            run_post_obtain_command(config, command, cert_path, key_path, &domains, event_sink)
+                .await;
         }
     }
 
     Ok(())
+}
+
+/// Runs the configured post-obtain command after the certificate and key were
+/// saved. Failures are logged and never fail the installation.
+async fn run_post_obtain_command(
+    config: &AcmeConfig,
+    command: &str,
+    cert_path: &std::path::Path,
+    key_path: &std::path::Path,
+    domains: &str,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) {
+    emit_log(
+        event_sink,
+        ferron_observability::LogLevel::Info,
+        "ACME post-obtain command started",
+        &format!("Post-obtain command started for {domains}"),
+        "ferron-tls-acme",
+        vec![(
+            "ferron.acme.domains",
+            ferron_observability::LogAttributeValue::String(domains.to_string()),
+        )],
+    );
+
+    let Some(parts) = shlex::split(command) else {
+        emit_log(
+            event_sink,
+            ferron_observability::LogLevel::Warn,
+            "ACME post-obtain command malformed",
+            &format!("Post-obtain command has malformed quoting for {domains}"),
+            "ferron-tls-acme",
+            vec![(
+                "ferron.acme.domains",
+                ferron_observability::LogAttributeValue::String(domains.to_string()),
+            )],
+        );
+        return;
+    };
+
+    if let Some((program, args)) = parts.split_first() {
+        let mut cmd = tokio::process::Command::new(program);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        cmd.env("FERRON_ACME_DOMAIN", config.domains.join(","))
+            .env("FERRON_ACME_CERT_PATH", cert_path)
+            .env("FERRON_ACME_KEY_PATH", key_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                // The post-obtain command's outcome does not affect the installed
+                // certificate; waiting only reaps the child process.
+                let _exit_status = child.wait().await;
+            }
+            Err(e) => {
+                emit_log(
+                    event_sink,
+                    ferron_observability::LogLevel::Warn,
+                    "ACME post-obtain command failed",
+                    &format!("Post-obtain command failed for {domains}: {e}"),
+                    "ferron-tls-acme",
+                    vec![
+                        (
+                            "ferron.acme.domains",
+                            ferron_observability::LogAttributeValue::String(domains.to_string()),
+                        ),
+                        (
+                            "error.message",
+                            ferron_observability::LogAttributeValue::String(e.to_string()),
+                        ),
+                    ],
+                );
+            }
+        }
+    } else {
+        emit_log(
+            event_sink,
+            ferron_observability::LogLevel::Warn,
+            "ACME post-obtain command empty",
+            &format!("Post-obtain command is empty for {domains}"),
+            "ferron-tls-acme",
+            vec![(
+                "ferron.acme.domains",
+                ferron_observability::LogAttributeValue::String(domains.to_string()),
+            )],
+        );
+    }
 }

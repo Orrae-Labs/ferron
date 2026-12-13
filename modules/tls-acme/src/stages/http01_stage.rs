@@ -27,7 +27,7 @@ impl Default for AcmeHttp01ChallengeStage {
 #[async_trait(?Send)]
 impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "acme_http01"
     }
 
@@ -59,24 +59,23 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
             let resolvers = task_state.http_01_resolvers.read().await;
             try_handle_challenge(&path, &resolvers)
         };
-        let key_authorization = match key_authorization {
-            Some(ka) => Some(ka),
-            None => {
-                let token = path
-                    .strip_prefix(crate::challenge::http01::ACME_CHALLENGE_PATH_PREFIX)
-                    .unwrap_or("");
-                let dirs = task_state.active_challenge_cache_dirs().await;
-                let mut found = None;
-                for dir in &dirs {
-                    if let Some(ka) =
-                        crate::challenge_sync::load_http01_challenge_zincio(dir, token).await
-                    {
-                        found = Some(ka);
-                        break;
-                    }
+        let key_authorization = if let Some(ka) = key_authorization {
+            Some(ka)
+        } else {
+            let token = path
+                .strip_prefix(crate::challenge::http01::ACME_CHALLENGE_PATH_PREFIX)
+                .unwrap_or("");
+            let dirs = task_state.active_challenge_cache_dirs().await;
+            let mut found = None;
+            for dir in &dirs {
+                if let Some(ka) =
+                    crate::challenge_sync::load_http01_challenge_zincio(dir, token).await
+                {
+                    found = Some(ka);
+                    break;
                 }
-                found
             }
+            found
         };
 
         if let Some(key_authorization) = key_authorization {
@@ -90,7 +89,11 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
                             .map_err(|e| match e {})
                             .boxed_unsync(),
                     )
-                    .expect("Failed to build ACME challenge response"),
+                    .map_err(|e| {
+                        PipelineError::custom(format!(
+                            "Failed to build ACME challenge response: {e}"
+                        ))
+                    })?,
             ));
             return Ok(false);
         }

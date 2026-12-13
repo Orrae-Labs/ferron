@@ -25,12 +25,13 @@ pub enum AbuseEventType {
 
 impl AbuseEventType {
     /// String representation for observability.
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            AbuseEventType::RateLimitExceeded => "rate_limit_exceeded",
-            AbuseEventType::BruteForceFailure => "brute_force_failure",
-            AbuseEventType::Custom => "custom",
-            AbuseEventType::ErrorRate => "error_rate",
+            Self::RateLimitExceeded => "rate_limit_exceeded",
+            Self::BruteForceFailure => "brute_force_failure",
+            Self::Custom => "custom",
+            Self::ErrorRate => "error_rate",
         }
     }
 }
@@ -46,13 +47,14 @@ pub struct AbuseEvent {
     pub reason: String,
     /// Severity level (0-100, higher = more severe).
     pub severity: u8,
-    /// HTTP status code, if this event is related to a response (e.g., for ErrorRate events).
+    /// HTTP status code, if this event is related to a response (e.g., for `ErrorRate` events).
     pub status_code: Option<u16>,
 }
 
 impl AbuseEvent {
     /// Create a new abuse event.
-    pub fn new(event_type: AbuseEventType, ip: IpAddr, reason: String, severity: u8) -> Self {
+    #[must_use]
+    pub const fn new(event_type: AbuseEventType, ip: IpAddr, reason: String, severity: u8) -> Self {
         Self {
             event_type,
             ip,
@@ -63,7 +65,8 @@ impl AbuseEvent {
     }
 
     /// Create a new abuse event with an associated HTTP status code.
-    pub fn with_status_code(
+    #[must_use]
+    pub const fn with_status_code(
         event_type: AbuseEventType,
         ip: IpAddr,
         reason: String,
@@ -114,7 +117,11 @@ impl<T: AbuseRecorder + ?Sized> AbuseRecorder for std::sync::Arc<T> {
 // Global holder for the shared abuse recorder
 static GLOBAL_ABUSE_RECORDER: OnceLock<Arc<dyn AbuseRecorder>> = OnceLock::new();
 
-/// Set the global abuse recorder. Returns an error if already set.
+/// Set the global abuse recorder.
+///
+/// # Errors
+///
+/// Returns the rejected `recorder` if a global recorder was already set.
 pub fn set_global_abuse_recorder(
     recorder: Arc<dyn AbuseRecorder>,
 ) -> Result<(), Arc<dyn AbuseRecorder>> {

@@ -10,6 +10,8 @@
 //! [`DnsClient`] and a [`Provider<DnsContext>`](ferron_core::providers::Provider)
 //! that initializes the client from configuration.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -57,16 +59,16 @@ pub enum DnsRecordType {
 impl fmt::Display for DnsRecordType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DnsRecordType::A => write!(f, "A"),
-            DnsRecordType::AAAA => write!(f, "AAAA"),
-            DnsRecordType::CNAME => write!(f, "CNAME"),
-            DnsRecordType::TXT => write!(f, "TXT"),
-            DnsRecordType::MX => write!(f, "MX"),
-            DnsRecordType::NS => write!(f, "NS"),
-            DnsRecordType::SRV => write!(f, "SRV"),
-            DnsRecordType::CAA => write!(f, "CAA"),
-            DnsRecordType::TLSA => write!(f, "TLSA"),
-            DnsRecordType::HTTPS => write!(f, "HTTPS"),
+            Self::A => write!(f, "A"),
+            Self::AAAA => write!(f, "AAAA"),
+            Self::CNAME => write!(f, "CNAME"),
+            Self::TXT => write!(f, "TXT"),
+            Self::MX => write!(f, "MX"),
+            Self::NS => write!(f, "NS"),
+            Self::SRV => write!(f, "SRV"),
+            Self::CAA => write!(f, "CAA"),
+            Self::TLSA => write!(f, "TLSA"),
+            Self::HTTPS => write!(f, "HTTPS"),
         }
     }
 }
@@ -76,16 +78,16 @@ impl std::str::FromStr for DnsRecordType {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_uppercase().as_str() {
-            "A" => Ok(DnsRecordType::A),
-            "AAAA" => Ok(DnsRecordType::AAAA),
-            "CNAME" => Ok(DnsRecordType::CNAME),
-            "TXT" => Ok(DnsRecordType::TXT),
-            "MX" => Ok(DnsRecordType::MX),
-            "TLSA" => Ok(DnsRecordType::TLSA),
-            "NS" => Ok(DnsRecordType::NS),
-            "HTTPS" => Ok(DnsRecordType::HTTPS),
-            "SRV" => Ok(DnsRecordType::SRV),
-            "CAA" => Ok(DnsRecordType::CAA),
+            "A" => Ok(Self::A),
+            "AAAA" => Ok(Self::AAAA),
+            "CNAME" => Ok(Self::CNAME),
+            "TXT" => Ok(Self::TXT),
+            "MX" => Ok(Self::MX),
+            "TLSA" => Ok(Self::TLSA),
+            "NS" => Ok(Self::NS),
+            "HTTPS" => Ok(Self::HTTPS),
+            "SRV" => Ok(Self::SRV),
+            "CAA" => Ok(Self::CAA),
             _ => Err(DnsProviderError(format!("unknown DNS record type: {s}"))),
         }
     }
@@ -168,32 +170,32 @@ pub async fn separate_subdomain_from_domain_name(domain_name: &str) -> (String, 
         .split('.')
         .collect();
     let Some(resolver) = system_resolver() else {
-        return ("".to_string(), parts.join("."));
+        return (String::new(), parts.join("."));
     };
 
     for parts_index in 0..parts.len() {
-        if resolver
-            .soa_lookup(format!("{}.", parts[parts_index..].join(".")))
-            .await
-            .is_ok()
-        {
+        let Some((subdomain_parts, domain_parts)) = parts.split_at_checked(parts_index) else {
+            break;
+        };
+        let domain = domain_parts.join(".");
+        if resolver.soa_lookup(format!("{domain}.")).await.is_ok() {
             // SOA record found
-            let subdomain = parts[..parts_index].join(".");
-            let domain = parts[parts_index..].join(".");
-            return (subdomain, domain);
+            return (subdomain_parts.join("."), domain);
         }
     }
 
-    ("".to_string(), parts.join("."))
+    (String::new(), parts.join("."))
 }
 
 /// Builds a resolver from the system configuration, or the default one.
 fn system_resolver() -> Option<hickory_resolver::TokioResolver> {
     hickory_resolver::Resolver::builder_tokio()
-        .unwrap_or(hickory_resolver::Resolver::builder_with_config(
-            hickory_resolver::config::ResolverConfig::default(),
-            hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
-        ))
+        .unwrap_or_else(|_| {
+            hickory_resolver::Resolver::builder_with_config(
+                hickory_resolver::config::ResolverConfig::default(),
+                hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
+            )
+        })
         .build()
         .ok()
 }

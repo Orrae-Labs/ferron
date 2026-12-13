@@ -32,15 +32,16 @@ fn is_hex(s: &str) -> bool {
     s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Parse a `traceparent` header value into TraceContext (without tracestate).
+/// Parse a `traceparent` header value into `TraceContext` (without tracestate).
 #[inline]
+#[must_use]
 pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
     // Expected format: version-traceid-parentid-flags
     let parts: Vec<&str> = s.trim().split('-').collect();
-    if parts.len() != 4 {
+    let [_version, trace_id, parent_id, flags] = parts.as_slice() else {
         return None;
-    }
-    let (_version, trace_id, parent_id, flags) = (parts[0], parts[1], parts[2], parts[3]);
+    };
+    let (trace_id, parent_id, flags) = (*trace_id, *parent_id, *flags);
     if trace_id.len() != 32 || parent_id.len() != 16 || flags.len() != 2 {
         return None;
     }
@@ -60,6 +61,7 @@ pub fn parse_traceparent(s: &str) -> Option<TraceContext> {
 
 /// Generate a new random span ID as 16 lowercase hex characters.
 #[inline]
+#[must_use]
 pub fn generate_span_id() -> String {
     let mut rng = rand::rng();
     let mut span_bytes = [0u8; 8];
@@ -67,8 +69,9 @@ pub fn generate_span_id() -> String {
     hex::encode(span_bytes)
 }
 
-/// Generate a new traceparent TraceContext (version 00) with random ids.
+/// Generate a new traceparent `TraceContext` (version 00) with random ids.
 #[inline]
+#[must_use]
 pub fn generate_traceparent(sampled: bool) -> TraceContext {
     let mut rng = rand::rng();
     let mut trace_bytes = [0u8; 16];
@@ -82,9 +85,10 @@ pub fn generate_traceparent(sampled: bool) -> TraceContext {
     }
 }
 
-/// Format a TraceContext into a traceparent header value.
+/// Format a `TraceContext` into a traceparent header value.
+#[must_use]
 pub fn format_traceparent(tc: &TraceContext) -> String {
-    let flags = if tc.sampled { 1u8 } else { 0u8 };
+    let flags = u8::from(tc.sampled);
     format!("00-{}-{}-{:02x}", tc.trace_id, tc.span_id, flags)
 }
 
@@ -97,8 +101,10 @@ pub fn format_traceparent(tc: &TraceContext) -> String {
 /// Returns `None` when there is nothing to report: probabilities of `1.0` drop
 /// no traces, and anything outside `(0.0, 1.0)` or non-finite is rejected rather
 /// than written as a value a backend would have to guess about.
+#[must_use]
 pub fn format_sampling_tracestate(probability: f64) -> Option<String> {
-    if !(probability > 0.0 && probability < 1.0) || !probability.is_finite() {
+    // NaN fails the range check, and the open range excludes the infinities.
+    if !(probability > 0.0 && probability < 1.0) {
         return None;
     }
     // Render with enough precision to round-trip a typical ratio, then drop
@@ -113,7 +119,7 @@ pub fn format_sampling_tracestate(probability: f64) -> Option<String> {
     Some(format!("ot={rendered}"))
 }
 
-/// Inject trace headers into an http HeaderMap
+/// Inject trace headers into an http `HeaderMap`
 pub fn inject_trace_headers(headers: &mut HeaderMap, tc: &TraceContext) {
     // Sanitize existing traceparent/tracestate/baggage headers before injecting new ones.
     headers.remove("traceparent");
@@ -138,7 +144,7 @@ pub fn inject_trace_headers(headers: &mut HeaderMap, tc: &TraceContext) {
 
 use typemap_rev::TypeMapKey;
 
-/// TypeMap key for storing a [`TraceContext`] in [`HttpContext::extensions`](crate::HttpContext::extensions).
+/// `TypeMap` key for storing a [`TraceContext`] in [`HttpContext::extensions`](crate::HttpContext::extensions).
 pub struct TraceContextKey;
 impl TypeMapKey for TraceContextKey {
     /// The stored value is a [`TraceContext`].
@@ -146,35 +152,31 @@ impl TypeMapKey for TraceContextKey {
 }
 
 /// Convert a request trace context into an observability event trace context.
+///
+/// Returns `None` when the trace or span ID does not have the W3C length.
+#[must_use]
 pub fn to_event_trace_context(
     trace_context: &TraceContext,
-) -> ferron_observability::EventTraceContext {
-    let trace_id: [u8; 32] = trace_context
-        .trace_id
-        .as_bytes()
-        .try_into()
-        .expect("trace_id must be 32 hex chars");
-    let span_id: [u8; 16] = trace_context
-        .span_id
-        .as_bytes()
-        .try_into()
-        .expect("span_id must be 16 hex chars");
+) -> Option<ferron_observability::EventTraceContext> {
+    let trace_id: [u8; 32] = trace_context.trace_id.as_bytes().try_into().ok()?;
+    let span_id: [u8; 16] = trace_context.span_id.as_bytes().try_into().ok()?;
     let baggage = trace_context.baggage.clone();
     let tracestate = trace_context.tracestate.clone();
-    ferron_observability::EventTraceContext {
+    Some(ferron_observability::EventTraceContext {
         trace_id,
         span_id,
         baggage,
         tracestate,
         sampled: Some(trace_context.sampled),
-    }
+    })
 }
 
 /// Return the current request trace context from an HTTP context, if available.
 pub fn current_event_trace_context(
     ctx: &crate::HttpContext,
 ) -> Option<ferron_observability::EventTraceContext> {
-    ctx.get::<TraceContextKey>().map(to_event_trace_context)
+    ctx.get::<TraceContextKey>()
+        .and_then(to_event_trace_context)
 }
 
 #[cfg(test)]

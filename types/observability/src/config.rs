@@ -6,8 +6,12 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-/// Transform alias directives (log, error_log, console_log) into an observability block.
+/// Transform alias directives (log, `error_log`, `console_log`) into an observability block.
 /// Returns None if the alias is disabled (e.g., `log false`).
+///
+/// # Errors
+///
+/// Returns an error when `directive_name` is not a known alias.
 pub fn transform_observability_alias(
     directive_name: &str,
     directive: &ServerConfigurationDirectiveEntry,
@@ -16,9 +20,8 @@ pub fn transform_observability_alias(
     if directive
         .args
         .first()
-        .and_then(|a| a.as_boolean())
-        .map(|b| !b)
-        .unwrap_or(false)
+        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+        .is_some_and(|b| !b)
     {
         return Ok(None);
     }
@@ -26,7 +29,7 @@ pub fn transform_observability_alias(
     let mut directives = directive
         .children
         .as_ref()
-        .map_or(FxHashMap::default(), |ch| ch.directives.as_ref().clone());
+        .map_or_else(FxHashMap::default, |ch| ch.directives.as_ref().clone());
 
     match directive_name {
         "log" => {
@@ -110,9 +113,7 @@ pub fn transform_observability_alias(
             }
         }
         _ => {
-            return Err(
-                format!("Unknown observability alias directive: {}", directive_name).into(),
-            );
+            return Err(format!("Unknown observability alias directive: {directive_name}").into());
         }
     }
 
@@ -126,8 +127,8 @@ pub fn transform_observability_alias(
 /// Known observability alias directive names that can be transformed into observability blocks.
 pub const OBSERVABILITY_ALIAS_DIRECTIVES: &[&str] = &["log", "error_log", "console_log"];
 
-/// Extract observability configuration from a ServerConfigurationBlock.
-/// This processes both explicit `observability` blocks and alias directives (log, error_log, console_log).
+/// Extract observability configuration from a `ServerConfigurationBlock`.
+/// This processes both explicit `observability` blocks and alias directives (log, `error_log`, `console_log`).
 pub struct ObservabilityConfigExtractor<'a> {
     /// The configuration block to extract observability settings from.
     pub config: &'a ServerConfigurationBlock,
@@ -135,12 +136,17 @@ pub struct ObservabilityConfigExtractor<'a> {
 
 impl<'a> ObservabilityConfigExtractor<'a> {
     /// Create a new extractor for the given configuration block.
-    pub fn new(config: &'a ServerConfigurationBlock) -> Self {
+    #[must_use]
+    pub const fn new(config: &'a ServerConfigurationBlock) -> Self {
         Self { config }
     }
 
     /// Get all observability blocks (both explicit and from aliases).
-    /// Returns a vector of transformed ServerConfigurationBlock instances.
+    /// Returns a vector of transformed `ServerConfigurationBlock` instances.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an alias directive cannot be transformed.
     pub fn extract_observability_blocks(
         &self,
     ) -> Result<Vec<ServerConfigurationBlock>, Box<dyn std::error::Error>> {
@@ -152,9 +158,8 @@ impl<'a> ObservabilityConfigExtractor<'a> {
                 if directive
                     .args
                     .first()
-                    .and_then(|a| a.as_boolean())
-                    .map(|b| !b)
-                    .unwrap_or(false)
+                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                    .is_some_and(|b| !b)
                 {
                     continue;
                 }
@@ -186,6 +191,7 @@ impl<'a> ObservabilityConfigExtractor<'a> {
     }
 
     /// Check if any observability configuration is present (explicit or aliases).
+    #[must_use]
     pub fn has_observability(&self) -> bool {
         self.config.directives.contains_key("observability")
             || OBSERVABILITY_ALIAS_DIRECTIVES

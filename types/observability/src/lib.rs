@@ -1,7 +1,7 @@
 //! Observability event types and sinks for Ferron modules.
 //!
 //! This crate defines the common event model used by all observability
-//! backends (console, file, OTLP, Prometheus, StatsD). Modules emit
+//! backends (console, file, OTLP, Prometheus, `StatsD`). Modules emit
 //! events through a [`CompositeEventSink`], which dispatches them to
 //! configured sinks.
 //!
@@ -17,6 +17,8 @@
 //! stored in `HttpContext::events`. To emit
 //! structured log or metric events, construct the appropriate event variant and
 //! call `sink.emit(event)`.
+
+#![forbid(unsafe_code)]
 
 mod access;
 /// W3C Baggage header parsing and key promotion into telemetry attributes.

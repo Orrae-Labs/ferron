@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -31,7 +33,8 @@ static EVENT_SINK: OnceLock<Arc<CompositeEventSink>> = OnceLock::new();
 /// Set the event sink for the `tls-local` module. Call during module
 /// initialization. Multiple calls are ignored; only the first one wins.
 pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
-    let _ = EVENT_SINK.set(event_sink);
+    // Only the first sink is kept; a later call changes nothing.
+    let _first_sink_kept = EVENT_SINK.set(event_sink);
 }
 
 fn event_sink() -> Option<Arc<CompositeEventSink>> {
@@ -64,6 +67,7 @@ pub struct TlsLocalProvider {
 }
 
 impl TlsLocalProvider {
+    #[must_use]
     pub fn new(cache_path: PathBuf) -> Self {
         Self {
             cache: Arc::new(LocalTlsCache::new(cache_path)),
@@ -71,16 +75,15 @@ impl TlsLocalProvider {
     }
 }
 
-impl<'a> Provider<TlsContext<'a>> for TlsLocalProvider {
-    fn name(&self) -> &str {
+impl Provider<TlsContext<'_>> for TlsLocalProvider {
+    fn name(&self) -> &'static str {
         "local"
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
         // Parse TLS configuration from the config block
         // We reuse the standard TlsServerConfig for crypto/mTLS settings
-        let tls_config = TlsServerConfig::from_config(ctx.config)
-            .map_err(|e| std::io::Error::other(format!("Invalid TLS configuration: {e}")))?;
+        let tls_config = TlsServerConfig::from_config(ctx.config);
 
         // Provision the local certificate (CA + leaf)
         let certified_key = provision_local_cert(&self.cache, &ctx.domain, event_sink().as_ref())?;
@@ -100,13 +103,14 @@ impl<'a> Provider<TlsContext<'a>> for TlsLocalProvider {
         }
 
         if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-            config_with_tickets.alpn_protocols = alpn_protocols.clone();
+            config_with_tickets
+                .alpn_protocols
+                .clone_from(alpn_protocols);
         }
 
         // Wrap cert_resolver with OCSP stapler if enabled
         if tls_config.ocsp.enabled {
-            let ocsp_handle = ferron_ocsp::get_service_handle()
-                .expect("OCSP service handle should always be available");
+            let ocsp_handle = ferron_ocsp::get_service_handle();
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
                 Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));

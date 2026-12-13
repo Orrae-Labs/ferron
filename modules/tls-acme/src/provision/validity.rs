@@ -13,7 +13,7 @@ use super::install_certified_key;
 const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
 
 /// Checks if a TLS certificate is still valid (not needing renewal).
-pub fn check_certificate_validity(
+fn check_certificate_validity(
     certificate: &CertificateDer,
     renewal_info: Option<&instant_acme::RenewalInfo>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
@@ -39,11 +39,11 @@ pub fn check_certificate_validity(
                 a.signed_duration_since(b)
             }
         };
-        let time_before_expiration = if let Ok(valid_duration) = valid_duration_delta.to_std() {
-            (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
-        } else {
-            SECONDS_BEFORE_RENEWAL
-        };
+        let time_before_expiration = valid_duration_delta
+            .to_std()
+            .map_or(SECONDS_BEFORE_RENEWAL, |valid_duration| {
+                (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
+            });
         if time_to_expiration >= Duration::from_secs(time_before_expiration) {
             return Ok(true);
         }
@@ -52,8 +52,8 @@ pub fn check_certificate_validity(
 }
 
 /// Checks if the current certificate is valid. If a cached cert is valid, installs it.
-pub async fn check_certificate_validity_or_install_cached(
-    config: &mut AcmeConfig,
+pub(super) async fn check_certificate_validity_or_install_cached(
+    config: &AcmeConfig,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     // Check if currently loaded cert is still valid
@@ -199,93 +199,92 @@ fn get_raw_x509_serial(x509_cert_der: &[u8]) -> Vec<u8> {
     // So we parse: outer SEQUENCE -> inner TBSCertificate SEQUENCE -> optional
     // [0] version -> INTEGER serialNumber. We return the INTEGER value bytes.
 
-    fn parse_length(data: &[u8]) -> Option<(usize, usize)> {
-        if data.is_empty() {
+    raw_x509_serial(x509_cert_der).map_or_default(<[u8]>::to_vec)
+}
+
+/// Returns the content bytes of the serialNumber INTEGER, or `None` when the
+/// DER does not have the expected shape.
+fn raw_x509_serial(x509_cert_der: &[u8]) -> Option<&[u8]> {
+    // Outer Certificate SEQUENCE (tag 0x30)
+    let (certificate, _) = read_der_tlv(x509_cert_der, 0x30)?;
+    // TBSCertificate SEQUENCE (tag 0x30), first element of Certificate
+    let (tbs, _) = read_der_tlv(certificate, 0x30)?;
+    // Optional [0] EXPLICIT version (tag 0xA0, constructed)
+    let after_version = if tbs.first() == Some(&0xA0) {
+        read_der_tlv(tbs, 0xA0)?.1
+    } else {
+        tbs
+    };
+    // serialNumber INTEGER (tag 0x02). Return the value bytes (without tag
+    // and length), preserving the exact encoding including any leading 0x00
+    // for positive integers.
+    let (serial, _) = read_der_tlv(after_version, 0x02)?;
+    Some(serial)
+}
+
+/// Reads one DER TLV with the expected `tag` from the start of `data`.
+///
+/// Returns `(content, rest)`, or `None` when the tag differs, the length is
+/// malformed (indefinite, or more than 4 length bytes), or the content runs
+/// past the end of `data`.
+fn read_der_tlv(data: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&found_tag, after_tag) = data.split_first()?;
+    if found_tag != tag {
+        return None;
+    }
+    let (&first, after_first) = after_tag.split_first()?;
+    let (len, after_len) = if first & 0x80 == 0 {
+        // Short form
+        (usize::from(first), after_first)
+    } else {
+        let num_bytes = usize::from(first & 0x7F);
+        // 0 means indefinite length, not allowed in DER
+        if num_bytes == 0 || num_bytes > 4 {
             return None;
         }
-        let first = data[0];
-        if first & 0x80 == 0 {
-            // Short form
-            Some((first as usize, 1))
-        } else {
-            let num_bytes = (first & 0x7F) as usize;
-            // 0 means indefinite length, not allowed in DER
-            if num_bytes == 0 || num_bytes > 4 {
-                return None;
-            }
-            if data.len() < 1 + num_bytes {
-                return None;
-            }
-            let mut len = 0usize;
-            for &b in &data[1..1 + num_bytes] {
-                len = (len << 8) | b as usize;
-            }
-            Some((len, 1 + num_bytes))
+        let (len_bytes, after_len) = after_first.split_at_checked(num_bytes)?;
+        let len = len_bytes
+            .iter()
+            .fold(0usize, |len, &b| (len << 8) | usize::from(b));
+        (len, after_len)
+    };
+    after_len.split_at_checked(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Self-signed certificate DER with the given serial number bytes.
+    fn cert_with_serial(serial: &[u8]) -> Vec<u8> {
+        let mut params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
+        params.serial_number = Some(rcgen::SerialNumber::from_slice(serial));
+        let key_pair = rcgen::KeyPair::generate().unwrap();
+        params.self_signed(&key_pair).unwrap().der().to_vec()
+    }
+
+    // Requirement (RFC 9773 section 4.1): the ARI certificate ID uses the DER
+    // serial number value bytes, without tag and length.
+    #[test]
+    fn raw_serial_is_the_integer_value_bytes() {
+        let der = cert_with_serial(&[0x01, 0x02, 0x03]);
+        assert_eq!(get_raw_x509_serial(&der), vec![0x01, 0x02, 0x03]);
+    }
+
+    // A serial with the high bit set keeps its leading 0x00 sign byte.
+    #[test]
+    fn raw_serial_keeps_the_sign_byte() {
+        let der = cert_with_serial(&[0x00, 0x80, 0x01]);
+        assert_eq!(get_raw_x509_serial(&der), vec![0x00, 0x80, 0x01]);
+    }
+
+    #[test]
+    fn raw_serial_of_malformed_der_is_empty() {
+        let der = cert_with_serial(&[0x01, 0x02, 0x03]);
+        // Every truncation cuts the certificate SEQUENCE short.
+        for len in 0..der.len() {
+            assert_eq!(get_raw_x509_serial(&der[..len]), Vec::<u8>::new());
         }
+        assert_eq!(get_raw_x509_serial(&[0x02, 0x01, 0x05]), Vec::<u8>::new());
     }
-
-    let mut pos = 0usize;
-
-    // Outer Certificate SEQUENCE (tag 0x30)
-    if x509_cert_der.get(pos) != Some(&0x30) {
-        return vec![];
-    }
-    pos += 1;
-    let (outer_len, outer_len_bytes) = match parse_length(&x509_cert_der[pos..]) {
-        Some(v) => v,
-        None => return vec![],
-    };
-    pos += outer_len_bytes;
-    let outer_end = pos + outer_len;
-    if outer_end > x509_cert_der.len() {
-        return vec![];
-    }
-
-    // TBSCertificate SEQUENCE (tag 0x30), first element of Certificate
-    if x509_cert_der.get(pos) != Some(&0x30) {
-        return vec![];
-    }
-    pos += 1;
-    let (tbs_len, tbs_len_bytes) = match parse_length(&x509_cert_der[pos..]) {
-        Some(v) => v,
-        None => return vec![],
-    };
-    pos += tbs_len_bytes;
-    let tbs_start = pos;
-    let tbs_end = tbs_start + tbs_len;
-    if tbs_end > x509_cert_der.len() || tbs_end > outer_end {
-        return vec![];
-    }
-
-    // Optional [0] EXPLICIT version (tag 0xA0, constructed)
-    if pos < tbs_end && x509_cert_der[pos] == 0xA0 {
-        pos += 1;
-        let (v_len, v_len_bytes) = match parse_length(&x509_cert_der[pos..]) {
-            Some(v) => v,
-            None => return vec![],
-        };
-        pos += v_len_bytes;
-        if pos + v_len > tbs_end {
-            return vec![];
-        }
-        pos += v_len;
-    }
-
-    // serialNumber INTEGER (tag 0x02)
-    if pos >= tbs_end || x509_cert_der[pos] != 0x02 {
-        return vec![];
-    }
-    pos += 1;
-    let (serial_len, serial_len_bytes) = match parse_length(&x509_cert_der[pos..]) {
-        Some(v) => v,
-        None => return vec![],
-    };
-    pos += serial_len_bytes;
-    if pos + serial_len > tbs_end {
-        return vec![];
-    }
-
-    // Return the INTEGER value bytes (without tag and length), preserving
-    // the exact encoding including any leading 0x00 for positive integers.
-    x509_cert_der[pos..pos + serial_len].to_vec()
 }

@@ -33,7 +33,7 @@ pub async fn execute_pipeline_stages(
         request_span_key.map(|_| super::observability::next_span_key("pipeline"));
     let log_trace_context = ctx
         .get::<trace_context::TraceContextKey>()
-        .map(trace_context::to_event_trace_context);
+        .and_then(trace_context::to_event_trace_context);
 
     // Remove the base URL if path segments were matched
     if !path_segments.is_empty() {

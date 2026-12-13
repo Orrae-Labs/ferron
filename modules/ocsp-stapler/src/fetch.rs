@@ -19,12 +19,20 @@ use rasn_pkix::AlgorithmIdentifier;
 use rustls_pki_types::CertificateDer;
 
 /// Convenience alias for the configured HTTPS client used for OCSP requests.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) type OcspHttpClient = Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     Full<Bytes>,
 >;
 
 /// Build an `HttpsConnector` with native certificate store and webpki-roots fallback.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn build_https_connector() -> Result<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     std::io::Error,
@@ -126,6 +134,10 @@ fn ocsp_hash_oid(use_sha256: bool) -> ObjectIdentifier {
     }
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn fetch_ocsp_response(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
@@ -157,12 +169,9 @@ async fn fetch_ocsp_response_inner(
     chain: &[CertificateDer<'_>],
     use_sha256: bool,
 ) -> anyhow::Result<Option<(Vec<u8>, SystemTime, Option<rasn_ocsp::CertStatus>)>> {
-    if chain.len() < 2 {
+    let [leaf, issuer, ..] = chain else {
         return Ok(None);
-    }
-
-    let leaf = &chain[0];
-    let issuer = &chain[1];
+    };
 
     let leaf_cert = rasn::der::decode::<rasn_pkix::Certificate>(leaf)
         .map_err(|e| anyhow::anyhow!("Failed to parse leaf cert: {e}"))?;
@@ -237,10 +246,7 @@ async fn fetch_ocsp_response_inner(
         let margin = validity / 4 + Duration::from_secs(random_range(0..=300));
         // Refresh a bit before expiry to avoid serving a stale response.
         nu = nu.checked_sub(margin).unwrap_or(nu);
-        min_next_update = Some(match min_next_update {
-            Some(min) => nu.min(min),
-            None => nu,
-        });
+        min_next_update = Some(min_next_update.map_or(nu, |min| nu.min(min)));
         cert_status = Some(single_res.cert_status);
     }
 
@@ -262,7 +268,14 @@ fn extract_ocsp_url(cert: &rasn_pkix::Certificate) -> Option<String> {
                     rasn_pkix::GeneralName::Uri(uri) => {
                         Some(uri.to_string())
                     },
-                    _ => None
+                    rasn_pkix::GeneralName::OtherName(_)
+                    | rasn_pkix::GeneralName::Rfc822Name(_)
+                    | rasn_pkix::GeneralName::DnsName(_)
+                    | rasn_pkix::GeneralName::X400Address(_)
+                    | rasn_pkix::GeneralName::DirectoryName(_)
+                    | rasn_pkix::GeneralName::EdiPartyName(_)
+                    | rasn_pkix::GeneralName::IpAddress(_)
+                    | rasn_pkix::GeneralName::RegisteredId(_) => None
                 }
             })
         } else {

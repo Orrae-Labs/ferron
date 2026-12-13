@@ -15,6 +15,8 @@
 //! for a specific host. The resolver is called during the TLS handshake to
 //! obtain the `rustls::ServerConfig`.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};

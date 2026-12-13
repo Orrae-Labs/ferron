@@ -10,7 +10,9 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::cache::{get_hostname_cache_key, AcmeCache};
-use crate::config::{build_rustls_client_config, AcmeConfig, AcmeOnDemandConfigData};
+use crate::config::{
+    build_rustls_client_config, AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles,
+};
 use crate::resolver::AcmeResolver;
 
 /// Reads cached domains for an on-demand config.
@@ -22,10 +24,12 @@ pub async fn get_cached_domains(
     if let Some(ref pathbuf) = cache_path {
         let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
         let hostname_cache = AcmeCache::File(pathbuf.clone());
-        match hostname_cache.get(&hostname_cache_key).await {
-            Some(data) => serde_json::from_slice(&data).unwrap_or_default(),
-            None => Vec::new(),
-        }
+        hostname_cache
+            .get(&hostname_cache_key)
+            .await
+            .map_or_else(Vec::new, |data| {
+                serde_json::from_slice(&data).unwrap_or_default()
+            })
     } else {
         Vec::new()
     }
@@ -37,6 +41,12 @@ pub async fn get_cached_domains(
 /// concurrent nodes appending different domains to the same `hostname_*` file
 /// don't lose each other's updates. Re-reads under the lock and dedupes, so
 /// retries and duplicate requests can't grow the file unboundedly.
+///
+/// # Errors
+///
+/// Returns an error when the updated domain list cannot be serialized or
+/// written to the cache. Failing to take the lock is not an error: the append
+/// then proceeds without it.
 pub async fn add_domain_to_cache(
     port: u16,
     sni_hostname: Option<&str>,
@@ -64,10 +74,12 @@ pub async fn add_domain_to_cache(
     };
 
     let hostname_cache = AcmeCache::File(pathbuf.clone());
-    let mut cached_domains: Vec<String> = match hostname_cache.get(&hostname_cache_key).await {
-        Some(data) => serde_json::from_slice(&data).unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let mut cached_domains: Vec<String> = hostname_cache
+        .get(&hostname_cache_key)
+        .await
+        .map_or_else(Vec::new, |data| {
+            serde_json::from_slice(&data).unwrap_or_default()
+        });
     if !cached_domains.iter().any(|d| d == domain) {
         cached_domains.push(domain.to_string());
         let data = serde_json::to_vec(&cached_domains)?;
@@ -82,11 +94,11 @@ pub async fn add_domain_to_cache(
 
 /// Resolves cache paths for on-demand config conversion.
 fn resolve_cache_paths(
-    cache_path: &Option<PathBuf>,
+    cache_path: Option<&PathBuf>,
     port: u16,
     sni_hostname: &str,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    if let Some(mut pathbuf) = cache_path.clone() {
+    cache_path.cloned().map_or((None, None), |mut pathbuf| {
         let base_pathbuf = pathbuf.clone();
         let append_hash = base64::Engine::encode(
             &base64::engine::general_purpose::URL_SAFE_NO_PAD,
@@ -94,22 +106,23 @@ fn resolve_cache_paths(
         );
         pathbuf.push(append_hash);
         (Some(base_pathbuf), Some(pathbuf))
-    } else {
-        (None, None)
-    }
+    })
 }
 
 /// Converts an `AcmeOnDemandConfigData` into an `AcmeConfig` for a specific hostname.
 pub async fn convert_on_demand_config(
     data: &AcmeOnDemandConfigData,
     sni_hostname: String,
-    memory_acme_account_cache_data: Arc<RwLock<HashMap<String, Vec<u8>>>>,
-    sni_resolver_lock: &crate::config::SniResolverLock,
-    tls_alpn_01_resolver_lock: &Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>,
-    http_01_resolver_lock: &Arc<RwLock<Vec<crate::challenge::Http01DataLock>>>,
+    shared: &AcmeSharedHandles,
 ) -> AcmeConfig {
+    let AcmeSharedHandles {
+        memory_account_cache: memory_acme_account_cache_data,
+        sni_resolver_lock,
+        tls_alpn_01_resolvers: tls_alpn_01_resolver_lock,
+        http_01_resolvers: http_01_resolver_lock,
+    } = shared;
     let (account_cache_path, cert_cache_path) =
-        resolve_cache_paths(&data.cache_path, data.port, &sni_hostname);
+        resolve_cache_paths(data.cache_path.as_ref(), data.port, &sni_hostname);
 
     let certified_key_lock = Arc::new(RwLock::new(None));
     let tls_alpn_01_data_lock = Arc::new(RwLock::new(None));
@@ -138,7 +151,10 @@ pub async fn convert_on_demand_config(
                 .await
                 .push(http_01_data_lock.clone());
         }
-        _ => {}
+        instant_acme::ChallengeType::Dns01
+        | instant_acme::ChallengeType::DeviceAttest01
+        | instant_acme::ChallengeType::Unknown(_)
+        | _ => {}
     }
 
     AcmeConfig {
@@ -150,16 +166,14 @@ pub async fn convert_on_demand_config(
         eab_key: data.eab_key.clone(),
         profile: data.profile.clone(),
         provider_list: data.provider_list.clone(),
-        account_cache: if let Some(ref account_cache_path) = account_cache_path {
-            AcmeCache::File(account_cache_path.clone())
-        } else {
-            AcmeCache::Memory(memory_acme_account_cache_data.clone())
-        },
-        certificate_cache: if let Some(ref cert_cache_path) = cert_cache_path {
-            AcmeCache::File(cert_cache_path.clone())
-        } else {
-            AcmeCache::Memory(Arc::new(RwLock::new(HashMap::new())))
-        },
+        account_cache: account_cache_path.as_ref().map_or_else(
+            || AcmeCache::Memory(memory_acme_account_cache_data.clone()),
+            |account_cache_path| AcmeCache::File(account_cache_path.clone()),
+        ),
+        certificate_cache: cert_cache_path.as_ref().map_or_else(
+            || AcmeCache::Memory(Arc::new(RwLock::new(HashMap::new()))),
+            |cert_cache_path| AcmeCache::File(cert_cache_path.clone()),
+        ),
         certified_key_lock,
         tls_alpn_01_data_lock,
         http_01_data_lock,
@@ -179,6 +193,7 @@ pub type OnDemandRequest = (String, u16); // (sni_hostname, port)
 
 /// Simple hostname pattern matching.
 /// Supports exact match and wildcard patterns (e.g. `*.example.com`).
+#[must_use]
 pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
     if pattern == hostname {
         return true;
@@ -193,6 +208,13 @@ pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
     false
 }
 
+/// Asks the on-demand approval endpoint whether a certificate may be issued
+/// for `domain`. Returns `Ok(true)` when no endpoint is configured.
+///
+/// # Errors
+///
+/// Returns an error when the endpoint URL is invalid, the HTTPS client
+/// configuration cannot be built, or the request fails.
 pub async fn check_ask_endpoint(
     domain: &str,
     on_demand_ask: Option<&str>,
@@ -205,17 +227,17 @@ pub async fn check_ask_endpoint(
     };
     let on_demand_tls_ask_endpoint = on_demand_ask.parse::<hyper::Uri>()?;
     let mut url_parts = on_demand_tls_ask_endpoint.into_parts();
-    let path_and_query_str = if let Some(path_and_query) = url_parts.path_and_query {
-        let query = path_and_query.query();
-        let query = if let Some(query) = query {
-            format!("{}&domain={}", query, urlencoding::encode(domain))
-        } else {
-            format!("domain={}", urlencoding::encode(domain))
-        };
-        format!("{}?{}", path_and_query.path(), query)
-    } else {
-        format!("/?domain={}", urlencoding::encode(domain))
-    };
+    let path_and_query_str = url_parts.path_and_query.map_or_else(
+        || format!("/?domain={}", urlencoding::encode(domain)),
+        |path_and_query| {
+            let query = path_and_query.query();
+            let query = query.map_or_else(
+                || format!("domain={}", urlencoding::encode(domain)),
+                |query| format!("{}&domain={}", query, urlencoding::encode(domain)),
+            );
+            format!("{}?{}", path_and_query.path(), query)
+        },
+    );
 
     url_parts.path_and_query = Some(match path_and_query_str.parse() {
         Ok(parsed) => parsed,

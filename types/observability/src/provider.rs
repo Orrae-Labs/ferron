@@ -25,6 +25,7 @@ impl ObservabilityContext {
     ///
     /// The `sink` and `control_plane_metadata` fields are left unset
     /// and should be populated by the provider during `execute`.
+    #[must_use]
     pub fn new(log_config: Arc<ServerConfigurationBlock>) -> Self {
         Self {
             log_config,
@@ -53,9 +54,10 @@ pub struct LogFormatterContext {
 /// A formatter receives a [`LogEvent`] and the configuration block,
 /// then sets [`output`](ApplicationLogFormatterContext::output) to the
 /// formatted log line.
-pub struct ApplicationLogFormatterContext<'a> {
-    /// The application log event to format.
-    pub log_event: &'a LogEvent,
+pub struct ApplicationLogFormatterContext {
+    /// The application log event to format. Owned, because the provider
+    /// registry needs a `'static` context type.
+    pub log_event: LogEvent,
     /// The observability configuration block.
     pub log_config: Arc<ServerConfigurationBlock>,
     /// The formatted output. Set this in the formatter.

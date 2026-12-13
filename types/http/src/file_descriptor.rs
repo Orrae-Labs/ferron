@@ -10,10 +10,12 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{self, Seek};
+use std::io;
+#[cfg(windows)]
+use std::io::Seek;
 use std::ops::Deref;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -38,21 +40,22 @@ pub enum SymlinkMode {
 }
 
 impl SymlinkMode {
+    /// # Errors
+    ///
+    /// Returns an error for a string other than `if_not_owner`.
     #[inline]
     pub fn from_config_value(value: &ServerConfigurationValue) -> Result<Self, String> {
-        if let Some(b) = value.as_boolean() {
-            Ok(if b { SymlinkMode::On } else { SymlinkMode::Off })
-        } else if let Some(value) = value.as_string_with_interpolations(&HashMap::new()) {
-            match value.to_lowercase().as_str() {
-                "if_not_owner" => Ok(SymlinkMode::IfNotOwner),
-                _ => Err(format!(
-                    "invalid disable_symlinks value: \
-                     '{}'. Expected 'false', 'true', or 'if_not_owner'",
-                    value.as_str()
-                )),
-            }
-        } else {
-            Ok(SymlinkMode::On)
+        match (
+            value.as_boolean(),
+            value.as_string_with_interpolations(&HashMap::new()),
+        ) {
+            (Some(true), _) | (None, None) => Ok(Self::On),
+            (Some(false), _) => Ok(Self::Off),
+            (None, Some(text)) if text.eq_ignore_ascii_case("if_not_owner") => Ok(Self::IfNotOwner),
+            (None, Some(text)) => Err(format!(
+                "invalid disable_symlinks value: \
+                 '{text}'. Expected 'false', 'true', or 'if_not_owner'"
+            )),
         }
     }
 }
@@ -89,7 +92,7 @@ struct FdPool {
 
 impl FdPool {
     #[inline]
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
         }
@@ -130,8 +133,16 @@ impl Default for FdPool {
     }
 }
 
+/// A copy of an I/O error, keeping the OS error code when there is one.
+fn clone_io_error(error: &io::Error) -> io::Error {
+    error.raw_os_error().map_or_else(
+        || io::Error::new(error.kind(), error.to_string()),
+        io::Error::from_raw_os_error,
+    )
+}
+
 thread_local! {
-    static FD_REUSE_CACHE: RefCell<FdPool> = RefCell::new(FdPool::new());
+    static FD_REUSE_CACHE: RefCell<FdPool> = const { RefCell::new(FdPool::new()) };
 }
 
 /// A file handle that is reused from a per-thread pool.
@@ -149,13 +160,30 @@ pub struct ReusedFile {
 
 impl ReusedFile {
     /// Open a file, reusing a pooled handle if available.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from opening the file, or a forbidden symlink.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+    )]
     pub async fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::open_with_symlink_mode(path, Path::new(""), SymlinkMode::Off).await
     }
 
     /// Open a file, reusing a pooled handle if available, with symlink mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from opening the file, or a forbidden symlink. A
+    /// recent failure for the same path is returned from the cache.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+    )]
     pub async fn open_with_symlink_mode(
         path: impl AsRef<Path>,
         root_path: impl AsRef<Path>,
@@ -167,13 +195,7 @@ impl ReusedFile {
             let ent = cache.entries.get_mut(&path_key)?;
             let err = ent.error.as_ref()?;
             if err.pooled_at.elapsed() < FD_CACHE_TTL {
-                let e = &err.error;
-                let e2 = if let Some(e) = e.raw_os_error() {
-                    std::io::Error::from_raw_os_error(e)
-                } else {
-                    std::io::Error::new(e.kind(), e.to_string())
-                };
-                Some(e2)
+                Some(clone_io_error(&err.error))
             } else {
                 ent.error = None;
                 None
@@ -229,11 +251,7 @@ impl ReusedFile {
         {
             Ok(file) => file,
             Err(e) => {
-                let e2 = if let Some(e) = e.raw_os_error() {
-                    std::io::Error::from_raw_os_error(e)
-                } else {
-                    std::io::Error::new(e.kind(), e.to_string())
-                };
+                let e2 = clone_io_error(&e);
                 FD_REUSE_CACHE.with(|c| {
                     let mut cache = c.borrow_mut();
                     let path_key = (path.as_ref().to_path_buf(), symlink_mode);
@@ -256,6 +274,10 @@ impl ReusedFile {
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio files belong to one thread-per-core runtime and never move between threads"
+    )]
     async fn open_with_symlink_mode_nocache(
         path: &Path,
         root: &Path,
@@ -263,44 +285,9 @@ impl ReusedFile {
     ) -> io::Result<zincio::fs::File> {
         check_symlinks_in_path(path, root, mode).await?;
 
-        #[allow(unused_mut)]
-        let mut file_result = zincio::fs::File::open(path).await;
-
+        let file_result = zincio::fs::File::open(path).await;
         #[cfg(windows)]
-        if file_result
-            .as_ref()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-        {
-            // On Windows, zincio::fs::File::open is basically equivalent to std::fs::File::open
-            // The reason why there's custom logic is that zincio::fs::File would be permission
-            // denied when done on a directory.
-
-            let filename_hstring = windows::core::HSTRING::from(path);
-            // SAFETY: correct parameters (?) for opening a directory with CreateFileW
-            let h_dir_result = unsafe {
-                windows::Win32::Storage::FileSystem::CreateFileW(
-                    &filename_hstring,
-                    windows::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY.0,
-                    windows::Win32::Storage::FileSystem::FILE_SHARE_READ
-                        | windows::Win32::Storage::FileSystem::FILE_SHARE_WRITE
-                        | windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
-                    None,
-                    windows::Win32::Storage::FileSystem::OPEN_EXISTING,
-                    windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
-                    None,
-                )
-            };
-            if let Ok(h_dir) = h_dir_result {
-                use std::os::windows::io::FromRawHandle;
-
-                // SAFETY: h_dir.0 is a valid just-opened handle.
-                let std_file = unsafe { std::fs::File::from_raw_handle(h_dir.0) };
-                // Directory handles can be used with IOCP
-                // (and zincio::fs::File on Windows would use IOCP as well)
-                file_result = zincio::fs::File::from_std(std_file);
-            }
-        }
-
+        let file_result = open_directory_fallback(path, file_result);
         file_result
     }
 
@@ -330,40 +317,36 @@ impl ReusedFile {
     /// On Linux, this uses `statx` with `AT_EMPTY_PATH`, which retrieves
     /// metadata from the open file descriptor without following the path.
     /// This mitigates TOCTOU vulnerabilities.
+    ///
+    /// # Errors
+    ///
+    /// Returns a copy of the error from reading the metadata at open time.
     #[inline]
     pub fn metadata(&self) -> io::Result<zincio::fs::Metadata> {
-        self.metadata
-            .as_ref()
-            .map_err(|e| {
-                if let Some(e) = e.raw_os_error() {
-                    std::io::Error::from_raw_os_error(e)
-                } else {
-                    std::io::Error::new(e.kind(), e.to_string())
-                }
-            })
-            .cloned()
+        self.metadata.as_ref().map_err(clone_io_error).cloned()
     }
 
     /// Check if the inner file handle is present.
     #[inline]
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
         self.inner.is_some()
     }
 
     /// Get the symlink mode for this reused file.
     #[inline]
-    pub fn symlink_mode(&self) -> SymlinkMode {
+    #[must_use]
+    pub const fn symlink_mode(&self) -> SymlinkMode {
         self.symlink_mode
     }
 
     /// Marks the file as not needing to be rewound after reading.
     ///
-    /// # Safety
-    ///
-    /// The user needs to make sure that the file operations don't move the file pointer.
-    /// For example, pread will not move the file pointer, but read will move it.
+    /// Call this only when the file operations do not move the file pointer.
+    /// For example, pread does not move it, but read does. Otherwise the next
+    /// user of the pooled handle starts at the wrong offset.
     #[inline]
-    pub unsafe fn dont_rewind(&mut self) {
+    pub const fn dont_rewind(&mut self) {
         self.dont_rewind = true;
     }
 }
@@ -372,6 +355,10 @@ impl Deref for ReusedFile {
     type Target = zincio::fs::File;
 
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "`inner` is Some from construction until Drop takes it"
+    )]
     fn deref(&self) -> &Self::Target {
         self.inner.as_ref().expect("invalid reused file state")
     }
@@ -380,6 +367,10 @@ impl Deref for ReusedFile {
 #[cfg(unix)]
 impl AsRawFd for ReusedFile {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "`inner` is Some from construction until Drop takes it"
+    )]
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.inner
             .as_ref()
@@ -391,6 +382,10 @@ impl AsRawFd for ReusedFile {
 #[cfg(windows)]
 impl std::os::windows::io::AsRawHandle for ReusedFile {
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "`inner` is Some from construction until Drop takes it"
+    )]
     fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
         self.inner
             .as_ref()
@@ -413,18 +408,24 @@ impl Drop for ReusedFile {
                 // without closing the underlying fd.
                 #[cfg(unix)]
                 {
-                    let fd = inner.as_raw_fd();
-                    let mut std_inner = unsafe { std::fs::File::from_raw_fd(fd) };
-                    let _ = std_inner.rewind();
-                    let _ = std_inner.into_raw_fd();
+                    // A failed rewind leaves the offset where it was; the next
+                    // user reads with pread or seeks first, so nothing is lost.
+                    let _rewind_failure_is_harmless =
+                        nix::unistd::lseek(&inner, 0, nix::unistd::Whence::SeekSet);
                 }
                 #[cfg(windows)]
                 {
                     use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
                     let handle = inner.as_raw_handle();
+                    // SAFETY: `handle` belongs to `inner`, which outlives
+                    // `std_inner`; `into_raw_handle` gives it back unclosed.
+                    #[expect(
+                        unsafe_code,
+                        reason = "zincio's Windows File exposes only a raw handle; there is no safe borrow to seek through"
+                    )]
                     let mut std_inner = unsafe { std::fs::File::from_raw_handle(handle) };
-                    let _ = std_inner.rewind();
-                    let _ = std_inner.into_raw_handle();
+                    let _rewind_failure_is_harmless = std_inner.rewind();
+                    let _handle_stays_owned_by_inner = std_inner.into_raw_handle();
                 }
             }
 
@@ -435,8 +436,62 @@ impl Drop for ReusedFile {
     }
 }
 
+/// On Windows, `zincio::fs::File::open` is basically `std::fs::File::open`,
+/// which is denied for a directory. Retry with `CreateFileW` and
+/// `FILE_FLAG_BACKUP_SEMANTICS`, which can open one.
+#[cfg(windows)]
+fn open_directory_fallback(
+    path: &Path,
+    file_result: io::Result<zincio::fs::File>,
+) -> io::Result<zincio::fs::File> {
+    if file_result
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        // On Windows, zincio::fs::File::open is basically equivalent to std::fs::File::open
+        // The reason why there's custom logic is that zincio::fs::File would be permission
+        // denied when done on a directory.
+
+        let filename_hstring = windows::core::HSTRING::from(path);
+        // SAFETY: `filename_hstring` is a valid NUL-terminated path that
+        // outlives the call; the remaining arguments are plain flags.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        let h_dir_result = unsafe {
+            windows::Win32::Storage::FileSystem::CreateFileW(
+                &filename_hstring,
+                windows::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY.0,
+                windows::Win32::Storage::FileSystem::FILE_SHARE_READ
+                    | windows::Win32::Storage::FileSystem::FILE_SHARE_WRITE
+                    | windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
+                None,
+                windows::Win32::Storage::FileSystem::OPEN_EXISTING,
+                windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+        };
+        if let Ok(h_dir) = h_dir_result {
+            use std::os::windows::io::FromRawHandle;
+
+            // SAFETY: h_dir.0 is a valid just-opened handle that nothing else owns.
+            #[expect(
+                unsafe_code,
+                reason = "CreateFileW returns a raw handle; taking ownership has no safe form"
+            )]
+            let std_file = unsafe { std::fs::File::from_raw_handle(h_dir.0) };
+            // Directory handles can be used with IOCP
+            // (and zincio::fs::File on Windows would use IOCP as well)
+            return zincio::fs::File::from_std(std_file);
+        }
+    }
+    file_result
+}
+
 /// Check for symlinks in the path traversal chain (if enabled).
 /// Returns an error if a forbidden symlink is found.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> io::Result<()> {
     if mode == SymlinkMode::Off {
         return Ok(());
@@ -467,10 +522,9 @@ async fn check_symlinks_in_path(path: &Path, root: &Path, mode: SymlinkMode) -> 
                         // Based on NGINX disable_symlinks if_not_owner (UID comparison basically)
                         #[cfg(unix)]
                         {
-                            let mut same_owner = false;
-                            if let Ok(canonical_metadata) = zincio::fs::metadata(&current).await {
-                                same_owner = metadata.uid() == canonical_metadata.uid();
-                            }
+                            let same_owner = zincio::fs::metadata(&current)
+                                .await
+                                .is_ok_and(|canonical| metadata.uid() == canonical.uid());
                             if !same_owner {
                                 return Err(io::Error::new(
                                     io::ErrorKind::PermissionDenied,
@@ -529,7 +583,7 @@ mod tests {
             .handles
             .push(PooledHandle {
                 file: std_file,
-                pooled_at: Instant::now() - Duration::from_secs(1), // expired
+                pooled_at: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(), // expired
             });
 
         // Pool is now over capacity; eviction should remove the expired handle

@@ -12,21 +12,23 @@ fn create_temp_key_file(data: &[u8]) -> NamedTempFile {
 fn generate_valid_key_record() -> [u8; TICKET_KEY_RECORD_SIZE] {
     let mut record = [0u8; TICKET_KEY_RECORD_SIZE];
     for (i, byte) in record.iter_mut().enumerate() {
-        *byte = (i % 256) as u8;
+        *byte = u8::try_from(i % 256).unwrap();
     }
     record
 }
 
 #[test]
 fn test_generate_ticket_key_size() {
-    let key = generate_ticket_key();
+    let key = generate_ticket_key().unwrap();
     assert_eq!(key.len(), TICKET_KEY_RECORD_SIZE);
 }
 
 #[test]
 fn test_generate_ticket_key_randomness() {
-    let key = generate_ticket_key();
-    let zero_count = key.iter().filter(|&&b| b == 0).count();
+    let key = generate_ticket_key().unwrap();
+    let zero_count = key
+        .iter()
+        .fold(0_usize, |zeros, &b| zeros + usize::from(b == 0));
     assert!(zero_count < 5, "Key appears to have insufficient entropy");
 }
 
@@ -98,8 +100,8 @@ fn test_persist_ticket_keys_atomic_write() {
     std::fs::write(&key_file, initial_key).expect("Failed to create initial file");
 
     let new_keys = vec![
-        parse_ticket_key_record(&generate_ticket_key(), 0).unwrap(),
-        parse_ticket_key_record(&generate_ticket_key(), 0).unwrap(),
+        parse_ticket_key_record(&generate_ticket_key().unwrap(), 0).unwrap(),
+        parse_ticket_key_record(&generate_ticket_key().unwrap(), 0).unwrap(),
     ];
 
     persist_ticket_keys(key_file.to_str().unwrap(), &new_keys).expect("Failed to persist keys");
@@ -285,7 +287,7 @@ fn test_key_content_not_logged() {
 }
 
 fn create_test_ticket_key() -> TicketKey {
-    let raw_key = generate_ticket_key();
+    let raw_key = generate_ticket_key().unwrap();
     TicketKey {
         key_name: raw_key[0..16].try_into().unwrap(),
         aes_key: raw_key[16..48].try_into().unwrap(),
@@ -371,7 +373,7 @@ fn test_ticket_key_rotator_encrypt_decrypt() {
     )
     .expect("Failed to persist keys");
 
-    let rotator = TicketKeyRotator::new(keys, None, key_file.to_str().unwrap().to_string())
+    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string())
         .expect("Failed to create rotator");
 
     let plaintext = b"rotator test data";
@@ -397,7 +399,7 @@ fn test_ticket_key_rotator_multiple_keys() {
     persist_ticket_keys(key_file.to_str().unwrap(), &key_components)
         .expect("Failed to persist keys");
 
-    let rotator = TicketKeyRotator::new(keys, None, key_file.to_str().unwrap().to_string())
+    let rotator = TicketKeyRotator::new(&keys, None, key_file.to_str().unwrap().to_string())
         .expect("Failed to create rotator");
 
     let plaintext = b"multi-key test";
@@ -422,7 +424,7 @@ fn test_ticket_key_rotator_rotates() {
     .expect("Failed to persist keys");
 
     let rotator = TicketKeyRotator::new(
-        keys,
+        &keys,
         Some(Duration::from_secs(1)),
         key_file.to_str().unwrap().to_string(),
     )
@@ -458,7 +460,7 @@ fn test_ticket_key_rotator_empty_keys_fails() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let key_file = temp_dir.path().join("empty.keys");
 
-    let result = TicketKeyRotator::new(vec![], None, key_file.to_str().unwrap().to_string());
+    let result = TicketKeyRotator::new(&[], None, key_file.to_str().unwrap().to_string());
 
     assert!(result.is_err());
 }

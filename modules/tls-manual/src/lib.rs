@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::{Arc, OnceLock};
 
 use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
@@ -40,30 +42,33 @@ impl TlsResolver for TlsManualResolver {
 
 pub struct TlsManualProvider;
 
-impl<'a> Provider<TlsContext<'a>> for TlsManualProvider {
-    fn name(&self) -> &str {
+impl Provider<TlsContext<'_>> for TlsManualProvider {
+    fn name(&self) -> &'static str {
         "manual"
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(ctx.config)
-            .map_err(|e| std::io::Error::other(format!("Invalid TLS configuration: {e}")))?;
+        let tls_config = TlsServerConfig::from_config(ctx.config);
 
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
         let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
 
-        let certs = load_certs(&tls_config.cert_path.ok_or(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "'cert' TLS parameter missing or invalid".to_string(),
-        ))?)
+        let certs = load_certs(&tls_config.cert_path.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "'cert' TLS parameter missing or invalid".to_string(),
+            )
+        })?)
         .map_err(|e| std::io::Error::other(format!("Error while loading TLS certificate: {e}")))?;
 
-        let private_key = load_private_key(&tls_config.key_path.ok_or(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "'cert' TLS parameter missing or invalid".to_string(),
-        ))?)
+        let private_key = load_private_key(&tls_config.key_path.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "'cert' TLS parameter missing or invalid".to_string(),
+            )
+        })?)
         .map_err(|e| std::io::Error::other(format!("Error while loading TLS private key: {e}")))?;
 
         // Emit the unified `ferron.tls.certificate_not_after` gauge for the
@@ -99,13 +104,14 @@ impl<'a> Provider<TlsContext<'a>> for TlsManualProvider {
         }
 
         if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-            config_with_tickets.alpn_protocols = alpn_protocols.clone();
+            config_with_tickets
+                .alpn_protocols
+                .clone_from(alpn_protocols);
         }
 
         // Wrap cert_resolver with OCSP stapler if enabled
         if tls_config.ocsp.enabled {
-            let ocsp_handle = ferron_ocsp::get_service_handle()
-                .expect("OCSP service handle should always be available");
+            let ocsp_handle = ferron_ocsp::get_service_handle();
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
                 Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
@@ -142,17 +148,30 @@ impl<'a> Provider<TlsContext<'a>> for TlsManualProvider {
 }
 
 /// Loads a public certificate from file
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read or holds invalid PEM.
 pub fn load_certs(filename: &str) -> std::io::Result<Vec<CertificateDer<'static>>> {
     let mut certfile = std::fs::File::open(filename)?;
     CertificateDer::pem_reader_iter(&mut certfile)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| match e {
             rustls_pki_types::pem::Error::Io(err) => err,
-            err => std::io::Error::other(err),
+            other @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
+            | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
+            | rustls_pki_types::pem::Error::Base64Decode(_)
+            | rustls_pki_types::pem::Error::NoItemsFound
+            | rustls_pki_types::pem::Error::SectionTooLarge
+            | _) => std::io::Error::other(other),
         })
 }
 
 /// Loads a private key from file
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read or holds no valid key.
 pub fn load_private_key(filename: &str) -> std::io::Result<PrivateKeyDer<'static>> {
     let mut keyfile = std::fs::File::open(filename)?;
     match PrivateKeyDer::from_pem_reader(&mut keyfile) {
@@ -207,7 +226,8 @@ impl ModuleLoader for TlsManualModuleLoader {
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
-        let _ = EVENT_SINK.set(event_sink);
+        // Only the first sink is kept; a later call changes nothing.
+        let _first_sink_kept = EVENT_SINK.set(event_sink);
         Ok(())
     }
 }

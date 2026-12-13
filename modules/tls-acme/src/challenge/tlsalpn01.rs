@@ -30,7 +30,7 @@ pub struct TlsAlpn01Resolver {
 
 impl TlsAlpn01Resolver {
     /// Creates a new empty `TlsAlpn01Resolver`.
-    pub fn new(resolvers: Arc<tokio::sync::RwLock<Vec<TlsAlpn01DataLock>>>) -> Self {
+    pub const fn new(resolvers: Arc<tokio::sync::RwLock<Vec<TlsAlpn01DataLock>>>) -> Self {
         Self { resolvers }
     }
 
@@ -42,6 +42,12 @@ impl TlsAlpn01Resolver {
     /// Returns the certified key, the identifier, and the PEM-encoded
     /// certificate chain + private key so the challenge can be shared with
     /// peer nodes via the shared `cache` directory (see `challenge_sync`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the certificate parameters are invalid for
+    /// `identifier`, or when key generation, self-signing or loading the
+    /// signing key fails.
     pub fn generate_challenge_cert(
         identifier: &str,
         key_authorization: &KeyAuthorization,
@@ -53,6 +59,10 @@ impl TlsAlpn01Resolver {
 
     /// Same as [`TlsAlpn01Resolver::generate_challenge_cert`], additionally
     /// returning PEM material for distributed sharing.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`TlsAlpn01Resolver::generate_challenge_cert`].
     pub fn generate_challenge_cert_with_pem(
         identifier: &str,
         key_authorization: &KeyAuthorization,
@@ -87,6 +97,19 @@ impl TlsAlpn01Resolver {
     }
 }
 
+/// Returns the challenge certificate published for `server_name`, if any.
+///
+/// Data locks that are being written are skipped.
+pub(crate) fn find_challenge_key(
+    data_locks: &[TlsAlpn01DataLock],
+    server_name: &str,
+) -> Option<Arc<CertifiedKey>> {
+    data_locks.iter().find_map(|lock| {
+        let (certified_key, identifier) = lock.try_read().ok()?.clone()?;
+        (identifier == server_name).then_some(certified_key)
+    })
+}
+
 impl ResolvesServerCert for TlsAlpn01Resolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         // Check if the client requested the ACME TLS-ALPN protocol
@@ -100,15 +123,6 @@ impl ResolvesServerCert for TlsAlpn01Resolver {
         let server_name = client_hello.server_name()?;
 
         // Search through all resolvers for a matching challenge
-        let resolvers = self.resolvers.try_read().ok()?;
-        for lock in resolvers.iter() {
-            if let Some(data) = lock.try_read().ok().and_then(|g| g.clone()) {
-                if data.1 == server_name {
-                    return Some(data.0);
-                }
-            }
-        }
-
-        None
+        find_challenge_key(&self.resolvers.try_read().ok()?, server_name)
     }
 }

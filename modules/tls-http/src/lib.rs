@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -43,6 +45,7 @@ pub struct TlsHttpTaskState {
 }
 
 impl TlsHttpTaskState {
+    #[must_use]
     pub fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         Self {
@@ -67,7 +70,7 @@ struct GlobalTaskState {
 }
 
 impl GlobalTaskState {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             inner: std::sync::OnceLock::new(),
             event_sink: parking_lot::Mutex::new(None),
@@ -83,7 +86,8 @@ impl GlobalTaskState {
             .inner
             .get_or_init(|| Arc::new(TlsHttpTaskState::new()))
             .clone();
-        if let Some(event_sink) = self.event_sink.lock().clone() {
+        let event_sink = self.event_sink.lock().clone();
+        if let Some(event_sink) = event_sink {
             *state.event_sink.write() = Some(event_sink);
         }
         state
@@ -111,9 +115,9 @@ impl TlsResolver for TlsHttpResolver {
     }
 }
 
-/// TlsResolver for on-demand mode.
+/// `TlsResolver` for on-demand mode.
 ///
-/// Wraps a ServerConfig with the SNI-aware TlsHttpOnDemandResolver.
+/// Wraps a `ServerConfig` with the SNI-aware `TlsHttpOnDemandResolver`.
 pub struct TlsHttpOnDemandResolver {
     config: Arc<ServerConfig>,
     error_message: ErrorMessageLock,
@@ -136,14 +140,13 @@ pub struct TlsHttpProvider {
     tx: async_channel::Sender<TlsHttpTaskData>,
 }
 
-impl<'a> Provider<TlsContext<'a>> for TlsHttpProvider {
-    fn name(&self) -> &str {
+impl Provider<TlsContext<'_>> for TlsHttpProvider {
+    fn name(&self) -> &'static str {
         "http"
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(ctx.config)
-            .map_err(|e| std::io::Error::other(format!("Invalid TLS configuration: {e}")))?;
+        let tls_config = TlsServerConfig::from_config(ctx.config);
         let http_config = TlsHttpConfig::from_config(ctx.config)
             .map_err(|e| std::io::Error::other(format!("Invalid `tls-http` configuration: {e}")))?;
 
@@ -196,12 +199,13 @@ impl<'a> Provider<TlsContext<'a>> for TlsHttpProvider {
             }
 
             if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-                config_with_tickets.alpn_protocols = alpn_protocols.clone();
+                config_with_tickets
+                    .alpn_protocols
+                    .clone_from(alpn_protocols);
             }
 
             if tls_config.ocsp.enabled {
-                let ocsp_handle = ferron_ocsp::get_service_handle()
-                    .expect("OCSP service handle should always be available");
+                let ocsp_handle = ferron_ocsp::get_service_handle();
                 let inner_resolver = config_with_tickets.cert_resolver.clone();
                 config_with_tickets.cert_resolver =
                     Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
@@ -224,12 +228,13 @@ impl<'a> Provider<TlsContext<'a>> for TlsHttpProvider {
             }
 
             if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-                config_with_tickets.alpn_protocols = alpn_protocols.clone();
+                config_with_tickets
+                    .alpn_protocols
+                    .clone_from(alpn_protocols);
             }
 
             if tls_config.ocsp.enabled {
-                let ocsp_handle = ferron_ocsp::get_service_handle()
-                    .expect("OCSP service handle should always be available");
+                let ocsp_handle = ferron_ocsp::get_service_handle();
                 let inner_resolver = config_with_tickets.cert_resolver.clone();
                 config_with_tickets.cert_resolver =
                     Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
@@ -242,7 +247,9 @@ impl<'a> Provider<TlsContext<'a>> for TlsHttpProvider {
                 error_message: error_message.clone(),
             }));
 
-            let _ = self.tx.try_send((
+            // The channel is unbounded and the module loader keeps the receiver,
+            // so the send cannot fail while this provider exists.
+            let _receiver_gone = self.tx.try_send((
                 http_config,
                 certified_key,
                 error_message,
@@ -261,7 +268,7 @@ pub struct TlsHttpModule {
 }
 
 impl ferron_core::Module for TlsHttpModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "tls-http"
     }
 

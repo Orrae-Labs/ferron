@@ -30,7 +30,7 @@ impl ClientIpHeader {
     }
 
     #[inline]
-    fn header_name(self) -> &'static str {
+    const fn header_name(self) -> &'static str {
         match self {
             Self::XForwardedFor => "x-forwarded-for",
             Self::Forwarded => "forwarded",
@@ -71,6 +71,7 @@ impl ClientIpFromHeaderConfig {
     }
 
     /// Check if the given IP is in the trusted proxy allowlist.
+    #[must_use]
     pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
         if self.trusted_proxies.is_empty() {
             return false;
@@ -98,7 +99,8 @@ impl ClientIpFromHeaderConfig {
 
     /// Returns the name of the header to use for client IP resolution.
     #[inline]
-    pub fn header_name(&self) -> &'static str {
+    #[must_use]
+    pub const fn header_name(&self) -> &'static str {
         self.header.header_name()
     }
 }
@@ -174,8 +176,8 @@ fn find_forwarded_param<'a>(element: &'a str, param_name: &str) -> Option<&'a st
     // Split by `;` to get individual parameters
     for part in element.split(';') {
         let part = part.trim();
-        if let Some(val) = part.strip_prefix(&prefix) {
-            return Some(val.trim());
+        if let Some(param_value) = part.strip_prefix(&prefix) {
+            return Some(param_value.trim());
         }
     }
 

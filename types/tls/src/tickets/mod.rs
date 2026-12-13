@@ -47,9 +47,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::Path;
-use std::sync::RwLock;
 use std::time::Duration;
 use std::{fmt, fs};
+
+use parking_lot::{RwLock, RwLockReadGuard};
 
 use ferron_core::config::ServerConfigurationBlock;
 
@@ -71,14 +72,15 @@ impl Default for TicketKeyRotationConfig {
         Self {
             file: String::new(),
             auto_rotate: false,
-            rotation_interval: Duration::from_secs(12 * 3600),
+            rotation_interval: Duration::from_hours(12),
             max_keys: 3,
         }
     }
 }
 
 impl TicketKeyRotationConfig {
-    /// Parse ticket key rotation configuration from a ServerConfigurationBlock.
+    /// Parse ticket key rotation configuration from a `ServerConfigurationBlock`.
+    #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Option<Self> {
         // Look for ticket_keys nested block
         let ticket_keys_directive = config.directives.get("ticket_keys")?;
@@ -96,15 +98,14 @@ impl TicketKeyRotationConfig {
         // Extract rotation_interval (optional, default: 12h)
         let rotation_interval = ticket_keys_block
             .get_value("rotation_interval")
-            .and_then(|v| v.as_duration())
-            .unwrap_or(Duration::from_secs(12 * 3600));
+            .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+            .unwrap_or(Duration::from_hours(12));
 
         // Extract max_keys (optional, default: 3, range: 2-5)
         let max_keys = ticket_keys_block
             .get_value("max_keys")
-            .and_then(|v| v.as_number())
-            .map(|n| {
-                let n = n as usize;
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .map_or(3, |n| {
                 if n < 2 {
                     ferron_core::log_warn!(
                         "ticket_keys.max_keys={} is too small, using minimum of 2",
@@ -118,10 +119,10 @@ impl TicketKeyRotationConfig {
                     );
                     5
                 } else {
-                    n
+                    // `n` is in 2..=5 here, so the conversion cannot fail.
+                    usize::try_from(n).unwrap_or(3)
                 }
-            })
-            .unwrap_or(3);
+            });
 
         Some(Self {
             file,
@@ -173,13 +174,17 @@ pub type TicketKeyComponents = ([u8; 16], [u8; 32], [u8; 32]);
 /// ```
 /// use ferron_tls::tickets::generate_ticket_key;
 ///
-/// let key = generate_ticket_key();
+/// let key = generate_ticket_key().unwrap();
 /// assert_eq!(key.len(), 80);
 /// ```
-pub fn generate_ticket_key() -> [u8; TICKET_KEY_RECORD_SIZE] {
+///
+/// # Errors
+///
+/// Returns an error if the system random number generator fails.
+pub fn generate_ticket_key() -> std::io::Result<[u8; TICKET_KEY_RECORD_SIZE]> {
     let mut key = [0u8; TICKET_KEY_RECORD_SIZE];
-    getrandom::fill(&mut key).expect("failed to generate random bytes for ticket key");
-    key
+    getrandom::fill(&mut key).map_err(std::io::Error::other)?;
+    Ok(key)
 }
 
 /// Generate initial ticket keys and write to a file.
@@ -192,10 +197,10 @@ pub fn generate_ticket_key() -> [u8; TICKET_KEY_RECORD_SIZE] {
 /// * `filename` - Path where the key file will be created
 /// * `num_keys` - Number of keys to generate (clamped to 1..=5)
 ///
-/// # Returns
+/// # Errors
 ///
-/// - `Ok(())` on success
-/// - `Err` if file cannot be created or written
+/// Returns an error if the file or its parent directory cannot be created or
+/// written, or if random key generation fails.
 ///
 /// # Security Notes
 ///
@@ -224,7 +229,7 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
     // Generate keys
     let mut data = Vec::with_capacity(num_keys * TICKET_KEY_RECORD_SIZE);
     for _ in 0..num_keys {
-        let key = generate_ticket_key();
+        let key = generate_ticket_key()?;
         data.extend_from_slice(&key);
     }
 
@@ -269,10 +274,9 @@ pub fn generate_initial_ticket_keys(filename: &str, num_keys: usize) -> std::io:
 /// * `filename` - Target file path
 /// * `keys` - Slice of ticket key components to persist
 ///
-/// # Returns
+/// # Errors
 ///
-/// - `Ok(())` on success
-/// - `Err` if file cannot be written
+/// Returns an error if `keys` is empty or the file cannot be written.
 ///
 /// # Security Notes
 ///
@@ -381,13 +385,17 @@ pub fn validate_ticket_keys_file(filename: &str) -> std::io::Result<usize> {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
-                "TLS ticket key file size ({}) is not a multiple of {} bytes",
-                file_size, TICKET_KEY_RECORD_SIZE
+                "TLS ticket key file size ({file_size}) is not a multiple of {TICKET_KEY_RECORD_SIZE} bytes"
             ),
         ));
     }
 
-    let num_keys = (file_size / TICKET_KEY_RECORD_SIZE as u64) as usize;
+    let num_keys = usize::try_from(file_size / TICKET_KEY_RECORD_SIZE as u64).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("TLS ticket key file size ({file_size}) is too large"),
+        )
+    })?;
 
     if num_keys == 0 {
         return Err(std::io::Error::new(
@@ -539,15 +547,17 @@ fn parse_ticket_key_record(
         ));
     }
 
-    let mut key_name = [0u8; 16];
-    let mut aes_key = [0u8; 32];
-    let mut hmac_key = [0u8; 32];
+    let too_short = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Ticket key record {index} is truncated"),
+        )
+    };
+    let (key_name, rest) = data.split_first_chunk::<16>().ok_or_else(too_short)?;
+    let (aes_key, rest) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
+    let (hmac_key, _) = rest.split_first_chunk::<32>().ok_or_else(too_short)?;
 
-    key_name.copy_from_slice(&data[0..16]);
-    aes_key.copy_from_slice(&data[16..48]);
-    hmac_key.copy_from_slice(&data[48..80]);
-
-    Ok((key_name, aes_key, hmac_key))
+    Ok((*key_name, *aes_key, *hmac_key))
 }
 
 /// A ticket key with all its components.
@@ -562,8 +572,9 @@ pub struct TicketKey {
 }
 
 impl TicketKey {
-    /// Create a TicketKey from parsed components.
-    pub fn new(key_name: [u8; 16], aes_key: [u8; 32], hmac_key: [u8; 32]) -> Self {
+    /// Create a `TicketKey` from parsed components.
+    #[must_use]
+    pub const fn new(key_name: [u8; 16], aes_key: [u8; 32], hmac_key: [u8; 32]) -> Self {
         Self {
             key_name,
             aes_key,
@@ -659,20 +670,13 @@ impl CustomTicketEncryptor {
     /// - Decryption fails
     fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
         // Ticket must be at least: IV (16B) + HMAC (32B)
-        if ticket.len() < AES_CBC_IV_LEN + 32 {
-            return None;
-        }
+        let (authenticated, hmac_received) = ticket.split_last_chunk::<32>()?;
+        let (iv, ciphertext) = authenticated.split_first_chunk::<AES_CBC_IV_LEN>()?;
 
-        let iv = &ticket[..AES_CBC_IV_LEN];
-        let hmac_received = &ticket[ticket.len() - 32..];
-        let ciphertext = &ticket[AES_CBC_IV_LEN..ticket.len() - 32];
-
-        hmac::verify(&self.hmac_key, &ticket[..ticket.len() - 32], hmac_received).ok()?;
+        hmac::verify(&self.hmac_key, authenticated, hmac_received).ok()?;
 
         let mut plaintext = ciphertext.to_vec();
-        let mut iv_array = [0u8; AES_CBC_IV_LEN];
-        iv_array.copy_from_slice(iv);
-        let decrypt_ctx = aws_lc_rs::cipher::DecryptionContext::Iv128(FixedLength::from(iv_array));
+        let decrypt_ctx = aws_lc_rs::cipher::DecryptionContext::Iv128(FixedLength::from(*iv));
         let decrypted = self.decrypt_key.decrypt(&mut plaintext, decrypt_ctx).ok()?;
 
         Some(decrypted.to_vec())
@@ -702,7 +706,7 @@ struct TicketRotatorState {
 /// - Every `rotation_interval` seconds, a new key is generated
 /// - The current key becomes the previous key (still valid for decryption)
 /// - The new key becomes current (used for encryption)
-/// - Old tickets remain valid for 2× rotation_interval
+/// - Old tickets remain valid for 2× `rotation_interval`
 pub struct TicketKeyRotator {
     /// Current state
     state: RwLock<TicketRotatorState>,
@@ -721,36 +725,37 @@ impl TicketKeyRotator {
     /// * `rotation_interval` - How often to rotate keys, set to `None` to disable rotation
     /// * `key_file` - Path to persist keys
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// A new `TicketKeyRotator` or an error if keys are invalid.
+    /// Returns an error if `keys` is empty or a key cannot be used to build an
+    /// AES or HMAC key.
     pub fn new(
-        keys: Vec<TicketKey>,
+        keys: &[TicketKey],
         rotation_interval: Option<std::time::Duration>,
         key_file: String,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        if keys.is_empty() {
+        let [first_key, other_keys @ ..] = keys else {
             return Err("At least one ticket key is required".into());
-        }
+        };
         let mut hasher = std::hash::DefaultHasher::default();
         keys.hash(&mut hasher);
         let keys_hash = hasher.finish();
 
-        let lifetime = rotation_interval.map(|d| d.as_secs() as u32);
+        let lifetime = rotation_interval.map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
 
-        let current = CustomTicketEncryptor::new(&keys[0])?;
+        let current = CustomTicketEncryptor::new(first_key)?;
 
         // If we have multiple keys, create previous encryptor
-        let previous = if keys.len() > 1 {
-            Some(CustomTicketEncryptor::new(&keys[1])?)
-        } else {
-            None
-        };
+        let previous = other_keys
+            .first()
+            .map(CustomTicketEncryptor::new)
+            .transpose()?;
 
         let state = TicketRotatorState {
             current,
             previous,
-            next_switch_time: lifetime.map(|l| UnixTime::now().as_secs().saturating_add(l as u64)),
+            next_switch_time: lifetime
+                .map(|l| UnixTime::now().as_secs().saturating_add(u64::from(l))),
             stek_hash: keys_hash,
         };
 
@@ -765,15 +770,12 @@ impl TicketKeyRotator {
     ///
     /// This is called on every encrypt/decrypt operation but only performs
     /// rotation when the interval has elapsed.
-    fn maybe_roll(
-        &self,
-        now: UnixTime,
-    ) -> Option<std::sync::RwLockReadGuard<'_, TicketRotatorState>> {
+    fn maybe_roll(&self, now: UnixTime) -> Option<RwLockReadGuard<'_, TicketRotatorState>> {
         let now = now.as_secs();
 
         // Fast path: no rotation needed
         {
-            let read = self.state.read().ok()?;
+            let read = self.state.read();
             if read.next_switch_time.is_none_or(|t| now <= t) {
                 return Some(read);
             }
@@ -786,24 +788,25 @@ impl TicketKeyRotator {
             let mut hasher = std::hash::DefaultHasher::default();
             existing_keys.hash(&mut hasher);
             let stek_hash = hasher.finish();
-            if let (Ok(state), Some(first_key)) = (self.state.read(), ticket_keys.first()) {
+            if let Some(first_key) = ticket_keys.first() {
+                let state = self.state.read();
                 if state.stek_hash != stek_hash {
                     // Seems already rotated, reload it...
                     let new_encryptor = CustomTicketEncryptor::new(first_key).ok()?;
                     drop(state);
-                    let mut write = self.state.write().ok()?;
+                    let mut write = self.state.write();
 
                     // Double-check time (another thread might have rotated)
                     if write.next_switch_time.is_none_or(|t| now <= t) {
                         drop(write);
-                        return self.state.read().ok();
+                        return Some(self.state.read());
                     }
 
                     // Rotate: current → previous, new → current
                     write.previous = Some(std::mem::replace(&mut write.current, new_encryptor));
                     write.next_switch_time = self
                         .rotation_interval
-                        .map(|interval| now.saturating_add(interval as u64));
+                        .map(|interval| now.saturating_add(u64::from(interval)));
 
                     ferron_core::log_info!(
                         "TLS session ticket keys already rotated, \
@@ -811,18 +814,15 @@ impl TicketKeyRotator {
                     );
 
                     drop(write);
-                    return self.state.read().ok();
+                    return Some(self.state.read());
                 }
             }
         }
 
         // Slow path: generate new key outside the lock
-        let new_key = generate_ticket_key();
-        let new_ticket_key = TicketKey {
-            key_name: new_key[0..16].try_into().ok()?,
-            aes_key: new_key[16..48].try_into().ok()?,
-            hmac_key: new_key[48..80].try_into().ok()?,
-        };
+        let new_key = generate_ticket_key().ok()?;
+        let (key_name, aes_key, hmac_key) = parse_ticket_key_record(&new_key, 0).ok()?;
+        let new_ticket_key = TicketKey::new(key_name, aes_key, hmac_key);
 
         let new_encryptor = CustomTicketEncryptor::new(&new_ticket_key).ok()?;
 
@@ -843,29 +843,34 @@ impl TicketKeyRotator {
                 existing_keys.truncate(3);
             }
 
-            // Persist (ignore errors - don't fail rotation if file write fails)
-            persist_ticket_keys(&self.key_file, &existing_keys).ok();
+            // Don't fail rotation if the file write fails; the new key still
+            // serves this instance.
+            if let Err(error) = persist_ticket_keys(&self.key_file, &existing_keys) {
+                ferron_core::log_warn!(
+                    "Failed to persist rotated TLS session ticket keys: {error}"
+                );
+            }
         }
 
         // Acquire write lock and perform rotation
-        let mut write = self.state.write().ok()?;
+        let mut write = self.state.write();
 
         // Double-check time (another thread might have rotated)
         if write.next_switch_time.is_none_or(|t| now <= t) {
             drop(write);
-            return self.state.read().ok();
+            return Some(self.state.read());
         }
 
         // Rotate: current → previous, new → current
         write.previous = Some(std::mem::replace(&mut write.current, new_encryptor));
         write.next_switch_time = self
             .rotation_interval
-            .map(|interval| now.saturating_add(interval as u64));
+            .map(|interval| now.saturating_add(u64::from(interval)));
 
         ferron_core::log_info!("TLS session ticket keys rotated successfully");
 
         drop(write);
-        self.state.read().ok()
+        Some(self.state.read())
     }
 }
 
@@ -881,7 +886,8 @@ impl ProducesTickets for TicketKeyRotator {
     /// key to still decrypt tickets issued with the old current key.
     fn lifetime(&self) -> u32 {
         // If rotation is disabled, return a large lifetime to effectively never expire tickets
-        self.rotation_interval.map_or(u32::MAX, |l| l * 2)
+        self.rotation_interval
+            .map_or(u32::MAX, |l| l.saturating_mul(2))
     }
 
     /// Encrypt plaintext into a ticket.

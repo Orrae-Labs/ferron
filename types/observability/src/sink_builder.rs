@@ -22,10 +22,15 @@ use crate::{CompositeEventSink, ObservabilityConfigExtractor, ObservabilityConte
 /// block, the metadata key-value pairs are passed to each provider via the
 /// `ObservabilityContext` so they can be included as attributes in
 /// observability signals.
+///
+/// # Errors
+///
+/// Returns an error when an observability alias directive cannot be
+/// transformed into a block.
 pub fn build_composite_sink(
     registry: &Registry,
     global_config: &Arc<ServerConfigurationBlock>,
-    trace_sampling: Option<TraceSamplingConfig>,
+    trace_sampling: Option<&TraceSamplingConfig>,
 ) -> Result<Arc<CompositeEventSink>, Box<dyn std::error::Error>> {
     let mut sinks = Vec::new();
 
@@ -36,9 +41,8 @@ pub fn build_composite_sink(
         let observability_blocks = extractor.extract_observability_blocks()?;
 
         for block in observability_blocks {
-            let provider_name = match block.get_value("provider").and_then(|v| v.as_str()) {
-                Some(name) => name,
-                None => continue, // Skip blocks without a provider
+            let Some(provider_name) = block.get_value("provider").and_then(|v| v.as_str()) else {
+                continue;
             };
 
             // Look up the provider by name
@@ -60,6 +64,6 @@ pub fn build_composite_sink(
         }
     }
 
-    let sampler = trace_sampling.as_ref().map(TraceSampler::new);
+    let sampler = trace_sampling.map(TraceSampler::new);
     Ok(Arc::new(CompositeEventSink::with_sampler(sinks, sampler)))
 }

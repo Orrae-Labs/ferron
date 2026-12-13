@@ -15,7 +15,10 @@ fn test_local_tls_provisioning() {
     let result = provision_local_cert(&cache, &filters, None);
     assert!(result.is_ok());
     let certified_key = result.unwrap();
-    assert!(!certified_key.cert.is_empty());
+    assert_ne!(
+        certified_key.cert,
+        [] as [rustls_pki_types::CertificateDer<'_>; 0]
+    );
 
     // Check if CA is generated
     assert!(temp_dir.path().join("ca.crt").exists());

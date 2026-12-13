@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use ferron_core::config_validator_scoped_key;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
@@ -65,7 +67,7 @@ impl EventSink for LogFileEventSink {
     }
 }
 
-/// File handle wrapper with BufWriter and rotation support
+/// File handle wrapper with `BufWriter` and rotation support
 struct FileHandle {
     writer: BufWriter<tokio::fs::File>,
     current_size: u64,
@@ -96,7 +98,8 @@ impl FileWriter {
             let path_buf: std::path::PathBuf = path.into();
 
             if let Some(parent) = path_buf.parent() {
-                let _ = tokio::fs::create_dir_all(&parent).await;
+                // If this fails, opening the file below fails and reports why.
+                let _open_reports_the_error = tokio::fs::create_dir_all(&parent).await;
             }
 
             let file = OpenOptions::new()
@@ -111,7 +114,7 @@ impl FileWriter {
                     self.handles.insert(
                         path.to_string(),
                         FileHandle {
-                            writer: BufWriter::with_capacity(131072, file),
+                            writer: BufWriter::with_capacity(131_072, file),
                             current_size,
                             rotation,
                         },
@@ -172,7 +175,7 @@ impl FileWriter {
                     self.handles.insert(
                         path.to_string(),
                         FileHandle {
-                            writer: BufWriter::with_capacity(131072, file),
+                            writer: BufWriter::with_capacity(131_072, file),
                             current_size: 0,
                             rotation,
                         },
@@ -208,7 +211,7 @@ struct LogFileObservabilityModule {
 }
 
 impl Module for LogFileObservabilityModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "observability-logfile"
     }
 
@@ -255,7 +258,7 @@ impl Module for LogFileObservabilityModule {
                                                 .or(msg.control_plane_metadata.as_ref());
                                             let cp_prefix =
                                                 format_metadata_prefix(effective_metadata);
-                                            let mut line = format!("{}{}", cp_prefix, message);
+                                            let mut line = format!("{cp_prefix}{message}");
                                             line.push('\n');
 
                                             // Read rotation config
@@ -265,7 +268,9 @@ impl Module for LogFileObservabilityModule {
                                                 "access_log_rotate_keep",
                                             );
 
-                                            let _ = file_writer
+                                            // A failed write has nowhere better to be logged
+                                            // than the log it failed to reach.
+                                            let _write_failure_dropped = file_writer
                                             .write_to_file(&access_log_path,
                                                 line.as_bytes(),
                                                 rotation)
@@ -283,7 +288,7 @@ impl Module for LogFileObservabilityModule {
                                     if let Some(log_path) = log_path {
                                         if let Some(mut message) =
                                           format_log_event(le, &msg.log_config, &registry) {
-                                        message = message.to_string().replace("\n", "\n  ");
+                                        message = message.clone().replace('\n', "\n  ");
                                         message.push('\n');
 
                                         // Read rotation config for error log
@@ -293,15 +298,16 @@ impl Module for LogFileObservabilityModule {
                                             "error_log_rotate_keep",
                                         );
 
-                                        let _ = file_writer
+                                        // A failed write has nowhere better to be logged
+                                        // than the log it failed to reach.
+                                        let _write_failure_dropped = file_writer
                                             .write_to_file(&log_path, message.as_bytes(), rotation)
                                             .await;
                                         }
                                     }
                                 }
-                                _ => {
-                                    // Ignore other event types
-                                }
+                                // Log files hold access and application logs only.
+                                Event::Metric(_) | Event::Trace(_) => {}
                             }
                         } else {
                             break;
@@ -312,8 +318,10 @@ impl Module for LogFileObservabilityModule {
                             log_error!("Failed to flush log files: {}", e);
                         }
                     }
-                    _ = cancel_token.cancelled() => {
-                        let _ = file_writer.flush_all().await;
+                    () = cancel_token.cancelled() => {
+                        if let Err(e) = file_writer.flush_all().await {
+                            log_error!("Failed to flush log files: {}", e);
+                        }
                         break;
                     }
                 }
@@ -330,7 +338,7 @@ impl Drop for LogFileObservabilityModule {
     }
 }
 
-/// Collects access event fields into a HashMap for variable interpolation in log filenames.
+/// Collects access event fields into a `HashMap` for variable interpolation in log filenames.
 /// All variable names are prefixed with `accesslog.`.
 fn access_event_variables(access_event: &Arc<dyn AccessEvent>) -> HashMap<String, String> {
     struct Collector {
@@ -340,22 +348,22 @@ fn access_event_variables(access_event: &Arc<dyn AccessEvent>) -> HashMap<String
     impl AccessVisitor for Collector {
         fn field_string(&mut self, name: &str, value: &str) {
             self.fields
-                .insert(format!("accesslog.{}", name), value.to_string());
+                .insert(format!("accesslog.{name}"), value.to_string());
         }
 
         fn field_u64(&mut self, name: &str, value: u64) {
             self.fields
-                .insert(format!("accesslog.{}", name), value.to_string());
+                .insert(format!("accesslog.{name}"), value.to_string());
         }
 
         fn field_f64(&mut self, name: &str, value: f64) {
             self.fields
-                .insert(format!("accesslog.{}", name), value.to_string());
+                .insert(format!("accesslog.{name}"), value.to_string());
         }
 
         fn field_bool(&mut self, name: &str, value: bool) {
             self.fields
-                .insert(format!("accesslog.{}", name), value.to_string());
+                .insert(format!("accesslog.{name}"), value.to_string());
         }
     }
 
@@ -366,7 +374,7 @@ fn access_event_variables(access_event: &Arc<dyn AccessEvent>) -> HashMap<String
     collector.fields
 }
 
-/// Collects log event fields into a HashMap for variable interpolation in log filenames.
+/// Collects log event fields into a `HashMap` for variable interpolation in log filenames.
 /// All variable names are prefixed with `log.`.
 fn log_event_variables(log_event: &LogEvent) -> HashMap<String, String> {
     let mut fields = HashMap::new();
@@ -393,7 +401,7 @@ fn log_event_variables(log_event: &LogEvent) -> HashMap<String, String> {
             LogAttributeValue::I64(i) => i.to_string(),
             LogAttributeValue::F64(f) => f.to_string(),
         };
-        fields.insert(format!("log.{}", name), value_str);
+        fields.insert(format!("log.{name}"), value_str);
     }
 
     if let Some(trace_context) = &log_event.trace_context {
@@ -449,17 +457,11 @@ fn format_log_event(
 
     // Try to resolve the formatter from the registry
     if let Some(formatter_registry) =
-        registry.get_provider_registry::<ApplicationLogFormatterContext<'static>>()
+        registry.get_provider_registry::<ApplicationLogFormatterContext>()
     {
         if let Some(formatter) = formatter_registry.get(formatter_name) {
-            // SAFETY: We know that the lifetime of the log event is longer
-            //         than the lifetime of the resolver. but "'static"
-            //         is the only lifetime we can use here. This
-            //         constraint is enforced by the provider registry.
-            let log_event =
-                unsafe { std::mem::transmute::<&LogEvent, &'static LogEvent>(log_event) };
             let mut ctx = ApplicationLogFormatterContext {
-                log_event,
+                log_event: log_event.clone(),
                 log_config: log_config.clone(),
                 output: None,
             };
@@ -479,7 +481,7 @@ struct LogFileObservabilityProvider {
 }
 
 impl Provider<ObservabilityContext> for LogFileObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "file"
     }
 

@@ -5,6 +5,8 @@
 //! Nothing here touches the filesystem or the network. Every function takes
 //! bytes, text or headers the caller already has.
 
+#![forbid(unsafe_code)]
+
 mod coding;
 mod hash;
 mod negotiate;

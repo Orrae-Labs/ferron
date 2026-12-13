@@ -4,27 +4,30 @@ pub struct SignalSet(u8);
 
 impl SignalSet {
     /// Traces signal.
-    pub const TRACES: SignalSet = SignalSet(1);
+    pub const TRACES: Self = Self(1);
     /// Logs signal.
-    pub const LOGS: SignalSet = SignalSet(2);
+    pub const LOGS: Self = Self(2);
     /// Metrics signal.
-    pub const METRICS: SignalSet = SignalSet(4);
+    pub const METRICS: Self = Self(4);
     /// All signals (traces, logs, and metrics).
-    pub const ALL: SignalSet = SignalSet(7);
+    pub const ALL: Self = Self(7);
 
     /// Create an empty signal set with no signals selected.
+    #[must_use]
     pub const fn empty() -> Self {
-        SignalSet(0)
+        Self(0)
     }
 
     /// Returns `true` if this set contains all signals in `other`.
-    pub const fn contains(self, other: SignalSet) -> bool {
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 
     /// Return a new set that contains all signals from both `self` and `other`.
-    pub const fn insert(self, other: SignalSet) -> Self {
-        SignalSet(self.0 | other.0)
+    #[must_use]
+    pub const fn insert(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 
@@ -43,15 +46,17 @@ pub struct BaggageKeyPromotion {
 
 impl BaggageKeyPromotion {
     /// The effective attribute name (falls back to the baggage key).
+    #[must_use]
     pub fn effective_attribute_name(&self) -> &str {
         self.attribute_name.as_deref().unwrap_or(&self.baggage_key)
     }
 
     /// Whether this promotion applies to the given signal set.
-    pub fn applies_to(&self, signal: SignalSet) -> bool {
+    #[must_use]
+    pub const fn applies_to(&self, signal: SignalSet) -> bool {
         match self.signals {
-            Some(s) => s.contains(signal),
-            None => true, // default: all signals
+            Some(signals) => signals.contains(signal),
+            None => true,
         }
     }
 }
@@ -76,6 +81,7 @@ pub struct DistinctValueTracker {
 
 impl DistinctValueTracker {
     /// Create a new tracker with no previously seen values.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             seen: std::collections::HashMap::new(),
@@ -128,6 +134,7 @@ fn sanitize_value(s: &str) -> String {
 ///
 /// Handles URL encoding, comma separation, and optional metadata (stripped).
 /// Returns an empty Vec for None or empty input.
+#[must_use]
 pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
     for item in raw.split(',') {
@@ -136,11 +143,7 @@ pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
             continue;
         }
         // Split off metadata (after ';')
-        let kv_part = if let Some(idx) = item.find(';') {
-            &item[..idx]
-        } else {
-            item
-        };
+        let kv_part = item.find(';').map_or(item, |idx| &item[..idx]);
         let Some((key, value)) = kv_part.split_once('=') else {
             continue;
         };
@@ -160,6 +163,7 @@ pub fn parse_baggage_string(raw: &str) -> Vec<(String, String)> {
 ///
 /// Only returns key-value pairs for keys that are in `promotions` and match the
 /// given `signal`. Values are URL-decoded.
+#[must_use]
 pub fn extract_promoted_keys(
     raw: &str,
     promotions: &[BaggageKeyPromotion],
@@ -211,8 +215,8 @@ mod tests {
 
     #[test]
     fn parse_empty_baggage() {
-        assert!(parse_baggage_string("").is_empty());
-        assert!(parse_baggage_string("  ").is_empty());
+        assert_eq!(parse_baggage_string(""), [] as [(String, String); 0]);
+        assert_eq!(parse_baggage_string("  "), [] as [(String, String); 0]);
     }
 
     #[test]
@@ -226,7 +230,7 @@ mod tests {
     #[test]
     fn parse_baggage_no_equals() {
         let result = parse_baggage_string("noequalssign");
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [(String, String); 0]);
     }
 
     #[test]

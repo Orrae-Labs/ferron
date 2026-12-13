@@ -19,6 +19,10 @@ use ferron_core::config::ServerConfigurationHostFilters;
 const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
 
 /// Checks if a TLS certificate is still valid (not needing renewal).
+///
+/// # Errors
+///
+/// Returns an error when the certificate does not decode as X.509.
 pub fn check_certificate_validity(
     certificate: &CertificateDer,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
@@ -41,11 +45,11 @@ pub fn check_certificate_validity(
                 a.signed_duration_since(b)
             }
         };
-        let time_before_expiration = if let Ok(valid_duration) = valid_duration_delta.to_std() {
-            (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
-        } else {
-            SECONDS_BEFORE_RENEWAL
-        };
+        let time_before_expiration = valid_duration_delta
+            .to_std()
+            .map_or(SECONDS_BEFORE_RENEWAL, |valid_duration| {
+                (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
+            });
         if time_to_expiration >= std::time::Duration::from_secs(time_before_expiration) {
             return Ok(true);
         }
@@ -63,6 +67,12 @@ fn emit_cert_metric(
     }
 }
 
+/// Returns the cached leaf certificate for the host filters, or issues a new
+/// one from the local CA (created on first use).
+///
+/// # Errors
+///
+/// Returns an error when the CA or the leaf certificate cannot be generated.
 pub fn provision_local_cert(
     cache: &LocalTlsCache,
     filters: &ServerConfigurationHostFilters,
@@ -108,10 +118,10 @@ pub fn provision_local_cert(
 
     Ok(generate_leaf_cert(
         cache,
-        ca_params,
+        &ca_params,
         ca_key_pair,
         san_set,
-        san_hash,
+        &san_hash,
         event_sink,
         &host,
     )
@@ -120,10 +130,10 @@ pub fn provision_local_cert(
 
 fn generate_leaf_cert(
     cache: &LocalTlsCache,
-    ca_params: CertificateParams,
+    ca_params: &CertificateParams,
     ca_key_pair: KeyPair,
     san_set: BTreeSet<String>,
-    san_hash: String,
+    san_hash: &str,
     event_sink: Option<&Arc<CompositeEventSink>>,
     host: &str,
 ) -> Result<Arc<CertifiedKey>, Box<dyn std::error::Error>> {
@@ -148,13 +158,13 @@ fn generate_leaf_cert(
     leaf_cert_params.is_ca = IsCa::NoCa;
 
     let leaf_key_pair = KeyPair::generate()?;
-    let issuer = rcgen::Issuer::from_params(&ca_params, ca_key_pair);
+    let issuer = rcgen::Issuer::from_params(ca_params, ca_key_pair);
     let leaf_cert = leaf_cert_params.signed_by(&leaf_key_pair, &issuer)?;
     let cert_pem = leaf_cert.pem();
     let key_pem = leaf_key_pair.serialize_pem();
 
     // Cache the leaf cert
-    if let Err(e) = cache.save_leaf(&san_hash, &cert_pem, &key_pem) {
+    if let Err(e) = cache.save_leaf(san_hash, &cert_pem, &key_pem) {
         ferron_core::log_warn!(
             "Failed to save leaf certificate and key to cache \
             (they will be regenerated on restart): {e}"

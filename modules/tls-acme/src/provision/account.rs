@@ -16,7 +16,7 @@ use crate::config::AcmeConfig;
 use crate::emit_log;
 
 /// Cached credentials for `account_cache_key`, unless they're for the account `stale_id`.
-pub(crate) async fn cached_credentials_unless(
+pub(super) async fn cached_credentials_unless(
     config: &AcmeConfig,
     account_cache_key: &str,
     stale_id: &str,
@@ -29,19 +29,33 @@ pub(crate) async fn cached_credentials_unless(
     serde_json::from_value(cached).ok()
 }
 
+/// The ACME directory and the details a new account is registered with.
+pub(super) struct AccountRequest<'a> {
+    /// ACME directory URL.
+    pub(super) directory: &'a str,
+    /// Contact URIs (e.g. `mailto:`).
+    pub(super) contact: &'a [String],
+    /// External account binding key, if the CA requires one.
+    pub(super) eab_key: Option<&'a Arc<ExternalAccountKey>>,
+    /// ACME profile name, reported in the log.
+    pub(super) profile: Option<&'a str>,
+}
+
 /// Creates a new ACME account and caches it.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn create_new_account(
+pub(super) async fn create_new_account(
     config: &AcmeConfig,
-    directory: &str,
-    contact: &[String],
-    eab_key: Option<&Arc<ExternalAccountKey>>,
-    profile: Option<&str>,
+    request: AccountRequest<'_>,
     builder: instant_acme::AccountBuilder,
     account_cache_key: &str,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<Account, Box<dyn std::error::Error + Send + Sync>> {
-    let contact_refs: Vec<&str> = contact.iter().map(|s| s.as_str()).collect();
+    let AccountRequest {
+        directory,
+        contact,
+        eab_key,
+        profile,
+    } = request;
+    let contact_refs: Vec<&str> = contact.iter().map(std::string::String::as_str).collect();
     let (account, credentials) = builder
         .create(
             &NewAccount {
@@ -50,7 +64,7 @@ pub(crate) async fn create_new_account(
                 only_return_existing: false,
             },
             directory.to_string(),
-            eab_key.map(|e| e.as_ref()),
+            eab_key.map(std::convert::AsRef::as_ref),
         )
         .await?;
 
@@ -63,7 +77,7 @@ pub(crate) async fn create_new_account(
             event_sink,
             ferron_observability::LogLevel::Warn,
             "ACME account cache save failed",
-            &format!("Failed to save ACME account cache: {}", err),
+            &format!("Failed to save ACME account cache: {err}"),
             "ferron-tls-acme",
             vec![(
                 "error.message",
@@ -74,17 +88,13 @@ pub(crate) async fn create_new_account(
 
     let contact = contact
         .first()
-        .map(|s| s.as_str())
-        .unwrap_or("none")
+        .map_or("none", std::string::String::as_str)
         .to_string();
     emit_log(
         event_sink,
         ferron_observability::LogLevel::Info,
         "ACME account created",
-        &format!(
-            "ACME account created for directory {}, contact: {}",
-            directory, contact,
-        ),
+        &format!("ACME account created for directory {directory}, contact: {contact}"),
         "ferron-tls-acme",
         vec![
             (
@@ -98,7 +108,7 @@ pub(crate) async fn create_new_account(
             (
                 "ferron.acme.profile",
                 ferron_observability::LogAttributeValue::String(
-                    profile.map_or("".to_string(), |p| p.to_string()),
+                    profile.map_or(String::new(), std::string::ToString::to_string),
                 ),
             ),
         ],
@@ -107,8 +117,8 @@ pub(crate) async fn create_new_account(
     Ok(account)
 }
 
-/// HTTPS client wrapper for instant-acme's HttpClient trait.
-pub(crate) struct HttpsClientForAcme(
+/// HTTPS client wrapper for instant-acme's `HttpClient` trait.
+pub(super) struct HttpsClientForAcme(
     HyperClient<hyper_rustls::HttpsConnector<HttpConnector>, BodyWrapper<Bytes>>,
 );
 

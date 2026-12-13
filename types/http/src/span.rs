@@ -43,8 +43,7 @@ impl HttpContextSpanExt for HttpContext {
     fn remove_span_attributes(&mut self) -> Vec<(&'static str, TraceAttributeValue)> {
         self.extensions
             .get_mut::<SpanAttributesKey>()
-            .map(|map| map.drain().collect())
-            .unwrap_or_default()
+            .map_or_default(|map| map.drain().collect())
     }
 }
 
@@ -62,7 +61,6 @@ impl HttpContextSpanExt for HttpFileContext {
         self.http
             .extensions
             .get_mut::<SpanAttributesKey>()
-            .map(|map| map.drain().collect())
-            .unwrap_or_default()
+            .map_or_default(|map| map.drain().collect())
     }
 }

@@ -3,6 +3,10 @@ use std::error::Error;
 use ferron_core::config::ServerConfigurationBlock;
 
 /// Rotates the log file if it is too large
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) async fn rotate_log_file(
     log_filename: &str,
     rotate_keep: Option<usize>,
@@ -48,6 +52,10 @@ pub(crate) async fn rotate_log_file(
 
 /// Rotation configuration for a log file
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct RotationConfig {
     /// Rotate when file size exceeds this value (in bytes)
     pub(crate) rotate_size: Option<u64>,
@@ -64,15 +72,14 @@ impl RotationConfig {
     ) -> Option<Self> {
         let rotate_size = log_config
             .get_value(rotate_size_directive)
-            .and_then(|v| v.as_number())
-            .filter(|&v| v > 0)
-            .map(|v| v as u64);
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|&v| v > 0);
 
         let rotate_keep = log_config
             .get_value(rotate_keep_directive)
-            .and_then(|v| v.as_number())
-            .filter(|&v| v >= 0)
-            .map(|v| v as usize);
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(|v| usize::try_from(v).ok());
 
         // Only return Some if at least one rotation setting is configured
         if rotate_size.is_some() || rotate_keep.is_some() {
@@ -104,8 +111,8 @@ mod tests {
         tokio::fs::write(&log_path, b"second").await.unwrap();
         rotate_log_file(&path_str, Some(5)).await.unwrap();
 
-        let r1 = tokio::fs::read(format!("{}.1", path_str)).await.unwrap();
-        let r2 = tokio::fs::read(format!("{}.2", path_str)).await.unwrap();
+        let r1 = tokio::fs::read(format!("{path_str}.1")).await.unwrap();
+        let r2 = tokio::fs::read(format!("{path_str}.2")).await.unwrap();
         assert_eq!(r1, b"second");
         assert_eq!(r2, b"first");
     }
@@ -122,7 +129,7 @@ mod tests {
         rotate_log_file(&path_str, Some(0)).await.unwrap();
 
         assert!(!tokio::fs::try_exists(&log_path).await.unwrap());
-        assert!(!tokio::fs::try_exists(format!("{}.1", path_str))
+        assert!(!tokio::fs::try_exists(format!("{path_str}.1"))
             .await
             .unwrap());
     }
@@ -140,12 +147,10 @@ mod tests {
 
         for i in 1..=5 {
             assert!(
-                tokio::fs::try_exists(format!("{}.{}", path_str, i))
+                tokio::fs::try_exists(format!("{path_str}.{i}"))
                     .await
                     .unwrap(),
-                "Expected {}.{} to exist",
-                path_str,
-                i
+                "Expected {path_str}.{i} to exist"
             );
         }
     }
@@ -181,15 +186,15 @@ mod tests {
         }
         writer.flush_all().await.unwrap();
 
-        assert!(tokio::fs::try_exists(format!("{}.1", path_str))
+        assert!(tokio::fs::try_exists(format!("{path_str}.1"))
             .await
             .unwrap());
-        assert!(tokio::fs::try_exists(format!("{}.2", path_str))
+        assert!(tokio::fs::try_exists(format!("{path_str}.2"))
             .await
             .unwrap());
 
-        let r1 = tokio::fs::read(format!("{}.1", path_str)).await.unwrap();
-        let r2 = tokio::fs::read(format!("{}.2", path_str)).await.unwrap();
+        let r1 = tokio::fs::read(format!("{path_str}.1")).await.unwrap();
+        let r2 = tokio::fs::read(format!("{path_str}.2")).await.unwrap();
         assert_eq!(r1, b"bbb");
         assert_eq!(r2, b"aaa");
     }
@@ -273,13 +278,13 @@ mod tests {
         }
         writer.flush_all().await.unwrap();
 
-        assert!(!tokio::fs::try_exists(format!("{}.3", path_str))
+        assert!(!tokio::fs::try_exists(format!("{path_str}.3"))
             .await
             .unwrap());
-        assert!(tokio::fs::try_exists(format!("{}.1", path_str))
+        assert!(tokio::fs::try_exists(format!("{path_str}.1"))
             .await
             .unwrap());
-        assert!(tokio::fs::try_exists(format!("{}.2", path_str))
+        assert!(tokio::fs::try_exists(format!("{path_str}.2"))
             .await
             .unwrap());
     }

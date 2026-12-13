@@ -13,7 +13,7 @@ use crate::crypto::hash_oid;
 use crate::der::extract_tbs_bytes;
 
 #[derive(AsnType, Clone, Debug, Decode, Encode, PartialEq, Eq, Hash)]
-pub(crate) struct RSASSAPSSParams {
+struct RSASSAPSSParams {
     #[rasn(tag(context, 0))]
     pub hash_algorithm: Option<rasn_pkix::AlgorithmIdentifier>,
     #[rasn(tag(context, 1))]
@@ -26,7 +26,7 @@ pub(crate) struct RSASSAPSSParams {
 
 /// Verify the signature on the OCSP response using the issuer's public key.
 #[inline]
-pub(crate) fn verify_ocsp_signature(
+fn verify_ocsp_signature(
     response_bytes: &[u8],
     basic_response: &BasicOcspResponse,
     issuer_cert: &Certificate,
@@ -55,105 +55,107 @@ fn verify_signature(
     issuer_cert: &Certificate,
 ) -> Result<()> {
     let spki = &issuer_cert.tbs_certificate.subject_public_key_info;
-    let alg: &dyn aws_lc_rs::signature::VerificationAlgorithm =
-        match *signature_algorithm.algorithm.deref().deref() {
-            // RSA + PKCS#1
-            [1, 2, 840, 113549, 1, 1, 11] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
-            [1, 2, 840, 113549, 1, 1, 12] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA384,
-            [1, 2, 840, 113549, 1, 1, 13] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA512,
-            #[cfg(not(feature = "fips"))]
-            [1, 2, 840, 113549, 1, 1, 5] => {
-                &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
-            }
+    let alg: &dyn aws_lc_rs::signature::VerificationAlgorithm = match *signature_algorithm
+        .algorithm
+        .deref()
+        .deref()
+    {
+        // RSA + PKCS#1
+        [1, 2, 840, 113_549, 1, 1, 11] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
+        [1, 2, 840, 113_549, 1, 1, 12] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA384,
+        [1, 2, 840, 113_549, 1, 1, 13] => &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA512,
+        #[cfg(not(feature = "fips"))]
+        [1, 2, 840, 113_549, 1, 1, 5] => {
+            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
+        }
 
-            // RSA-PSS
-            [1, 2, 840, 113549, 1, 1, 10] => {
-                let params: Option<RSASSAPSSParams> = spki
-                    .algorithm
-                    .parameters
-                    .as_ref()
-                    .map(|v| v.as_bytes())
-                    .and_then(|v| rasn::der::decode::<RSASSAPSSParams>(v).ok());
-                let halgorithm = params.and_then(|p| p.hash_algorithm);
-                let algorithm_oid = halgorithm.as_ref().map(|a| &a.algorithm);
-                let algorithm_oid_u32: Option<&[u32]> = algorithm_oid.map(|oid| oid.as_ref());
-                match algorithm_oid_u32 {
-                    Some([2, 16, 840, 1, 101, 3, 4, 2, 1]) => {
-                        &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256
-                    }
-                    Some([2, 16, 840, 1, 101, 3, 4, 2, 2]) => {
-                        &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA384
-                    }
-                    Some([2, 16, 840, 1, 101, 3, 4, 2, 3]) => {
-                        &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA512
-                    }
+        // RSA-PSS
+        [1, 2, 840, 113_549, 1, 1, 10] => {
+            let params: Option<RSASSAPSSParams> = spki
+                .algorithm
+                .parameters
+                .as_ref()
+                .map(rasn::types::Any::as_bytes)
+                .and_then(|v| rasn::der::decode::<RSASSAPSSParams>(v).ok());
+            let halgorithm = params.and_then(|p| p.hash_algorithm);
+            let algorithm_oid = halgorithm.as_ref().map(|a| &a.algorithm);
+            let algorithm_oid_u32: Option<&[u32]> = algorithm_oid.map(std::convert::AsRef::as_ref);
+            match algorithm_oid_u32 {
+                Some([2, 16, 840, 1, 101, 3, 4, 2, 1]) => {
+                    &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256
+                }
+                Some([2, 16, 840, 1, 101, 3, 4, 2, 2]) => {
+                    &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA384
+                }
+                Some([2, 16, 840, 1, 101, 3, 4, 2, 3]) => {
+                    &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA512
+                }
 
-                    _ => {
-                        return Err(anyhow::anyhow!(
-                            "Unsupported signature algorithm OID: {}",
-                            signature_algorithm.algorithm
-                        ))
-                    }
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "Unsupported signature algorithm OID: {}",
+                        signature_algorithm.algorithm
+                    ))
                 }
             }
+        }
 
-            // Ed25519
-            #[cfg(not(feature = "fips"))]
-            [1, 3, 101, 112] => &aws_lc_rs::signature::ED25519,
+        // Ed25519
+        #[cfg(not(feature = "fips"))]
+        [1, 3, 101, 112] => &aws_lc_rs::signature::ED25519,
 
-            // ECDSA
-            [1, 2, 840, 10045, 4, 3, algo] => {
-                let curve_oid: Option<ObjectIdentifier> = spki
-                    .algorithm
-                    .parameters
-                    .as_ref()
-                    .map(|v| v.as_bytes())
-                    .and_then(|v| rasn::der::decode::<ObjectIdentifier>(v).ok());
-                let curve_oid_u32: Option<&[u32]> = curve_oid.as_deref().map(|oid| oid.as_ref());
-                match (curve_oid_u32, algo) {
-                    // P-256
-                    (Some([1, 2, 840, 10045, 3, 1, 7]), 2) => {
-                        &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1
-                    }
-                    (Some([1, 2, 840, 10045, 3, 1, 7]), 3) => {
-                        &aws_lc_rs::signature::ECDSA_P256_SHA384_ASN1
-                    }
-                    (Some([1, 2, 840, 10045, 3, 1, 7]), 4) => {
-                        &aws_lc_rs::signature::ECDSA_P256_SHA512_ASN1
-                    }
+        // ECDSA
+        [1, 2, 840, 10045, 4, 3, algo] => {
+            let curve_oid: Option<ObjectIdentifier> = spki
+                .algorithm
+                .parameters
+                .as_ref()
+                .map(rasn::types::Any::as_bytes)
+                .and_then(|v| rasn::der::decode::<ObjectIdentifier>(v).ok());
+            let curve_oid_u32: Option<&[u32]> =
+                curve_oid.as_deref().map(std::convert::AsRef::as_ref);
+            match (curve_oid_u32, algo) {
+                // P-256
+                (Some([1, 2, 840, 10045, 3, 1, 7]), 2) => {
+                    &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1
+                }
+                (Some([1, 2, 840, 10045, 3, 1, 7]), 3) => {
+                    &aws_lc_rs::signature::ECDSA_P256_SHA384_ASN1
+                }
+                (Some([1, 2, 840, 10045, 3, 1, 7]), 4) => {
+                    &aws_lc_rs::signature::ECDSA_P256_SHA512_ASN1
+                }
 
-                    // P-384
-                    (Some([1, 3, 132, 0, 34]), 2) => &aws_lc_rs::signature::ECDSA_P384_SHA256_ASN1,
-                    (Some([1, 3, 132, 0, 34]), 3) => &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1,
-                    (Some([1, 3, 132, 0, 34]), 4) => &aws_lc_rs::signature::ECDSA_P384_SHA512_ASN1,
+                // P-384
+                (Some([1, 3, 132, 0, 34]), 2) => &aws_lc_rs::signature::ECDSA_P384_SHA256_ASN1,
+                (Some([1, 3, 132, 0, 34]), 3) => &aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1,
+                (Some([1, 3, 132, 0, 34]), 4) => &aws_lc_rs::signature::ECDSA_P384_SHA512_ASN1,
 
-                    // P-521
-                    (Some([1, 3, 132, 0, 35]), 2) => &aws_lc_rs::signature::ECDSA_P521_SHA256_ASN1,
-                    (Some([1, 3, 132, 0, 35]), 3) => &aws_lc_rs::signature::ECDSA_P521_SHA384_ASN1,
-                    (Some([1, 3, 132, 0, 35]), 4) => &aws_lc_rs::signature::ECDSA_P521_SHA512_ASN1,
+                // P-521
+                (Some([1, 3, 132, 0, 35]), 2) => &aws_lc_rs::signature::ECDSA_P521_SHA256_ASN1,
+                (Some([1, 3, 132, 0, 35]), 3) => &aws_lc_rs::signature::ECDSA_P521_SHA384_ASN1,
+                (Some([1, 3, 132, 0, 35]), 4) => &aws_lc_rs::signature::ECDSA_P521_SHA512_ASN1,
 
-                    // secp256k1 (not common but handle just in case)
-                    #[cfg(not(feature = "fips"))]
-                    (Some([1, 3, 132, 0, 10]), 2) => {
-                        &aws_lc_rs::signature::ECDSA_P256K1_SHA256_ASN1
-                    }
+                // secp256k1 (not common but handle just in case)
+                #[cfg(not(feature = "fips"))]
+                (Some([1, 3, 132, 0, 10]), 2) => &aws_lc_rs::signature::ECDSA_P256K1_SHA256_ASN1,
 
-                    _ => {
-                        return Err(anyhow::anyhow!(
-                            "Unsupported signature algorithm OID: {}",
-                            signature_algorithm.algorithm
-                        ))
-                    }
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "Unsupported signature algorithm OID: {}",
+                        signature_algorithm.algorithm
+                    ))
                 }
             }
+        }
 
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Unsupported signature algorithm OID: {}",
-                    signature_algorithm.algorithm
-                ))
-            }
-        };
+        _ => {
+            return Err(anyhow::anyhow!(
+                "Unsupported signature algorithm OID: {}",
+                signature_algorithm.algorithm
+            ))
+        }
+    };
 
     let signature = signature.as_raw_slice();
 
@@ -164,6 +166,10 @@ fn verify_signature(
 }
 
 /// Verify OCSP signature, trying certificates in the certs field if initial verification fails.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn verify_ocsp_signature_with_certs_field(
     response_bytes: &[u8],
     basic_response: &BasicOcspResponse,
@@ -222,11 +228,15 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
     Err(last_error)
 }
 
-/// Verify that the SingleResponse matches the leaf and issuer certs.
+/// Verify that the `SingleResponse` matches the leaf and issuer certs.
 ///
 /// This includes checking the issuer name and key hashes, and the serial number. This
 /// is important to prevent replay attacks where an attacker could use a valid OCSP response
 /// for a different certificate.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn verify_single_res(
     single_res: &SingleResponse,
     leaf_cert: &Certificate,
@@ -235,7 +245,7 @@ pub(crate) fn verify_single_res(
     if single_res.cert_id.issuer_name_hash.as_ref()
         != hash_oid(
             rasn::der::encode(&issuer_cert.tbs_certificate.subject)?,
-            single_res.cert_id.hash_algorithm.algorithm.clone(),
+            &single_res.cert_id.hash_algorithm.algorithm,
         )?
     {
         return Err(anyhow::anyhow!(
@@ -250,7 +260,7 @@ pub(crate) fn verify_single_res(
                 .subject_public_key_info
                 .subject_public_key
                 .as_raw_slice(),
-            single_res.cert_id.hash_algorithm.algorithm.clone(),
+            &single_res.cert_id.hash_algorithm.algorithm,
         )?
     {
         return Err(anyhow::anyhow!("Issuer key hash mismatch in OCSP response"));

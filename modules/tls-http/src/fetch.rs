@@ -20,19 +20,31 @@ use tokio::sync::RwLock as TokioRwLock;
 
 use crate::config::{TlsHttpConfig, TlsHttpOnDemandConfigData};
 
-pub type CertifiedKeyLock = Arc<RwLock<Option<Arc<rustls::sign::CertifiedKey>>>>;
-pub type ErrorMessageLock = Arc<RwLock<Option<String>>>;
-pub type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>>;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type CertifiedKeyLock = Arc<RwLock<Option<Arc<rustls::sign::CertifiedKey>>>>;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type ErrorMessageLock = Arc<RwLock<Option<String>>>;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>>;
 
 /// Emit a log event through the observability sink.
-pub fn emit_log(
+fn emit_log(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
     message: &str,
     target: &'static str,
     attributes: Vec<(&'static str, LogAttributeValue)>,
-    error_message: ErrorMessageLock,
+    error_message: &ErrorMessageLock,
 ) {
     event_sink.emit(ferron_observability::Event::Log(LogEvent {
         level,
@@ -45,7 +57,7 @@ pub fn emit_log(
     *error_message.write() = Some(message.to_string());
 }
 
-/// Emit a log event without setting the error_message lock.
+/// Emit a log event without setting the `error_message` lock.
 fn emit_log_simple(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     level: LogLevel,
@@ -92,11 +104,14 @@ struct TlsHttpResponse {
     certificate: String,
 }
 
+/// HTTPS client used to talk to the certificate endpoint.
+type TlsHttpClient = HyperClient<hyper_rustls::HttpsConnector<HttpConnector>, Empty<bytes::Bytes>>;
+
 /// Fetch a certificate for a specific domain from the given endpoint URL.
 ///
 /// Appends `?domain=<encoded>` to the URL for domain-specific certificate
 /// retrieval.
-pub async fn fetch_cert_for_domain(
+async fn fetch_cert_for_domain(
     url: &hyper::Uri,
     domain: &str,
     no_verification: bool,
@@ -105,6 +120,24 @@ pub async fn fetch_cert_for_domain(
     let hyper_client = build_hyper_client(no_verification)?;
 
     let endpoint_url = append_domain_to_url(url, domain).map_err(|_| ())?;
+    request_certified_key(&hyper_client, endpoint_url, event_sink, None).await
+}
+
+/// Request a certificate and private key from the endpoint and load them.
+///
+/// Every failure is logged as a warning (and, when `error_message` is given,
+/// stored there as the resolver's background error) before `Err(())` is
+/// returned. Request duration and count metrics are emitted along the way.
+async fn request_certified_key(
+    hyper_client: &TlsHttpClient,
+    endpoint_url: hyper::Uri,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    error_message: Option<&ErrorMessageLock>,
+) -> Result<Arc<rustls::sign::CertifiedKey>, ()> {
+    let warn = WarnLogger {
+        event_sink,
+        error_message,
+    };
     let start = Instant::now();
 
     let request = hyper::Request::builder()
@@ -112,12 +145,9 @@ pub async fn fetch_cert_for_domain(
         .uri(endpoint_url)
         .body(Empty::<bytes::Bytes>::new())
         .map_err(|e| {
-            emit_log_simple(
-                event_sink,
-                LogLevel::Warn,
+            warn.warn(
                 "TLS-HTTP request build failed",
                 &format!("Failed to build HTTP request for `tls-http`: {e}"),
-                "ferron-tls-http",
                 vec![("error.message", LogAttributeValue::String(e.to_string()))],
             );
         })?;
@@ -133,12 +163,9 @@ pub async fn fetch_cert_for_domain(
             Some("HTTP request duration for TLS certificate endpoint"),
             vec![("status", MetricAttributeValue::StaticStr("error"))],
         );
-        emit_log_simple(
-            event_sink,
-            LogLevel::Warn,
+        warn.warn(
             "TLS-HTTP request failed",
             &format!("Failed to send HTTP request for `tls-http`: {e}"),
-            "ferron-tls-http",
             vec![("error.message", LogAttributeValue::String(e.to_string()))],
         );
     })?;
@@ -164,18 +191,15 @@ pub async fn fetch_cert_for_domain(
     );
 
     if !response.status().is_success() {
-        emit_log_simple(
-            event_sink,
-            LogLevel::Warn,
+        warn.warn(
             "TLS-HTTP endpoint error",
             &format!(
                 "TLS certificate endpoint returned unsuccessful status: {}",
                 response.status()
             ),
-            "ferron-tls-http",
             vec![(
                 "http.status_code",
-                LogAttributeValue::I64(response.status().as_u16() as i64),
+                LogAttributeValue::I64(i64::from(response.status().as_u16())),
             )],
         );
         return Err(());
@@ -186,24 +210,27 @@ pub async fn fetch_cert_for_domain(
         .collect()
         .await
         .map_err(|e| {
-            emit_log_simple(
-                event_sink,
-                LogLevel::Warn,
+            warn.warn(
                 "TLS-HTTP response read failed",
                 &format!("Failed to read the HTTP response from TLS certificate endpoint: {e}"),
-                "ferron-tls-http",
                 vec![("error.message", LogAttributeValue::String(e.to_string()))],
             );
         })?
         .to_bytes();
 
-    let body: TlsHttpResponse = serde_json::from_slice(&body_bytes).map_err(|e| {
-        emit_log_simple(
-            event_sink,
-            LogLevel::Warn,
+    parse_certified_key(&body_bytes, &warn)
+}
+
+/// Parse the endpoint's JSON response and load its certificate chain and
+/// private key. Failures are logged through `warn`.
+fn parse_certified_key(
+    body_bytes: &[u8],
+    warn: &WarnLogger<'_>,
+) -> Result<Arc<rustls::sign::CertifiedKey>, ()> {
+    let body: TlsHttpResponse = serde_json::from_slice(body_bytes).map_err(|e| {
+        warn.warn(
             "TLS-HTTP response parse failed",
             &format!("Failed to parse the HTTP response from TLS certificate endpoint: {e}"),
-            "ferron-tls-http",
             vec![("error.message", LogAttributeValue::String(e.to_string()))],
         );
     })?;
@@ -211,26 +238,20 @@ pub async fn fetch_cert_for_domain(
     let cert_chain = rustls_pki_types::CertificateDer::pem_slice_iter(body.certificate.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| {
-            emit_log_simple(
-                event_sink,
-                LogLevel::Warn,
+            warn.warn(
                 "TLS-HTTP certificate chain parse failed",
                 &format!(
                     "Failed to parse the TLS certificate chain from TLS endpoint response: {e}"
                 ),
-                "ferron-tls-http",
                 vec![("error.message", LogAttributeValue::String(e.to_string()))],
             );
         })?;
 
     let private_key = rustls_pki_types::PrivateKeyDer::from_pem_slice(body.private_key.as_bytes())
         .map_err(|e| {
-            emit_log_simple(
-                event_sink,
-                LogLevel::Warn,
+            warn.warn(
                 "TLS-HTTP private key parse failed",
                 &format!("Failed to parse the TLS private key from TLS endpoint response: {e}"),
-                "ferron-tls-http",
                 vec![("error.message", LogAttributeValue::String(e.to_string()))],
             );
         })?;
@@ -239,12 +260,9 @@ pub async fn fetch_cert_for_domain(
         .key_provider
         .load_private_key(private_key)
         .map_err(|e| {
-            emit_log_simple(
-                event_sink,
-                LogLevel::Warn,
+            warn.warn(
                 "TLS-HTTP private key load failed",
                 &format!("Failed to load the TLS private key: {e}"),
-                "ferron-tls-http",
                 vec![("error.message", LogAttributeValue::String(e.to_string()))],
             );
         })?;
@@ -255,10 +273,60 @@ pub async fn fetch_cert_for_domain(
     )))
 }
 
+/// Logs warnings for a certificate request and, when `error_message` is set,
+/// also stores the message as the resolver's background error.
+struct WarnLogger<'a> {
+    event_sink: &'a Arc<ferron_observability::CompositeEventSink>,
+    error_message: Option<&'a ErrorMessageLock>,
+}
+
+impl WarnLogger<'_> {
+    fn warn(
+        &self,
+        summary: &'static str,
+        message: &str,
+        attributes: Vec<(&'static str, LogAttributeValue)>,
+    ) {
+        if let Some(error_message) = self.error_message {
+            emit_log(
+                self.event_sink,
+                LogLevel::Warn,
+                summary,
+                message,
+                "ferron-tls-http",
+                attributes,
+                error_message,
+            );
+        } else {
+            emit_log_simple(
+                self.event_sink,
+                LogLevel::Warn,
+                summary,
+                message,
+                "ferron-tls-http",
+                attributes,
+            );
+        }
+    }
+}
+
+/// Whether `new` should replace `existing`: true when there is no existing
+/// key, when either chain is empty, or when the leaf certificates differ.
+fn leaf_changed(
+    existing: Option<&rustls::sign::CertifiedKey>,
+    new: &rustls::sign::CertifiedKey,
+) -> bool {
+    let Some(existing) = existing else {
+        return true;
+    };
+    match (existing.cert.first(), new.cert.first()) {
+        (Some(old_leaf), Some(new_leaf)) => old_leaf.as_ref() != new_leaf.as_ref(),
+        _ => true,
+    }
+}
+
 /// Build a hyper HTTPS client.
-fn build_hyper_client(
-    no_verification: bool,
-) -> Result<HyperClient<hyper_rustls::HttpsConnector<HttpConnector>, Empty<bytes::Bytes>>, ()> {
+fn build_hyper_client(no_verification: bool) -> Result<TlsHttpClient, ()> {
     let tls_config = build_rustls_client_config(no_verification).map_err(|_| {
         // Error already logged at call sites
     })?;
@@ -279,17 +347,17 @@ fn append_domain_to_url(
 ) -> Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
     let mut url_parts = url.clone().into_parts();
     let domain_encoded = urlencoding::encode(domain);
-    let path_and_query_str = if let Some(path_and_query) = url_parts.path_and_query {
-        let query = path_and_query.query();
-        let query = if let Some(query) = query {
-            format!("{}&domain={}", query, domain_encoded)
-        } else {
-            format!("domain={}", domain_encoded)
-        };
-        format!("{}?{}", path_and_query.path(), query)
-    } else {
-        format!("/?domain={}", domain_encoded)
-    };
+    let path_and_query_str = url_parts.path_and_query.map_or_else(
+        || format!("/?domain={domain_encoded}"),
+        |path_and_query| {
+            let query = path_and_query.query();
+            let query = query.map_or_else(
+                || format!("domain={domain_encoded}"),
+                |query| format!("{query}&domain={domain_encoded}"),
+            );
+            format!("{}?{}", path_and_query.path(), query)
+        },
+    );
     url_parts.path_and_query = Some(path_and_query_str.parse()?);
     Ok(hyper::Uri::from_parts(url_parts)?)
 }
@@ -300,14 +368,18 @@ fn append_domain_to_url(
 /// for the requested hostname, sends an on-demand request through the channel
 /// to trigger a background fetch.
 #[derive(Debug)]
-pub struct TlsHttpOnDemandResolver {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TlsHttpOnDemandResolver {
     sni_cert_lock: SniCertLock,
     on_demand_tx: async_channel::Sender<(String, u16)>,
     port: u16,
 }
 
 impl TlsHttpOnDemandResolver {
-    pub fn new(
+    pub(crate) const fn new(
         sni_cert_lock: SniCertLock,
         on_demand_tx: async_channel::Sender<(String, u16)>,
         port: u16,
@@ -333,7 +405,9 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
             }
         }
 
-        let _ = self.on_demand_tx.try_send((sni.to_string(), self.port));
+        // The channel is unbounded, so the send fails only when the background
+        // task has stopped; then nobody can fetch the certificate anyway.
+        let _request_not_queued = self.on_demand_tx.try_send((sni.to_string(), self.port));
 
         None
     }
@@ -344,7 +418,11 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
 /// Receives `(sni_hostname, port)` requests from the resolver, checks the
 /// approval endpoint (if configured), fetches the certificate, stores it in
 /// the SNI map, and spawns a per-SNI refresh task.
-pub async fn run_tls_http_background_task(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn run_tls_http_background_task(
     on_demand_rx: async_channel::Receiver<(String, u16)>,
     on_demand_configs: Arc<TokioRwLock<Vec<TlsHttpOnDemandConfigData>>>,
     sni_cert_lock: SniCertLock,
@@ -366,7 +444,7 @@ pub async fn run_tls_http_background_task(
             "ferron-tls-http",
             vec![
                 ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-                ("tls.port", LogAttributeValue::I64(port as i64)),
+                ("tls.port", LogAttributeValue::I64(i64::from(port))),
             ],
         );
         emit_metric(
@@ -394,64 +472,25 @@ pub async fn run_tls_http_background_task(
                 "ferron-tls-http",
                 vec![
                     ("tls.sni", LogAttributeValue::String(sni_hostname)),
-                    ("tls.port", LogAttributeValue::I64(port as i64)),
+                    ("tls.port", LogAttributeValue::I64(i64::from(port))),
                 ],
             );
             continue;
         };
 
-        match check_ask_endpoint(
-            &sni_hostname,
-            config.on_demand_ask.as_deref(),
-            config.on_demand_ask_auth.as_deref(),
-            config.on_demand_ask_no_verification,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                emit_log_simple(
-                    &event_sink,
-                    LogLevel::Error,
-                    "Certificate issuance denied",
-                    &format!(
-                        "The TLS certificate cannot be issued for \"{}\" hostname",
-                        sni_hostname
-                    ),
-                    "ferron-tls-http",
-                    vec![("tls.sni", LogAttributeValue::String(sni_hostname))],
-                );
-                continue;
-            }
-            Err(err) => {
-                emit_log_simple(
-                    &event_sink,
-                    LogLevel::Error,
-                    "Ask endpoint error",
-                    &format!(
-                        "Error while determining if the TLS certificate can be issued for \
-                         \"{sni_hostname}\" hostname: {err}"
-                    ),
-                    "ferron-tls-http",
-                    vec![
-                        ("tls.sni", LogAttributeValue::String(sni_hostname)),
-                        ("error.message", LogAttributeValue::String(err.to_string())),
-                    ],
-                );
-                continue;
-            }
+        if !is_issuance_allowed(&sni_hostname, &config, &event_sink).await {
+            continue;
         }
 
-        let certified_key = match fetch_cert_for_domain(
+        let Ok(certified_key) = fetch_cert_for_domain(
             &config.url,
             &sni_hostname,
             config.no_verification,
             &event_sink,
         )
         .await
-        {
-            Ok(key) => key,
-            Err(()) => continue,
+        else {
+            continue;
         };
 
         if let Some(first_cert) = certified_key.cert.first() {
@@ -476,99 +515,159 @@ pub async fn run_tls_http_background_task(
             "ferron-tls-http",
             vec![
                 ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
-                ("tls.port", LogAttributeValue::I64(port as i64)),
+                ("tls.port", LogAttributeValue::I64(i64::from(port))),
             ],
         );
 
-        let sni = sni_hostname;
-        let sni_cert_lock2 = sni_cert_lock.clone();
-        let refresh_config = config;
-        let event_sink2 = event_sink.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(refresh_config.refresh_interval).await;
-
-                match fetch_cert_for_domain(
-                    &refresh_config.url,
-                    &sni,
-                    refresh_config.no_verification,
-                    &event_sink2,
-                )
-                .await
-                {
-                    Ok(new_cert) => {
-                        let key_changed = {
-                            let map = sni_cert_lock2.read().await;
-                            match map.get(&sni) {
-                                Some(existing) => {
-                                    let old_leaf = existing.cert.first();
-                                    let new_leaf = new_cert.cert.first();
-                                    match (old_leaf, new_leaf) {
-                                        (Some(a), Some(b)) => a.as_ref() != b.as_ref(),
-                                        _ => true,
-                                    }
-                                }
-                                None => true,
-                            }
-                        };
-
-                        if key_changed {
-                            if let Some(first_cert) = new_cert.cert.first() {
-                                observability::emit_certificate_not_after(
-                                    &event_sink2,
-                                    "http",
-                                    &sni,
-                                    first_cert,
-                                );
-                            }
-                            sni_cert_lock2.write().await.insert(sni.clone(), new_cert);
-                            emit_log_simple(
-                                &event_sink2,
-                                LogLevel::Info,
-                                "TLS-HTTP certificate refreshed",
-                                &format!(
-                                    "TLS certificate refreshed successfully from HTTP endpoint for {sni}"
-                                ),
-                                "ferron-tls-http",
-                                vec![(
-                                    "ferron.tls_http.host",
-                                    LogAttributeValue::String(sni.clone()),
-                                )],
-                            );
-                            emit_metric(
-                                &event_sink2,
-                                "ferron.tls_http.certificates_refreshed_total",
-                                MetricValue::U64(1),
-                                MetricType::Counter,
-                                None,
-                                Some("Total TLS certificate refresh outcomes from HTTP endpoint"),
-                                vec![("status", MetricAttributeValue::StaticStr("success"))],
-                            );
-                        }
-                    }
-                    Err(()) => {
-                        // fetch_cert_for_domain already logs errors
-                    }
-                }
-
-                emit_metric(
-                    &event_sink2,
-                    "ferron.tls_http.next_refresh_seconds",
-                    MetricValue::U64(refresh_config.refresh_interval.as_secs()),
-                    MetricType::Gauge,
-                    Some("s"),
-                    Some("Seconds until next certificate refresh"),
-                    vec![],
-                );
-            }
-        });
+        tokio::spawn(refresh_on_demand_cert_loop(
+            sni_hostname,
+            config,
+            sni_cert_lock.clone(),
+            event_sink.clone(),
+        ));
     }
+}
+
+/// Ask the approval endpoint (if configured) whether a certificate may be
+/// issued for `sni_hostname`. A denial or an endpoint error is logged and
+/// counts as not allowed.
+async fn is_issuance_allowed(
+    sni_hostname: &str,
+    config: &TlsHttpOnDemandConfigData,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> bool {
+    match check_ask_endpoint(
+        sni_hostname,
+        config.on_demand_ask.as_deref(),
+        config.on_demand_ask_auth.as_deref(),
+        config.on_demand_ask_no_verification,
+    )
+    .await
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            emit_log_simple(
+                event_sink,
+                LogLevel::Error,
+                "Certificate issuance denied",
+                &format!("The TLS certificate cannot be issued for \"{sni_hostname}\" hostname"),
+                "ferron-tls-http",
+                vec![(
+                    "tls.sni",
+                    LogAttributeValue::String(sni_hostname.to_string()),
+                )],
+            );
+            false
+        }
+        Err(err) => {
+            emit_log_simple(
+                event_sink,
+                LogLevel::Error,
+                "Ask endpoint error",
+                &format!(
+                    "Error while determining if the TLS certificate can be issued for \
+                     \"{sni_hostname}\" hostname: {err}"
+                ),
+                "ferron-tls-http",
+                vec![
+                    (
+                        "tls.sni",
+                        LogAttributeValue::String(sni_hostname.to_string()),
+                    ),
+                    ("error.message", LogAttributeValue::String(err.to_string())),
+                ],
+            );
+            false
+        }
+    }
+}
+
+/// Periodically re-fetch an on-demand certificate and replace the stored one
+/// when its leaf certificate changed. Runs until the task is dropped.
+async fn refresh_on_demand_cert_loop(
+    sni: String,
+    refresh_config: TlsHttpOnDemandConfigData,
+    sni_cert_lock: SniCertLock,
+    event_sink: Arc<ferron_observability::CompositeEventSink>,
+) {
+    loop {
+        tokio::time::sleep(refresh_config.refresh_interval).await;
+
+        // On failure `fetch_cert_for_domain` has already logged the error.
+        if let Ok(new_cert) = fetch_cert_for_domain(
+            &refresh_config.url,
+            &sni,
+            refresh_config.no_verification,
+            &event_sink,
+        )
+        .await
+        {
+            let key_changed = {
+                let map = sni_cert_lock.read().await;
+                leaf_changed(map.get(&sni).map(AsRef::as_ref), &new_cert)
+            };
+
+            if key_changed {
+                if let Some(first_cert) = new_cert.cert.first() {
+                    observability::emit_certificate_not_after(
+                        &event_sink,
+                        "http",
+                        &sni,
+                        first_cert,
+                    );
+                }
+                sni_cert_lock.write().await.insert(sni.clone(), new_cert);
+                emit_log_simple(
+                    &event_sink,
+                    LogLevel::Info,
+                    "TLS-HTTP certificate refreshed",
+                    &format!("TLS certificate refreshed successfully from HTTP endpoint for {sni}"),
+                    "ferron-tls-http",
+                    vec![(
+                        "ferron.tls_http.host",
+                        LogAttributeValue::String(sni.clone()),
+                    )],
+                );
+                emit_refreshed_metric(&event_sink);
+            }
+        }
+
+        emit_next_refresh_metric(&event_sink, refresh_config.refresh_interval);
+    }
+}
+
+/// Count one successful certificate refresh.
+fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSink>) {
+    emit_metric(
+        event_sink,
+        "ferron.tls_http.certificates_refreshed_total",
+        MetricValue::U64(1),
+        MetricType::Counter,
+        None,
+        Some("Total TLS certificate refresh outcomes from HTTP endpoint"),
+        vec![("status", MetricAttributeValue::StaticStr("success"))],
+    );
+}
+
+/// Report the time until the next certificate refresh.
+fn emit_next_refresh_metric(
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    refresh_interval: std::time::Duration,
+) {
+    emit_metric(
+        event_sink,
+        "ferron.tls_http.next_refresh_seconds",
+        MetricValue::U64(refresh_interval.as_secs()),
+        MetricType::Gauge,
+        Some("s"),
+        Some("Seconds until next certificate refresh"),
+        vec![],
+    );
 }
 
 /// Check the approval endpoint to see if a certificate can be issued for the
 /// given domain.
-pub async fn check_ask_endpoint(
+async fn check_ask_endpoint(
     domain: &str,
     on_demand_ask: Option<&str>,
     auth: Option<&str>,
@@ -604,7 +703,11 @@ pub async fn check_ask_endpoint(
     Ok(response.status().is_success())
 }
 
-pub async fn fetch_tls_cert_loop(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn fetch_tls_cert_loop(
     config: TlsHttpConfig,
     certified_key: CertifiedKeyLock,
     error_message: ErrorMessageLock,
@@ -619,7 +722,7 @@ pub async fn fetch_tls_cert_loop(
         &format!("TLS-HTTP certificate polling started for {url_string}"),
         "ferron-tls-http",
         vec![("ferron.tls_http.url", LogAttributeValue::String(url_string))],
-        error_message.clone(),
+        &error_message,
     );
 
     let Ok(tls_config) = build_rustls_client_config(config.no_verification) else {
@@ -630,15 +733,12 @@ pub async fn fetch_tls_cert_loop(
             "Can't build TLS client configuration for `tls-http`",
             "ferron-tls-http",
             Vec::new(),
-            error_message.clone(),
+            &error_message,
         );
         return;
     };
 
-    let hyper_client: HyperClient<
-        hyper_rustls::HttpsConnector<HttpConnector>,
-        Empty<bytes::Bytes>,
-    > = HyperClient::builder(TokioExecutor::new()).build(
+    let hyper_client: TlsHttpClient = HyperClient::builder(TokioExecutor::new()).build(
         hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls_config)
             .https_or_http()
@@ -655,195 +755,22 @@ pub async fn fetch_tls_cert_loop(
             tokio::time::sleep(config.refresh_interval).await;
         }
 
-        let start = Instant::now();
-        let request = match hyper::Request::builder()
-            .method("GET")
-            .uri(config.url.clone())
-            .body(Empty::<bytes::Bytes>::new())
-        {
-            Ok(req) => req,
-            Err(e) => {
-                emit_log(
-                    &event_sink,
-                    LogLevel::Warn,
-                    "TLS-HTTP request build failed",
-                    &format!("Failed to build HTTP request for `tls-http`: {e}"),
-                    "ferron-tls-http",
-                    vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    error_message.clone(),
-                );
-                continue;
-            }
-        };
-
-        let response = match hyper_client.request(request).await {
-            Ok(res) => res,
-            Err(e) => {
-                let duration = start.elapsed().as_secs_f64();
-                emit_metric(
-                    &event_sink,
-                    "ferron.tls_http.request_duration_seconds",
-                    MetricValue::F64(duration),
-                    MetricType::Histogram(None),
-                    Some("s"),
-                    Some("HTTP request duration for TLS certificate endpoint"),
-                    vec![("status", MetricAttributeValue::StaticStr("error"))],
-                );
-                emit_log(
-                    &event_sink,
-                    LogLevel::Warn,
-                    "TLS-HTTP request failed",
-                    &format!("Failed to send HTTP request for `tls-http`: {e}"),
-                    "ferron-tls-http",
-                    vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    error_message.clone(),
-                );
-                continue;
-            }
-        };
-
-        let duration = start.elapsed().as_secs_f64();
-        emit_metric(
+        let Ok(certified_key_to_write) = request_certified_key(
+            &hyper_client,
+            config.url.clone(),
             &event_sink,
-            "ferron.tls_http.request_duration_seconds",
-            MetricValue::F64(duration),
-            MetricType::Histogram(None),
-            Some("s"),
-            Some("HTTP request duration for TLS certificate endpoint"),
-            vec![("status", MetricAttributeValue::StaticStr("success"))],
-        );
-        emit_metric(
-            &event_sink,
-            "ferron.tls_http.requests_total",
-            MetricValue::U64(1),
-            MetricType::Counter,
-            None,
-            Some("Total HTTP requests to TLS certificate endpoint"),
-            vec![("status", MetricAttributeValue::StaticStr("success"))],
-        );
-
-        if !response.status().is_success() {
-            emit_log(
-                &event_sink,
-                LogLevel::Warn,
-                "TLS-HTTP endpoint error",
-                &format!(
-                    "TLS certificate endpoint returned unsuccessful status: {}",
-                    response.status()
-                ),
-                "ferron-tls-http",
-                vec![(
-                    "http.status_code",
-                    LogAttributeValue::I64(response.status().as_u16() as i64),
-                )],
-                error_message.clone(),
-            );
+            Some(&error_message),
+        )
+        .await
+        else {
             continue;
-        }
-
-        let body_bytes = match response.into_body().collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(e) => {
-                emit_log(
-                    &event_sink,
-                    LogLevel::Warn,
-                    "TLS-HTTP response read failed",
-                    &format!("Failed to read the HTTP response from TLS certificate endpoint: {e}"),
-                    "ferron-tls-http",
-                    vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    error_message.clone(),
-                );
-                continue;
-            }
         };
-        let body: TlsHttpResponse = match serde_json::from_slice(&body_bytes) {
-            Ok(b) => b,
-            Err(e) => {
-                emit_log(
-                    &event_sink,
-                    LogLevel::Warn,
-                    "TLS-HTTP response parse failed",
-                    &format!(
-                        "Failed to parse the HTTP response from TLS certificate endpoint: {e}"
-                    ),
-                    "ferron-tls-http",
-                    vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    error_message.clone(),
-                );
-                continue;
-            }
-        };
-        let cert_chain =
-            match rustls_pki_types::CertificateDer::pem_slice_iter(body.certificate.as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(cert) => cert,
-                Err(e) => {
-                    emit_log(
-                        &event_sink,
-                        LogLevel::Warn,
-                        "TLS-HTTP certificate chain parse failed",
-                        &format!(
-                        "Failed to parse the TLS certificate chain from TLS endpoint response: {e}"
-                    ),
-                        "ferron-tls-http",
-                        vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                        error_message.clone(),
-                    );
-                    continue;
-                }
-            };
-        let private_key =
-            match rustls_pki_types::PrivateKeyDer::from_pem_slice(body.private_key.as_bytes()) {
-                Ok(key) => key,
-                Err(e) => {
-                    emit_log(
-                        &event_sink,
-                        LogLevel::Warn,
-                        "TLS-HTTP private key parse failed",
-                        &format!(
-                            "Failed to parse the TLS private key from TLS endpoint response: {e}"
-                        ),
-                        "ferron-tls-http",
-                        vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                        error_message.clone(),
-                    );
-                    continue;
-                }
-            };
-        let signing_key = match rustls::crypto::aws_lc_rs::default_provider()
-            .key_provider
-            .load_private_key(private_key)
-        {
-            Ok(key) => key,
-            Err(e) => {
-                emit_log(
-                    &event_sink,
-                    LogLevel::Warn,
-                    "TLS-HTTP private key load failed",
-                    &format!("Failed to load the TLS private key: {e}"),
-                    "ferron-tls-http",
-                    vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    error_message.clone(),
-                );
-                continue;
-            }
-        };
-        let certified_key_to_write =
-            Arc::new(rustls::sign::CertifiedKey::new(cert_chain, signing_key));
 
         // Check if the certified key has actually changed
-        let key_changed = match certified_key.read().as_ref() {
-            Some(existing) => {
-                let old_cert = existing.cert.first();
-                let new_cert = certified_key_to_write.cert.first();
-                match (old_cert, new_cert) {
-                    (Some(a), Some(b)) => a.as_ref() != b.as_ref(),
-                    _ => true,
-                }
-            }
-            None => true,
-        };
+        let key_changed = leaf_changed(
+            certified_key.read().as_ref().map(AsRef::as_ref),
+            &certified_key_to_write,
+        );
 
         if key_changed {
             if let Some(first_cert) = certified_key_to_write.cert.first() {
@@ -861,38 +788,26 @@ pub async fn fetch_tls_cert_loop(
                     "ferron.tls_http.host",
                     LogAttributeValue::String(host.clone()),
                 )],
-                error_message.clone(),
+                &error_message,
             );
-            emit_metric(
-                &event_sink,
-                "ferron.tls_http.certificates_refreshed_total",
-                MetricValue::U64(1),
-                MetricType::Counter,
-                None,
-                Some("Total TLS certificate refresh outcomes from HTTP endpoint"),
-                vec![("status", MetricAttributeValue::StaticStr("success"))],
-            );
+            emit_refreshed_metric(&event_sink);
         }
 
-        emit_metric(
-            &event_sink,
-            "ferron.tls_http.next_refresh_seconds",
-            MetricValue::U64(config.refresh_interval.as_secs()),
-            MetricType::Gauge,
-            Some("s"),
-            Some("Seconds until next certificate refresh"),
-            vec![],
-        );
+        emit_next_refresh_metric(&event_sink, config.refresh_interval);
     }
 }
 
 #[derive(Debug)]
-pub struct TlsHttpResolver {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TlsHttpResolver {
     certified_key: CertifiedKeyLock,
 }
 
 impl TlsHttpResolver {
-    pub fn new(certified_key: CertifiedKeyLock) -> Self {
+    pub(crate) const fn new(certified_key: CertifiedKeyLock) -> Self {
         Self { certified_key }
     }
 }
@@ -910,7 +825,7 @@ impl ResolvesServerCert for TlsHttpResolver {
 ///
 /// If `no_verification` is true, all certificate validation is skipped
 /// (for testing or internal endpoints).
-pub fn build_rustls_client_config(
+fn build_rustls_client_config(
     no_verification: bool,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -952,24 +867,23 @@ pub fn build_rustls_client_config(
             }
 
             fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme::*;
+                use rustls::SignatureScheme as Scheme;
                 vec![
-                    ECDSA_NISTP384_SHA384,
-                    ECDSA_NISTP256_SHA256,
-                    ED25519,
-                    RSA_PSS_SHA512,
-                    RSA_PSS_SHA384,
-                    RSA_PSS_SHA256,
-                    RSA_PKCS1_SHA512,
-                    RSA_PKCS1_SHA384,
-                    RSA_PKCS1_SHA256,
+                    Scheme::ECDSA_NISTP384_SHA384,
+                    Scheme::ECDSA_NISTP256_SHA256,
+                    Scheme::ED25519,
+                    Scheme::RSA_PSS_SHA512,
+                    Scheme::RSA_PSS_SHA384,
+                    Scheme::RSA_PSS_SHA256,
+                    Scheme::RSA_PKCS1_SHA512,
+                    Scheme::RSA_PKCS1_SHA384,
+                    Scheme::RSA_PKCS1_SHA256,
                 ]
             }
         }
 
         Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .with_safe_default_protocol_versions()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth())
@@ -977,8 +891,7 @@ pub fn build_rustls_client_config(
         let root_store = build_root_cert_store()?;
 
         Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .with_safe_default_protocol_versions()?
             .with_root_certificates(root_store)
             .with_no_client_auth())
     }

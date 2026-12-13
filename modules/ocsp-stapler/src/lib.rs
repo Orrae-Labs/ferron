@@ -6,6 +6,8 @@
 //! Once loaded, any TLS provider can use `ferron_ocsp::get_service_handle()` to
 //! wrap its certificate resolver with `OcspStapler` for automatic OCSP stapling.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 mod background;
@@ -26,7 +28,7 @@ struct OcspStaplerModule {
 }
 
 impl Module for OcspStaplerModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ocsp-stapler"
     }
 
@@ -44,7 +46,13 @@ impl Module for OcspStaplerModule {
         // New flow: take the startup pieces from the types crate and spawn the
         // OCSP background task from this module so heavy deps live here.
         match ferron_ocsp::take_ocsp_startup_state() {
-            Ok((receiver, cache, host_map, cancel_token, event_sink)) => {
+            Ok(ferron_ocsp::OcspStartupState {
+                receiver,
+                cache,
+                host_map,
+                cancel_token,
+                event_sink,
+            }) => {
                 // Spawn the module-owned background task on the secondary runtime
                 runtime.spawn_secondary_task(crate::background::background_ocsp_task(
                     receiver,
@@ -55,7 +63,7 @@ impl Module for OcspStaplerModule {
                 ));
             }
             Err(ferron_ocsp::AlreadyInitialized) => {
-                log_debug!("OCSP stapling service already running (reusing existing instance)")
+                log_debug!("OCSP stapling service already running (reusing existing instance)");
             }
         }
         Ok(())

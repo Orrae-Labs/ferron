@@ -6,7 +6,7 @@ use rcgen::{
 };
 
 #[inline]
-pub async fn generate_csr(
+pub(super) async fn generate_csr(
     mut identifiers: instant_acme::Identifiers<'_>,
     algo: &'static SignatureAlgorithm,
     key_size: Option<RsaKeySize>,

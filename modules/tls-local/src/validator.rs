@@ -1,7 +1,11 @@
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_tls::validate_tls_common;
 
-pub struct TlsLocalConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TlsLocalConfigurationValidator;
 
 impl ConfigurationValidator for TlsLocalConfigurationValidator {
     fn validate_block(

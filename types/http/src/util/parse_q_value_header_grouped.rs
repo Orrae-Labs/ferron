@@ -33,7 +33,7 @@ impl FromStr for HeaderValue {
                 .unwrap_or(0.0)
         });
 
-        Ok(HeaderValue { value, q_value })
+        Ok(Self { value, q_value })
     }
 }
 
@@ -51,6 +51,7 @@ impl FromStr for HeaderValue {
 /// // groups[0] = {"text/html", "text/plain"} (q=0.8)
 /// // groups[1] = {"text/xml"} (q=0.5)
 /// ```
+#[must_use]
 pub fn parse_q_value_header_grouped(header: &str) -> Vec<BTreeSet<String>> {
     let mut values: Vec<HeaderValue> = header
         .split(',')
@@ -72,7 +73,7 @@ pub fn parse_q_value_header_grouped(header: &str) -> Vec<BTreeSet<String>> {
     if let Some(first) = values.first() {
         grouped.push(BTreeSet::from([first.value.clone()]));
     }
-    for (previous, current) in values.windows(2).map(|w| (&w[0], &w[1])) {
+    for (previous, current) in values.iter().zip(values.iter().skip(1)) {
         if current.q_value == previous.q_value {
             if let Some(last) = grouped.last_mut() {
                 last.insert(current.value.clone());

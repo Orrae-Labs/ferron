@@ -12,14 +12,14 @@ pub enum TraceSamplingMode {
     AlwaysOn,
     /// Sample no traces.
     AlwaysOff,
-    /// Respect the parent span's sampling decision; AlwaysOn for root spans.
+    /// Respect the parent span's sampling decision; `AlwaysOn` for root spans.
     ParentBasedAlwaysOn,
     /// Sample a fixed ratio of traces based on trace ID.
     TraceIdRatioBased {
         /// Sampling ratio in [0.0, 1.0]. 0.0 means never sample, 1.0 means always sample.
         ratio: f64,
     },
-    /// Parent-based with TraceIdRatioBased for root spans.
+    /// Parent-based with `TraceIdRatioBased` for root spans.
     ParentBasedTraceIdRatio {
         /// Sampling ratio for root spans in [0.0, 1.0].
         ratio: f64,
@@ -42,22 +42,22 @@ impl TraceSamplingMode {
     /// sampled traces, so reporting a wrong value silently skews every
     /// aggregated number derived from traces.
     #[inline]
+    #[must_use]
     pub fn root_probability(&self) -> Option<f64> {
         let probability = match self {
-            TraceSamplingMode::AlwaysOn | TraceSamplingMode::ParentBasedAlwaysOn => 1.0,
-            TraceSamplingMode::AlwaysOff => 0.0,
-            TraceSamplingMode::TraceIdRatioBased { ratio }
-            | TraceSamplingMode::ParentBasedTraceIdRatio { ratio } => *ratio,
+            Self::AlwaysOn | Self::ParentBasedAlwaysOn => 1.0,
+            Self::AlwaysOff => 0.0,
+            Self::TraceIdRatioBased { ratio } | Self::ParentBasedTraceIdRatio { ratio } => *ratio,
             // Attribute-based sampling takes an all-or-nothing decision per trace,
             // so there is no ratio to extrapolate from.
-            TraceSamplingMode::AttributeBased { .. } => return None,
+            Self::AttributeBased { .. } => return None,
         };
         (probability > 0.0 && probability < 1.0 && probability.is_finite()).then_some(probability)
     }
 }
 
 /// A rule for attribute-based sampling.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttributeSamplingRule {
     /// The attribute key to match against.
     pub attribute: String,
@@ -66,7 +66,7 @@ pub struct AttributeSamplingRule {
 }
 
 /// Matcher for attribute-based sampling rules.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttributeMatcher {
     /// Exact string match.
     Exact(String),
@@ -102,7 +102,7 @@ impl Default for TraceSamplingConfig {
     }
 }
 
-/// Trace sampler that evaluates sampling decisions without OTel SDK dependencies.
+/// Trace sampler that evaluates sampling decisions without `OTel` SDK dependencies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceSampler {
     mode: TraceSamplingMode,
@@ -111,6 +111,7 @@ pub struct TraceSampler {
 impl TraceSampler {
     /// Create a new sampler from a configuration.
     #[inline]
+    #[must_use]
     pub fn new(config: &TraceSamplingConfig) -> Self {
         Self {
             mode: config.mode.clone(),
@@ -121,8 +122,9 @@ impl TraceSampler {
     ///
     /// - `parent`: The parent span reference, if any.
     /// - `trace_id`: The 32-byte trace ID from the event trace context.
-    /// - `builder_attributes`: Attributes set on the SpanBuilder before build.
+    /// - `builder_attributes`: Attributes set on the `SpanBuilder` before build.
     #[inline]
+    #[must_use]
     pub fn should_sample(
         &self,
         parent: Option<&Parent>,
@@ -132,12 +134,12 @@ impl TraceSampler {
         match &self.mode {
             TraceSamplingMode::AlwaysOn => true,
             TraceSamplingMode::AlwaysOff => false,
-            TraceSamplingMode::ParentBasedAlwaysOn => self.parent_based_always_on(parent),
+            TraceSamplingMode::ParentBasedAlwaysOn => Self::parent_based_always_on(parent),
             TraceSamplingMode::TraceIdRatioBased { ratio } => {
                 trace_id.is_none_or(|tid| trace_id_ratio_sample(tid, *ratio))
             }
             TraceSamplingMode::ParentBasedTraceIdRatio { ratio } => {
-                self.parent_based_trace_id_ratio(parent, trace_id, *ratio)
+                Self::parent_based_trace_id_ratio(parent, trace_id, *ratio)
             }
             TraceSamplingMode::AttributeBased {
                 rules,
@@ -147,16 +149,15 @@ impl TraceSampler {
     }
 
     #[inline]
-    fn parent_based_always_on(&self, parent: Option<&Parent>) -> bool {
+    fn parent_based_always_on(parent: Option<&Parent>) -> bool {
         match parent {
             Some(Parent::ById { sampled, .. }) => sampled.unwrap_or(true),
-            _ => true,
+            Some(Parent::ByKey(_)) | None => true,
         }
     }
 
     #[inline]
     fn parent_based_trace_id_ratio(
-        &self,
         parent: Option<&Parent>,
         trace_id: Option<&[u8; 32]>,
         ratio: f64,
@@ -186,7 +187,9 @@ fn trace_id_ratio_sample(trace_id: &[u8; 32], ratio: f64) -> bool {
     let hash = xxhash_rust::xxh3::xxh3_64(trace_id);
 
     // Normalize correctly to [0.0, 1.0)
-    let normalized = (hash >> 11) as f64 / (1u64 << 53) as f64;
+    // The top 53 bits fit an f64 mantissa exactly.
+    let normalized =
+        ferron_core::cast::u64_to_f64(hash >> 11) / ferron_core::cast::u64_to_f64(1u64 << 53);
 
     normalized < ratio
 }
@@ -211,12 +214,16 @@ fn attribute_based_sample(
                 AttributeMatcher::Exact(expected) => match value {
                     TraceAttributeValue::String(s) => s == expected,
                     TraceAttributeValue::StaticStr(s) => *s == expected.as_str(),
-                    _ => false,
+                    TraceAttributeValue::Bool(_)
+                    | TraceAttributeValue::I64(_)
+                    | TraceAttributeValue::F64(_) => false,
                 },
                 AttributeMatcher::Prefix(prefix) => match value {
                     TraceAttributeValue::String(s) => s.starts_with(prefix.as_str()),
                     TraceAttributeValue::StaticStr(s) => s.starts_with(prefix.as_str()),
-                    _ => false,
+                    TraceAttributeValue::Bool(_)
+                    | TraceAttributeValue::I64(_)
+                    | TraceAttributeValue::F64(_) => false,
                 },
                 AttributeMatcher::Exists => true,
             }
@@ -250,7 +257,7 @@ pub fn parse_trace_sampling_config(
                 .children
                 .as_ref()
                 .and_then(|c| c.get_value("ratio"))
-                .and_then(|v| v.as_float())
+                .and_then(ferron_core::config::ServerConfigurationValue::as_float)
                 .unwrap_or(1.0);
             TraceSamplingMode::TraceIdRatioBased { ratio }
         }
@@ -259,7 +266,7 @@ pub fn parse_trace_sampling_config(
                 .children
                 .as_ref()
                 .and_then(|c| c.get_value("ratio"))
-                .and_then(|v| v.as_float())
+                .and_then(ferron_core::config::ServerConfigurationValue::as_float)
                 .unwrap_or(1.0);
             TraceSamplingMode::ParentBasedTraceIdRatio { ratio }
         }
@@ -274,8 +281,7 @@ pub fn parse_trace_sampling_config(
             let rules = entry
                 .children
                 .as_ref()
-                .map(parse_attribute_sampling_rules)
-                .unwrap_or_default();
+                .map_or_default(parse_attribute_sampling_rules);
             TraceSamplingMode::AttributeBased {
                 rules,
                 default_action,
@@ -298,12 +304,12 @@ fn parse_attribute_sampling_rules(
         return Vec::new();
     };
 
-    let Some(rule_entries) = rules_block.directives.get("rule") else {
+    let Some(rule_directives) = rules_block.directives.get("rule") else {
         return Vec::new();
     };
 
     let mut rules = Vec::new();
-    for entry in rule_entries {
+    for entry in rule_directives {
         let Some(match_type) = entry.args.first().and_then(|v| v.as_str()) else {
             continue;
         };
@@ -346,7 +352,77 @@ fn parse_attribute_based_default_action(value: &str) -> Option<AttributeBasedDef
     }
 }
 
+/// Checks that a `ratio` entry is one float between 0.0 and 1.0.
+fn check_ratio_entry(
+    ratio_entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match ratio_entry.args.as_slice() {
+        [ServerConfigurationValue::Float(r, _)] if (0.0..=1.0).contains(r) => Ok(()),
+        [ServerConfigurationValue::Float(..)] => {
+            Err("Invalid `ratio` value: must be between 0.0 and 1.0".into())
+        }
+        [_] => Err("Invalid `ratio` value: must be a float between 0.0 and 1.0".into()),
+        _ => Err(
+            "Invalid `ratio` directive: expected exactly 1 argument (a float between 0.0 and 1.0)"
+                .into(),
+        ),
+    }
+}
+
+/// Checks that a `default_action` entry is one of `sample` or `drop`.
+fn check_default_action_entry(
+    da_entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let [value] = da_entry.args.as_slice() else {
+        return Err(
+            "Invalid `default_action` directive: expected exactly 1 argument ('sample' or 'drop')"
+                .into(),
+        );
+    };
+    match value.as_str() {
+        Some("sample" | "drop") => Ok(()),
+        Some(value) => Err(format!(
+            "Invalid `default_action` value '{value}': must be 'sample' or 'drop'"
+        )
+        .into()),
+        None => Err("Invalid `default_action` value: must be a string ('sample' or 'drop')".into()),
+    }
+}
+
+/// Checks the argument count of an `attribute_based` sampling `rule`.
+fn check_rule_entry(
+    rule_entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let arg_count = rule_entry.args.len();
+    if !(2..=3).contains(&arg_count) {
+        return Err(format!(
+            "Invalid `rule` directive: expected 2 or 3 arguments (match_type, attribute, [value]), got {arg_count}"
+        )
+        .into());
+    }
+    match rule_entry.args.first().and_then(|v| v.as_str()) {
+        Some(match_type @ ("exact" | "prefix")) if arg_count != 3 => Err(format!(
+            "Invalid `{match_type}` rule: expected 3 arguments (match_type, attribute, value), got {arg_count}"
+        )
+        .into()),
+        Some("exists") if arg_count != 2 => Err(format!(
+            "Invalid `exists` rule: expected 2 arguments (match_type, attribute), got {arg_count}"
+        )
+        .into()),
+        Some("exact" | "prefix" | "exists") | None => Ok(()),
+        Some(other) => Err(format!(
+            "Invalid rule match type '{other}': must be 'exact', 'prefix', or 'exists'"
+        )
+        .into()),
+    }
+}
+
 /// Validate a `trace_sampling` directive.
+///
+/// # Errors
+///
+/// Returns an error when a child directive has the wrong number or type of
+/// arguments.
 pub fn validate_trace_sampling_directive(
     entry: &ServerConfigurationDirectiveEntry,
     validator_ctx: &mut ConfigurationValidatorContext,
@@ -358,30 +434,7 @@ pub fn validate_trace_sampling_directive(
             if let Some(children) = &entry.children {
                 if let Some(ratio_entries) = children.directives.get("ratio") {
                     for ratio_entry in ratio_entries {
-                        if ratio_entry.args.len() != 1 {
-                            let err: Box<dyn std::error::Error> =
-                                "Invalid `ratio` directive: expected exactly 1 argument (a float between 0.0 and 1.0)"
-                                    .to_string()
-                                    .into();
-                            Err(err)?;
-                        } else if !matches!(
-                            &ratio_entry.args[0],
-                            ServerConfigurationValue::Float(_, _)
-                        ) {
-                            let err: Box<dyn std::error::Error> =
-                                "Invalid `ratio` value: must be a float between 0.0 and 1.0"
-                                    .to_string()
-                                    .into();
-                            Err(err)?;
-                        } else if let ServerConfigurationValue::Float(r, _) = &ratio_entry.args[0] {
-                            if *r < 0.0 || *r > 1.0 {
-                                let err: Box<dyn std::error::Error> =
-                                    "Invalid `ratio` value: must be between 0.0 and 1.0"
-                                        .to_string()
-                                        .into();
-                                Err(err)?;
-                            }
-                        }
+                        check_ratio_entry(ratio_entry)?;
                     }
                 }
             }
@@ -390,28 +443,7 @@ pub fn validate_trace_sampling_directive(
             if let Some(children) = &entry.children {
                 if let Some(da_entries) = children.directives.get("default_action") {
                     for da_entry in da_entries {
-                        if da_entry.args.len() != 1 {
-                            let err: Box<dyn std::error::Error> =
-                                "Invalid `default_action` directive: expected exactly 1 argument ('sample' or 'drop')"
-                                    .to_string()
-                                    .into();
-                            Err(err)?;
-                        } else if let Some(value) = da_entry.args[0].as_str() {
-                            if value != "sample" && value != "drop" {
-                                let err: Box<dyn std::error::Error> = format!(
-                                    "Invalid `default_action` value '{}': must be 'sample' or 'drop'",
-                                    value
-                                )
-                                .into();
-                                Err(err)?;
-                            }
-                        } else {
-                            let err: Box<dyn std::error::Error> =
-                                "Invalid `default_action` value: must be a string ('sample' or 'drop')"
-                                    .to_string()
-                                    .into();
-                            Err(err)?;
-                        }
+                        check_default_action_entry(da_entry)?;
                     }
                 }
 
@@ -430,49 +462,7 @@ pub fn validate_trace_sampling_directive(
                         if let Some(rules_block) = &rules_entry.children {
                             if let Some(rule_entries) = rules_block.directives.get("rule") {
                                 for rule_entry in rule_entries {
-                                    if rule_entry.args.len() < 2 || rule_entry.args.len() > 3 {
-                                        let err: Box<dyn std::error::Error> = format!(
-                                            "Invalid `rule` directive: expected 2 or 3 arguments (match_type, attribute, [value]), got {}",
-                                            rule_entry.args.len()
-                                        )
-                                        .into();
-                                        Err(err)?;
-                                    }
-                                    if let Some(match_type) =
-                                        rule_entry.args.first().and_then(|v| v.as_str())
-                                    {
-                                        match match_type {
-                                            "exact" | "prefix" => {
-                                                if rule_entry.args.len() != 3 {
-                                                    let err: Box<dyn std::error::Error> = format!(
-                                                        "Invalid `{}` rule: expected 3 arguments (match_type, attribute, value), got {}",
-                                                        match_type,
-                                                        rule_entry.args.len()
-                                                    )
-                                                    .into();
-                                                    Err(err)?;
-                                                }
-                                            }
-                                            "exists" => {
-                                                if rule_entry.args.len() != 2 {
-                                                    let err: Box<dyn std::error::Error> = format!(
-                                                        "Invalid `exists` rule: expected 2 arguments (match_type, attribute), got {}",
-                                                        rule_entry.args.len()
-                                                    )
-                                                    .into();
-                                                    Err(err)?;
-                                                }
-                                            }
-                                            other => {
-                                                let err: Box<dyn std::error::Error> = format!(
-                                                    "Invalid rule match type '{}': must be 'exact', 'prefix', or 'exists'",
-                                                    other
-                                                )
-                                                .into();
-                                                Err(err)?;
-                                            }
-                                        }
-                                    }
+                                    check_rule_entry(rule_entry)?;
                                 }
                             }
                         }
@@ -482,8 +472,7 @@ pub fn validate_trace_sampling_directive(
         }
         Some(other) => {
             let err: Box<dyn std::error::Error> = format!(
-                "Invalid trace sampling mode '{}': must be one of 'always_on', 'always_off', 'parentbased_always_on', 'traceidratio', 'parentbased_traceidratio', 'attribute_based'",
-                other
+                "Invalid trace sampling mode '{other}': must be one of 'always_on', 'always_off', 'parentbased_always_on', 'traceidratio', 'parentbased_traceidratio', 'attribute_based'"
             )
             .into();
             Err(err)?;

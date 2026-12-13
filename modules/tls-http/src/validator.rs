@@ -6,7 +6,11 @@ use ferron_core::config::{
 use ferron_core::validate_directive;
 use ferron_tls::validate_tls_common;
 
-pub struct TlsHttpConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TlsHttpConfigurationValidator;
 
 impl ConfigurationValidator for TlsHttpConfigurationValidator {
     fn validate_block(

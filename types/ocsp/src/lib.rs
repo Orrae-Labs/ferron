@@ -17,14 +17,15 @@
 //! # Usage
 //!
 //! 1. Configure an event sink with `set_event_sink(...)` before startup so logs and metrics can be emitted.
-//! 2. The `ocsp-stapler` module should call `take_ocsp_startup_state()` during its ModuleLoader startup
+//! 2. The `ocsp-stapler` module should call `take_ocsp_startup_state()` during its `ModuleLoader` startup
 //!    and spawn the returned receiver task on the module's runtime.
 //! 3. In your TLS provider, call `get_service_handle()` and wrap your resolver:
 //!    ```ignore
-//!    if let Some(handle) = ferron_ocsp::get_service_handle() {
-//!        config.cert_resolver = Arc::new(OcspStapler::new(inner_resolver, &handle));
-//!    }
+//!    let handle = ferron_ocsp::get_service_handle();
+//!    config.cert_resolver = Arc::new(OcspStapler::new(inner_resolver, &handle));
 //!    ```
+
+#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,43 +95,54 @@ pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
     *state.event_sink.write() = Some(event_sink);
 }
 
-/// Take the startup pieces required to spawn the OCSP background task from
-/// another crate (e.g., the ocsp-stapler module). This consumes the receiver
-/// so the caller is responsible for spawning the background task. Returns
-/// `Err(AlreadyInitialized)` if the receiver was already taken (service
-/// already initialized).
-#[allow(clippy::type_complexity)]
-pub fn take_ocsp_startup_state() -> Result<
-    (
-        mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
-        OcspCache,
-        OcspHostMap,
-        CancellationToken,
-        Option<Arc<CompositeEventSink>>,
-    ),
-    AlreadyInitialized,
-> {
+/// What the OCSP background task needs to start.
+pub struct OcspStartupState {
+    /// Certificate chains queued for OCSP fetching.
+    pub receiver: mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
+    /// Shared OCSP response cache.
+    pub cache: OcspCache,
+    /// Hostname per certificate, for per-host metrics.
+    pub host_map: OcspHostMap,
+    /// Cancelled when the service shuts down.
+    pub cancel_token: CancellationToken,
+    /// Sink for logs and metrics, if one was set.
+    pub event_sink: Option<Arc<CompositeEventSink>>,
+}
+
+/// Take the startup pieces required to spawn the OCSP background task.
+///
+/// Another crate (e.g. the ocsp-stapler module) calls this. It consumes the
+/// receiver, so the caller is responsible for spawning the background task.
+///
+/// # Errors
+///
+/// Returns `AlreadyInitialized` if the receiver was already taken (the
+/// service is already running).
+pub fn take_ocsp_startup_state() -> Result<OcspStartupState, AlreadyInitialized> {
     let state = get_or_init_global();
     let receiver = state.receiver.lock().take().ok_or(AlreadyInitialized)?;
-    let cache = state.cache.clone();
-    let host_map = state.host_map.clone();
-    let cancel_token = state.cancel_token.clone();
-    let event_sink = state.event_sink.read().clone();
-    Ok((receiver, cache, host_map, cancel_token, event_sink))
+    Ok(OcspStartupState {
+        receiver,
+        cache: state.cache.clone(),
+        host_map: state.host_map.clone(),
+        cancel_token: state.cancel_token.clone(),
+        event_sink: state.event_sink.read().clone(),
+    })
 }
 
 /// Get the global `OcspServiceHandle`.
 ///
-/// Always returns `Some`; the channel and cache are created on first access.
-/// Certs can be queued via the returned handle even before `init_ocsp_service`
-/// spawns the background task.
-pub fn get_service_handle() -> Option<OcspServiceHandle> {
+/// The channel and cache are created on first access. Certs can be queued
+/// via the returned handle even before `init_ocsp_service` spawns the
+/// background task.
+#[must_use]
+pub fn get_service_handle() -> OcspServiceHandle {
     let state = get_or_init_global();
-    Some(OcspServiceHandle {
+    OcspServiceHandle {
         sender: state.sender.clone(),
         cache: state.cache.clone(),
         host_map: state.host_map.clone(),
-    })
+    }
 }
 
 /// Cheap to clone (`Arc`-backed channels and locks).
@@ -145,7 +157,8 @@ impl OcspServiceHandle {
     /// Send a `Vec<CertificateDer<'static>>` to the background task for OCSP fetching.
     pub fn preload(&self, cert: Vec<CertificateDer<'static>>) {
         if !cert.is_empty() {
-            let _ = self.sender.send(cert);
+            // A send fails only after the background task has stopped.
+            let _service_stopped = self.sender.send(cert);
         }
     }
 
@@ -236,7 +249,8 @@ impl ResolvesServerCert for OcspStapler {
             } else {
                 // Not in cache yet, trigger fetch
                 drop(cached);
-                let _ = self.sender.send(original_key.cert.clone());
+                // A send fails only after the background task has stopped.
+                let _service_stopped = self.sender.send(original_key.cert.clone());
             }
         }
         Some(original_key)

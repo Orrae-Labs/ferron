@@ -21,6 +21,18 @@ pub fn register_tls_common_directives(
     subblock: DirectiveSubblock,
     applicable_protocols: Option<&'static [&'static str]>,
 ) {
+    register_certificate_directives(registry, subblock, applicable_protocols);
+    register_crypto_directives(registry, subblock, applicable_protocols);
+    register_ocsp_children(registry, applicable_protocols);
+    register_ticket_keys_children(registry, applicable_protocols);
+}
+
+/// Register `cert`, `key` and the `client_auth*` directives.
+fn register_certificate_directives(
+    registry: &mut DirectiveRegistry,
+    subblock: DirectiveSubblock,
+    applicable_protocols: Option<&'static [&'static str]>,
+) {
     registry
         .register(
             Directive {
@@ -82,7 +94,16 @@ pub fn register_tls_common_directives(
                 subblock_link: None,
             },
             subblock,
-        )
+        );
+}
+
+/// Register the cipher suite, key exchange, version, `ocsp` and `ticket_keys` directives.
+fn register_crypto_directives(
+    registry: &mut DirectiveRegistry,
+    subblock: DirectiveSubblock,
+    applicable_protocols: Option<&'static [&'static str]>,
+) {
+    registry
         .register(
             Directive {
                 name: "cipher_suite",
@@ -155,11 +176,9 @@ pub fn register_tls_common_directives(
             },
             subblock,
         );
-    register_ocsp_children(registry, applicable_protocols);
-    register_ticket_keys_children(registry, applicable_protocols);
 }
 
-fn register_ocsp_children(
+const fn register_ocsp_children(
     _registry: &mut DirectiveRegistry,
     _applicable_protocols: Option<&'static [&'static str]>,
 ) {

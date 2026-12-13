@@ -1,7 +1,7 @@
 //! Shared TLS configuration types and parsing.
 //!
 //! Provides configuration structs that can be parsed from a
-//! [`ServerConfigurationBlock`](ferron_core::config::ServerConfigurationBlock).
+//! [`ServerConfigurationBlock`].
 //! These types are reusable across any TLS resolver provider.
 
 use ferron_core::config::{
@@ -39,6 +39,7 @@ pub enum TlsCipherSuite {
 
 impl TlsCipherSuite {
     /// Parse a cipher suite name from a string.
+    #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
             "TLS_AES_128_GCM_SHA256" => Some(Self::Tls13Aes128GcmSha256),
@@ -76,6 +77,7 @@ pub enum TlsKxGroup {
 
 impl TlsKxGroup {
     /// Parse an ECDH curve name from a string.
+    #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
             "secp256r1" => Some(Self::Secp256r1),
@@ -99,6 +101,7 @@ pub enum TlsVersion {
 
 impl TlsVersion {
     /// Parse a TLS version string.
+    #[must_use]
     pub fn try_parse(s: &str) -> Option<Self> {
         match s {
             "TLSv1.2" => Some(Self::Tls12),
@@ -129,6 +132,7 @@ impl TlsCryptoConfig {
     /// - `ecdh_curve <name>` (multiple allowed)
     /// - `min_version <version>`
     /// - `max_version <version>`
+    #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let cipher_suites = collect_multi_values(config, "cipher_suite")
             .iter()
@@ -191,19 +195,19 @@ impl TlsClientAuthConfig {
     ///   - `webpki`: Mozilla roots fallback
     ///
     /// If `client_auth_ca` is omitted, defaults to `webpki`.
+    #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let enabled = config.get_flag("client_auth");
         let required = enabled
             && config
                 .get_value("client_auth_required")
-                .and_then(|v| v.as_boolean())
+                .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
                 .unwrap_or(true);
 
         let ca_source = match collect_first_string(config, "client_auth_ca").as_deref() {
             Some("system") => TlsClientAuthCaSource::SystemRoots,
-            Some("webpki") => TlsClientAuthCaSource::WebPkiRoots,
+            Some("webpki") | None => TlsClientAuthCaSource::WebPkiRoots,
             Some(path) => TlsClientAuthCaSource::SingleCaCert(path.to_string()),
-            None => TlsClientAuthCaSource::WebPkiRoots, // default fallback
         };
 
         Self {
@@ -249,6 +253,7 @@ impl OcspConfig {
     /// ```
     ///
     /// Returns `OcspConfig` with `enabled: true` by default if no block is found.
+    #[must_use]
     pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let Some(ocsp_directive) = config.directives.get("ocsp") else {
             return Self { enabled: true };
@@ -275,7 +280,8 @@ impl OcspConfig {
 
 impl TlsServerConfig {
     /// Parse full TLS config from a TLS configuration block.
-    pub fn from_config(config: &ServerConfigurationBlock) -> Result<Self, String> {
+    #[must_use]
+    pub fn from_config(config: &ServerConfigurationBlock) -> Self {
         let cert_path = collect_first_string(config, "cert");
         let key_path = collect_first_string(config, "key");
 
@@ -283,33 +289,27 @@ impl TlsServerConfig {
         let client_auth = TlsClientAuthConfig::from_config(config);
         let ocsp = OcspConfig::from_config(config);
 
-        Ok(Self {
+        Self {
             cert_path,
             key_path,
             crypto,
             client_auth,
             ocsp,
-        })
+        }
     }
 }
 
 /// Collect all string values for a multi-value directive (e.g. `cipher_suite`).
 fn collect_multi_values(config: &ServerConfigurationBlock, name: &str) -> Vec<String> {
-    config
-        .directives
-        .get(name)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|e| e.args.first())
-                .filter_map(|v| {
-                    v.as_string_with_interpolations(
-                        &std::collections::HashMap::<String, String>::new(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    config.directives.get(name).map_or_default(|entries| {
+        entries
+            .iter()
+            .filter_map(|e| e.args.first())
+            .filter_map(|v| {
+                v.as_string_with_interpolations(&std::collections::HashMap::<String, String>::new())
+            })
+            .collect()
+    })
 }
 
 /// Get the first string value for a directive.
@@ -323,6 +323,11 @@ fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option
 ///
 /// This is a helper used by the builder module and by any provider
 /// that needs to construct a root store for client verification.
+///
+/// # Errors
+///
+/// Returns an error if the CA source cannot be loaded or holds an invalid
+/// certificate.
 pub fn build_root_cert_store(
     ca_source: &TlsClientAuthCaSource,
 ) -> Result<Arc<rustls::RootCertStore>, Box<dyn std::error::Error>> {
@@ -365,7 +370,12 @@ fn load_ca_cert_file(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| match e {
             rustls_pki_types::pem::Error::Io(err) => err,
-            err => std::io::Error::other(err),
+            err @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
+            | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
+            | rustls_pki_types::pem::Error::Base64Decode(_)
+            | rustls_pki_types::pem::Error::NoItemsFound
+            | rustls_pki_types::pem::Error::SectionTooLarge
+            | _) => std::io::Error::other(err),
         })
 }
 
@@ -398,7 +408,10 @@ fn directive_value<'a>(
     Some((value, entry_span(entry)))
 }
 
-fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<Option<ServerConfigurationSpan>> {
+/// Where OCSP stapling was turned off; the span is `None` when the entry has no location.
+struct OcspDisabledAt(Option<ServerConfigurationSpan>);
+
+fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<OcspDisabledAt> {
     let entry = config.directives.get("ocsp")?.first()?;
 
     if entry
@@ -407,7 +420,7 @@ fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<Option<ServerConfi
         .and_then(ServerConfigurationValue::as_boolean)
         == Some(false)
     {
-        return Some(entry_span(entry));
+        return Some(OcspDisabledAt(entry_span(entry)));
     }
 
     let ocsp_block = entry.children.as_ref()?;
@@ -415,7 +428,7 @@ fn ocsp_disabled(config: &ServerConfigurationBlock) -> Option<Option<ServerConfi
     if enabled_entry.get_flag() {
         None
     } else {
-        Some(entry_span(enabled_entry))
+        Some(OcspDisabledAt(entry_span(enabled_entry)))
     }
 }
 
@@ -477,18 +490,17 @@ pub fn add_tls_common_best_practice_diagnostics(
                     span,
                 );
             }
-            Some((ServerConfigurationValue::InterpolatedString(_, _), _)) => {}
             None => {
                 validator_ctx.add_best_practice_violation(
                     "`client_auth true` without `client_auth_ca` uses the default public webpki roots; prefer a private CA bundle file for mTLS",
                     config.span.clone(),
                 );
             }
-            _ => {}
+            Some(_) => {}
         }
     }
 
-    if let Some(span) = ocsp_disabled(config) {
+    if let Some(OcspDisabledAt(span)) = ocsp_disabled(config) {
         validator_ctx.add_best_practice_violation(
             "`ocsp` is disabled; keep OCSP stapling enabled for better TLS privacy, performance, and revocation behavior",
             span,
@@ -522,9 +534,10 @@ pub fn add_tls_common_best_practice_diagnostics(
 
             if ticket_keys_auto_rotate(block) {
                 if let Some((value, span)) = directive_value(block, "rotation_interval") {
-                    if value.as_duration().is_some_and(|duration| {
-                        duration > std::time::Duration::from_secs(24 * 60 * 60)
-                    }) {
+                    if value
+                        .as_duration()
+                        .is_some_and(|duration| duration > std::time::Duration::from_hours(24))
+                    {
                         validator_ctx.add_best_practice_violation(
                             "`ticket_keys.rotation_interval` is longer than 24 hours; rotate session ticket keys every 12-24 hours in production",
                             span,

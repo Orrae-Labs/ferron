@@ -24,20 +24,24 @@ use xxhash_rust::xxh3::xxh3_128;
 /// Counter for unique temp file names within this process.
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// In-memory ACME cache contents, keyed by cache key.
+pub type MemoryCache = Arc<RwLock<HashMap<String, Vec<u8>>>>;
+
 /// Represents the type of cache to use for storing ACME data.
 pub enum AcmeCache {
     /// Use an in-memory cache.
-    Memory(Arc<RwLock<HashMap<String, Vec<u8>>>>),
+    Memory(MemoryCache),
     /// Use a file-based cache.
     File(PathBuf),
 }
 
 impl AcmeCache {
     /// Returns the backing directory for file caches.
+    #[must_use]
     pub fn cache_dir(&self) -> Option<PathBuf> {
         match self {
-            AcmeCache::Memory(_) => None,
-            AcmeCache::File(path) => Some(path.clone()),
+            Self::Memory(_) => None,
+            Self::File(path) => Some(path.clone()),
         }
     }
 
@@ -47,8 +51,8 @@ impl AcmeCache {
             return None;
         }
         match self {
-            AcmeCache::Memory(cache) => cache.read().await.get(key).cloned(),
-            AcmeCache::File(path) => tokio::fs::read(path.join(key)).await.ok(),
+            Self::Memory(cache) => cache.read().await.get(key).cloned(),
+            Self::File(path) => tokio::fs::read(path.join(key)).await.ok(),
         }
     }
 
@@ -58,6 +62,11 @@ impl AcmeCache {
     /// filesystem never observe partially written JSON. Temp files are
     /// dot-prefixed (`.<key>.tmp.<pid>.<n>`) so `challenge_*` / `lock_*`
     /// directory scans ignore them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `InvalidInput` error for a key that is not a valid cache key,
+    /// and the I/O error when opening, writing or renaming the file fails.
     pub async fn set(&self, key: &str, value: Vec<u8>) -> Result<(), std::io::Error> {
         if !is_valid_key(key) {
             return Err(std::io::Error::new(
@@ -66,11 +75,11 @@ impl AcmeCache {
             ));
         }
         match self {
-            AcmeCache::Memory(cache) => {
+            Self::Memory(cache) => {
                 cache.write().await.insert(key.to_string(), value);
                 Ok(())
             }
-            AcmeCache::File(path) => {
+            Self::File(path) => {
                 tokio::fs::create_dir_all(path).await.unwrap_or_default();
                 let tmp_name = format!(
                     ".{key}.tmp.{}-{}",
@@ -94,7 +103,9 @@ impl AcmeCache {
                 }
                 .await;
                 if write_result.is_err() {
-                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    // The write error is returned below; a leftover temp file is dot-prefixed
+                    // and ignored by directory scans.
+                    let _cleanup_result = tokio::fs::remove_file(&tmp_path).await;
                 }
                 write_result
             }
@@ -107,11 +118,12 @@ impl AcmeCache {
             return;
         }
         match self {
-            AcmeCache::Memory(cache) => {
+            Self::Memory(cache) => {
                 cache.write().await.remove(key);
             }
-            AcmeCache::File(path) => {
-                let _ = tokio::fs::remove_file(path.join(key)).await;
+            Self::File(path) => {
+                // Best-effort: a missing file already means the entry is gone.
+                let _best_effort_removal = tokio::fs::remove_file(path.join(key)).await;
             }
         }
     }
@@ -122,6 +134,7 @@ impl AcmeCache {
 /// Keys are internally generated (`prefix_<base64url>`), but challenge tokens
 /// originate from the ACME server, so hashing keeps them safe. This guard
 /// prevents accidental path traversal if a key ever contains separators.
+#[must_use]
 pub fn is_valid_key(key: &str) -> bool {
     if key.is_empty() || key.len() > 255 {
         return false;
@@ -143,6 +156,7 @@ pub struct CertificateCacheData {
 }
 
 /// Generates an account cache key from contact emails and ACME directory URL.
+#[must_use]
 pub fn get_account_cache_key(contact: &[String], directory: &str) -> String {
     format!(
         "account_{}",
@@ -153,8 +167,9 @@ pub fn get_account_cache_key(contact: &[String], directory: &str) -> String {
 }
 
 /// Generates a certificate cache key from ACME configuration and optional profile.
+#[must_use]
 pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
-    let mut sorted_domains = config.domains.to_vec();
+    let mut sorted_domains = config.domains.clone();
     sorted_domains.sort_unstable();
     let domains_joined = sorted_domains.join(",");
     format!(
@@ -167,7 +182,7 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
                     config
                         .profile
                         .as_deref()
-                        .map_or("".to_string(), |p| format!(";{p}")),
+                        .map_or_else(String::new, |p| format!(";{p}")),
                     if config.cert_algo_default {
                         String::new()
                     } else {
@@ -188,6 +203,7 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
 }
 
 /// Generates a hostname cache key for on-demand configs.
+#[must_use]
 pub fn get_hostname_cache_key(port: u16, sni_hostname: Option<&str>) -> String {
     format!(
         "hostname_{}",
@@ -196,7 +212,7 @@ pub fn get_hostname_cache_key(port: u16, sni_hostname: Option<&str>) -> String {
                 format!(
                     "{}{}",
                     port,
-                    sni_hostname.map_or("".to_string(), |h| format!(";{h}"))
+                    sni_hostname.map_or_else(String::new, |h| format!(";{h}"))
                 )
                 .as_bytes()
             )
@@ -210,6 +226,7 @@ pub fn get_hostname_cache_key(port: u16, sni_hostname: Option<&str>) -> String {
 /// The token comes from the ACME server, so it is hashed to keep the file
 /// name fixed-length and free of path separators. No file extension, matching
 /// the existing `account_*` / `certificate_*` convention.
+#[must_use]
 pub fn get_challenge_http_key(token: &str) -> String {
     format!(
         "challenge_http_{}",
@@ -219,6 +236,7 @@ pub fn get_challenge_http_key(token: &str) -> String {
 }
 
 /// Generates a shared-file key for a TLS-ALPN-01 challenge identifier (usually the DNS name).
+#[must_use]
 pub fn get_challenge_tls_key(identifier: &str) -> String {
     format!(
         "challenge_tls_{}",
@@ -232,16 +250,19 @@ pub fn get_challenge_tls_key(identifier: &str) -> String {
 /// `get_certificate_cache_key` returns `certificate_<hash>`; this returns
 /// `lock_certificate_<hash>` so `ls lock_*` groups all cert locks together
 /// while keeping the cert/lock pairing obvious.
+#[must_use]
 pub fn get_cert_lock_key(config: &crate::config::AcmeConfig) -> String {
     format!("lock_{}", get_certificate_cache_key(config))
 }
 
 /// Generates the lockfile key paired with an account cache key.
+#[must_use]
 pub fn get_account_lock_key(contact: &[String], directory: &str) -> String {
     format!("lock_{}", get_account_cache_key(contact, directory))
 }
 
 /// Generates the lockfile key paired with a hostname (on-demand) cache key.
+#[must_use]
 pub fn get_hostname_lock_key(port: u16, sni_hostname: Option<&str>) -> String {
     format!("lock_{}", get_hostname_cache_key(port, sni_hostname))
 }
@@ -281,16 +302,16 @@ mod tests {
             directory: "https://directory.placeholder.invalid".into(),
             eab_key: None,
             provider_list: Arc::new(RwLock::new(crate::config::AcmeProviderList::empty())),
-            account_cache: AcmeCache::Memory(Arc::new(Default::default())),
-            certificate_cache: AcmeCache::Memory(Arc::new(Default::default())),
-            certified_key_lock: Arc::new(Default::default()),
-            tls_alpn_01_data_lock: Arc::new(Default::default()),
-            http_01_data_lock: Arc::new(Default::default()),
+            account_cache: AcmeCache::Memory(Arc::new(RwLock::default())),
+            certificate_cache: AcmeCache::Memory(Arc::new(RwLock::default())),
+            certified_key_lock: Arc::new(RwLock::default()),
+            tls_alpn_01_data_lock: Arc::new(RwLock::default()),
+            http_01_data_lock: Arc::new(RwLock::default()),
             dns_client: None,
             account: None,
             save_paths: None,
             post_obtain_command: None,
-            error_message: Arc::new(Default::default()),
+            error_message: Arc::new(parking_lot::RwLock::default()),
         };
         let cert_key = get_certificate_cache_key(&cert_key_config);
         let lock_key = get_cert_lock_key(&cert_key_config);
@@ -357,7 +378,7 @@ mod tests {
         assert_eq!(names, vec!["certificate_testkey".to_string()]);
         cache.remove("certificate_testkey").await;
         assert_eq!(cache.get("certificate_testkey").await, None);
-        let _ = tokio::fs::remove_dir(&dir).await;
+        let _cleanup_result = tokio::fs::remove_dir(&dir).await;
 
         // Invalid keys are rejected, not written.
         assert!(cache.set("../evil", b"x".to_vec()).await.is_err());

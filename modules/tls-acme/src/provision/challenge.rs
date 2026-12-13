@@ -14,7 +14,7 @@ const DNS_PROPAGATION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Gives up after [`DNS_PROPAGATION_TIMEOUT`] and lets the CA validate anyway.
 /// When the nameservers can't be resolved (for example for a private zone),
 /// it waits the full timeout instead.
-pub(crate) async fn wait_for_dns_propagation(
+pub(super) async fn wait_for_dns_propagation(
     challenge_domain: &str,
     value: &str,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -87,7 +87,7 @@ pub(crate) async fn wait_for_dns_propagation(
 ///
 /// Clears in-memory locks and removes shared challenge files published for
 /// peers (best-effort; expired leftovers are pruned by TTL anyway).
-pub(crate) async fn cleanup_challenge_data(
+pub(super) async fn cleanup_challenge_data(
     config: &AcmeConfig,
     dns_01_domains: &[String],
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -123,7 +123,9 @@ pub(crate) async fn cleanup_challenge_data(
             if let Some(ref dns_client) = config.dns_client {
                 for domain in dns_01_domains {
                     let challenge_domain = format!("_acme-challenge.{domain}");
-                    let _ = dns_client
+                    // Best-effort: a leftover TXT record does not affect later orders,
+                    // which delete it again before publishing their own.
+                    let _cleanup_result = dns_client
                         .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
                         .await;
                     emit_log(
@@ -140,6 +142,8 @@ pub(crate) async fn cleanup_challenge_data(
                 }
             }
         }
-        _ => {}
+        instant_acme::ChallengeType::DeviceAttest01
+        | instant_acme::ChallengeType::Unknown(_)
+        | _ => {}
     }
 }

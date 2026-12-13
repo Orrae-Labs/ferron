@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
@@ -58,7 +60,7 @@ fn parse_enabled_fields(
     let fields = log_config
         .directives
         .get("fields")
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .iter()
                 .flat_map(|entry| entry.args.iter())
@@ -66,22 +68,21 @@ fn parse_enabled_fields(
                     arg.as_string_with_interpolations(&std::collections::HashMap::new())
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Arc::new(fields)
 }
 
 struct JsonFormatObservabilityProvider;
 
 impl Provider<LogFormatterContext> for JsonFormatObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "json"
     }
 
     fn execute(&self, ctx: &mut LogFormatterContext) -> Result<(), Box<dyn std::error::Error>> {
         let enabled_fields = parse_enabled_fields(&ctx.log_config);
         let mut visitor = JsonVisitor {
-            inner: Default::default(),
+            inner: Map::default(),
             enabled_fields,
         };
         ctx.access_event.visit(&mut visitor);
@@ -92,16 +93,14 @@ impl Provider<LogFormatterContext> for JsonFormatObservabilityProvider {
 
 struct JsonApplicationFormatObservabilityProvider;
 
-impl Provider<ApplicationLogFormatterContext<'static>>
-    for JsonApplicationFormatObservabilityProvider
-{
-    fn name(&self) -> &str {
+impl Provider<ApplicationLogFormatterContext> for JsonApplicationFormatObservabilityProvider {
+    fn name(&self) -> &'static str {
         "json"
     }
 
     fn execute(
         &self,
-        ctx: &mut ApplicationLogFormatterContext<'static>,
+        ctx: &mut ApplicationLogFormatterContext,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut json_attributes_map = serde_json::Map::new();
         ctx.log_event.attributes.iter().for_each(|(k, v)| {
@@ -172,7 +171,7 @@ impl ModuleLoader for JsonFormatObservabilityModuleLoader {
     ) -> ferron_core::registry::RegistryBuilder {
         registry
             .with_provider::<LogFormatterContext, _>(|| Arc::new(JsonFormatObservabilityProvider))
-            .with_provider::<ApplicationLogFormatterContext<'static>, _>(|| {
+            .with_provider::<ApplicationLogFormatterContext, _>(|| {
                 Arc::new(JsonApplicationFormatObservabilityProvider)
             })
     }

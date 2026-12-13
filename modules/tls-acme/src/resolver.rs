@@ -38,7 +38,8 @@ pub struct AcmeResolver {
 
 impl AcmeResolver {
     /// Creates a new `AcmeResolver` from a certified key lock.
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         certified_key_lock: AcmeResolverInner,
         on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
     ) -> Self {
@@ -65,7 +66,7 @@ impl ResolvesServerCert for AcmeResolver {
             if let Some((tx, port)) = &self.on_demand_tx {
                 if let Some(server_name) = server_name_string {
                     // On-demand TLS channel would be unbounded...
-                    let _ = tx.try_send((server_name, *port));
+                    let _request_not_queued = tx.try_send((server_name, *port));
                 }
             }
         }
@@ -78,7 +79,7 @@ use ferron_tls::config::OcspConfig;
 
 /// A `TlsResolver` implementation for ACME-managed TLS.
 ///
-/// Uses `LazyConfigAcceptor` to inspect the ClientHello before committing to a
+/// Uses `LazyConfigAcceptor` to inspect the `ClientHello` before committing to a
 /// `ServerConfig`. If the client sends the `acme-tls/1` ALPN, the resolver looks
 /// up the matching challenge certificate from the shared TLS-ALPN-01 locks.
 pub struct TlsAcmeResolver {
@@ -106,18 +107,29 @@ pub struct TlsAcmeResolver {
 /// OCSP service handle type alias.
 type OcspHandle = Option<ferron_ocsp::OcspServiceHandle>;
 
+/// Per-listener settings applied to every served `ServerConfig`.
+pub struct TlsServingOptions {
+    /// ALPN protocols to advertise in the TLS handshake.
+    pub alpn_protocols: Vec<Vec<u8>>,
+    /// OCSP stapling configuration.
+    pub ocsp_config: OcspConfig,
+    /// Optional OCSP service handle for stapling.
+    pub ocsp_handle: OcspHandle,
+    /// Optional ticket key ticketer.
+    pub ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
+}
+
 impl TlsAcmeResolver {
     /// Creates a new `TlsAcmeResolver`.
     ///
     /// # Arguments
     /// * `certified_key_lock` - Lock for the ACME-obtained certified key.
     /// * `tls_alpn_01_resolvers` - Optional shared list of TLS-ALPN-01 data locks.
-    /// * `alpn_protocols` - ALPN protocols to advertise in the TLS handshake.
-    /// * `ocsp_config` - OCSP stapling configuration.
-    /// * `ocsp_handle` - Optional OCSP service handle for stapling.
-    /// * `ticketer` - Optional ticket key ticketer.
+    /// * `serving` - ALPN, OCSP and session ticket settings.
+    /// * `on_demand_tx` - On-demand request channel and port, in on-demand mode.
     /// * `error_message` - Lock for provisioning error message
-    #[allow(clippy::too_many_arguments)]
+    /// * `challenge_cache_dirs` - Shared file cache dirs for TLS-ALPN-01 fallback.
+    #[must_use]
     pub fn new(
         tls_config_builder: rustls::ConfigBuilder<
             rustls::ServerConfig,
@@ -125,15 +137,18 @@ impl TlsAcmeResolver {
         >,
         certified_key_lock: AcmeResolverInner,
         tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
-        alpn_protocols: Vec<Vec<u8>>,
-        ocsp_config: OcspConfig,
-        ocsp_handle: OcspHandle,
-        ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
+        serving: TlsServingOptions,
         on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
         error_message: Arc<parking_lot::RwLock<Option<String>>>,
         challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
     ) -> Self {
         let acme_resolver = Arc::new(AcmeResolver::new(certified_key_lock, on_demand_tx));
+        let TlsServingOptions {
+            alpn_protocols,
+            ocsp_config,
+            ocsp_handle,
+            ticketer,
+        } = serving;
 
         Self {
             tls_config_builder,
@@ -150,15 +165,10 @@ impl TlsAcmeResolver {
 
     /// Looks up a challenge certificate for TLS-ALPN-01 from the shared locks.
     fn find_challenge_cert(&self, server_name: &str) -> Option<Arc<CertifiedKey>> {
-        let locks = self.tls_alpn_01_resolvers.as_ref()?.try_read().ok()?;
-        for lock in locks.iter() {
-            if let Some(data) = lock.try_read().ok().and_then(|g| g.clone()) {
-                if data.1 == server_name {
-                    return Some(data.0);
-                }
-            }
-        }
-        None
+        crate::challenge::tlsalpn01::find_challenge_key(
+            &self.tls_alpn_01_resolvers.as_ref()?.try_read().ok()?,
+            server_name,
+        )
     }
 
     /// Falls back to challenge files published by peers on the shared cache.
@@ -166,6 +176,10 @@ impl TlsAcmeResolver {
     /// Fully synchronous (`blocking_read` + `std::fs`) because the handshake
     /// runs on the primary runtime without a Tokio reactor, where `tokio::fs`
     /// would panic.
+    #[expect(
+        clippy::future_not_send,
+        reason = "TLS handshakes run on the thread-per-core runtime with zincio filesystem calls, so the future never moves between threads"
+    )]
     async fn find_challenge_cert_shared(&self, server_name: &str) -> Option<Arc<CertifiedKey>> {
         let dirs = self.challenge_cache_dirs.as_ref()?.try_read().ok()?.clone();
         for dir in &dirs {
@@ -178,19 +192,7 @@ impl TlsAcmeResolver {
         None
     }
 
-    /// Builds a ServerConfig for the TLS-ALPN-01 challenge response.
-    fn build_challenge_config(&self, certified_key: Arc<CertifiedKey>) -> ServerConfig {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .expect("valid protocol versions")
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(SingleCertResolver(certified_key)));
-        config.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];
-        config
-    }
-
-    /// Builds a ServerConfig for normal ACME certificate serving.
+    /// Builds a `ServerConfig` for normal ACME certificate serving.
     fn build_normal_config(&self) -> ServerConfig {
         let mut config = self
             .tls_config_builder
@@ -249,9 +251,11 @@ impl TlsResolver for TlsAcmeResolver {
 
             match challenge_cert {
                 Some(cert) => {
-                    let _ = io
-                        .into_stream(Arc::new(self.build_challenge_config(cert)))
-                        .await;
+                    let challenge_config =
+                        build_challenge_config(cert).map_err(std::io::Error::other)?;
+                    // Only the ACME server's validation matters; it reports the outcome
+                    // through the order, so the handshake result is not needed here.
+                    let _handshake_result = io.into_stream(Arc::new(challenge_config)).await;
                     return Ok(None);
                 }
                 None => {
@@ -274,12 +278,27 @@ impl TlsResolver for TlsAcmeResolver {
 }
 
 /// Gets the OCSP service handle if OCSP stapling is enabled.
+#[must_use]
 pub fn get_ocsp_handle_if_enabled(ocsp_config: &OcspConfig) -> OcspHandle {
     if ocsp_config.enabled {
-        ferron_ocsp::get_service_handle()
+        Some(ferron_ocsp::get_service_handle())
     } else {
         None
     }
+}
+
+/// Builds a `ServerConfig` for the TLS-ALPN-01 challenge response.
+///
+/// Fails only if the crypto provider supports none of the default TLS
+/// protocol versions.
+fn build_challenge_config(certified_key: Arc<CertifiedKey>) -> Result<ServerConfig, rustls::Error> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertResolver(certified_key)));
+    config.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];
+    Ok(config)
 }
 
 /// A resolver that always returns the same certified key.

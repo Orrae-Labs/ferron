@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 /// Serializes loading, creating, and recreating each cached ACME account.
-pub(crate) static ACCOUNT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
+pub(super) static ACCOUNT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 /// Serializes orders that share a name, whose challenges would collide.
-pub(crate) static NAME_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
+pub(super) static NAME_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
 /// Async mutexes keyed by name, created on first use.
 #[derive(Default)]
-pub(crate) struct KeyedLocks(parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+pub(super) struct KeyedLocks(parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
 impl KeyedLocks {
     /// Waits for and takes the lock for `key`.
@@ -34,13 +34,22 @@ mod tests {
         let locks = KeyedLocks::default();
         let held = locks.lock("a").await;
         // Another key is free while "a" is held.
-        let other = tokio::time::timeout(Duration::from_millis(100), locks.lock("b")).await;
-        assert!(other.is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), locks.lock("b"))
+                .await
+                .is_ok()
+        );
         // The same key waits until the holder lets go.
-        let same = tokio::time::timeout(Duration::from_millis(100), locks.lock("a")).await;
-        assert!(same.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), locks.lock("a"))
+                .await
+                .is_err()
+        );
         drop(held);
-        let same = tokio::time::timeout(Duration::from_millis(100), locks.lock("a")).await;
-        assert!(same.is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), locks.lock("a"))
+                .await
+                .is_ok()
+        );
     }
 }

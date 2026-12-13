@@ -1,7 +1,7 @@
 //! Reusable TLS builder utilities.
 //!
 //! Functions in this module take [`TlsCryptoConfig`](crate::config::TlsCryptoConfig), [`TlsClientAuthConfig`](crate::config::TlsClientAuthConfig),
-//! and related types from the [`config`](crate::config) module and produce
+//! and related types from the [`config`] module and produce
 //! ready-to-use `rustls` objects. Any TLS provider can call these instead
 //! of duplicating cipher/curve/version/client-auth logic.
 
@@ -19,9 +19,14 @@ use crate::tickets::{
     TicketKeyRotationConfig, TicketKeyRotator,
 };
 
-use rustls::crypto::aws_lc_rs::cipher_suite::*;
+use rustls::crypto::aws_lc_rs::cipher_suite::{
+    TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+};
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::crypto::aws_lc_rs::kx_group::*;
+use rustls::crypto::aws_lc_rs::kx_group::{MLKEM768, SECP256R1, SECP384R1, X25519, X25519MLKEM768};
 use rustls::crypto::CryptoProvider;
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{ProducesTickets, WebPkiClientVerifier};
@@ -36,6 +41,11 @@ static TLS12_AND_13: &[&rustls::SupportedProtocolVersion] = &[&TLS12, &TLS13];
 /// from the given [`TlsCryptoConfig`].
 ///
 /// If `cipher_suites` or `kx_groups` are empty, the rustls defaults are used.
+///
+/// # Errors
+///
+/// Returns an error if none of the configured cipher suites or key exchange
+/// groups can be used (for example, all are filtered out under `fips`).
 pub fn build_crypto_provider(
     crypto: &TlsCryptoConfig,
 ) -> Result<CryptoProvider, Box<dyn std::error::Error>> {
@@ -49,14 +59,14 @@ pub fn build_crypto_provider(
         let cipher_suites = crypto
             .cipher_suites
             .iter()
-            .filter_map(cipher_suite_to_rustls)
-            .filter(|cs| cs.fips())
+            .map(|cs| cipher_suite_to_rustls(*cs))
+            .filter(rustls::SupportedCipherSuite::fips)
             .collect::<Vec<_>>();
         #[cfg(not(feature = "fips"))]
         let cipher_suites = crypto
             .cipher_suites
             .iter()
-            .filter_map(cipher_suite_to_rustls)
+            .map(|cs| cipher_suite_to_rustls(*cs))
             .collect::<Vec<_>>();
         if cipher_suites.is_empty() {
             return Err("No valid cipher suites could be resolved from config".into());
@@ -72,14 +82,14 @@ pub fn build_crypto_provider(
         let kx_groups = crypto
             .kx_groups
             .iter()
-            .filter_map(|kg| kx_group_to_rustls(kg))
+            .map(|kg| kx_group_to_rustls(*kg))
             .filter(|kg| kg.fips())
             .collect::<Vec<_>>();
         #[cfg(not(feature = "fips"))]
         let kx_groups = crypto
             .kx_groups
             .iter()
-            .filter_map(|kg| kx_group_to_rustls(kg))
+            .map(|kg| kx_group_to_rustls(*kg))
             .collect::<Vec<_>>();
         if kx_groups.is_empty() {
             return Err("No valid key exchange groups could be resolved from config".into());
@@ -91,36 +101,32 @@ pub fn build_crypto_provider(
 }
 
 /// Map a [`TlsCipherSuite`] to the corresponding `rustls` cipher suite.
-fn cipher_suite_to_rustls(cs: &TlsCipherSuite) -> Option<rustls::SupportedCipherSuite> {
+const fn cipher_suite_to_rustls(cs: TlsCipherSuite) -> rustls::SupportedCipherSuite {
     match cs {
-        TlsCipherSuite::Tls13Aes128GcmSha256 => Some(TLS13_AES_128_GCM_SHA256),
-        TlsCipherSuite::Tls13Aes256GcmSha384 => Some(TLS13_AES_256_GCM_SHA384),
-        TlsCipherSuite::Tls13Chacha20Poly1305Sha256 => Some(TLS13_CHACHA20_POLY1305_SHA256),
-        TlsCipherSuite::Tls12EcdheEcdsaAes128GcmSha256 => {
-            Some(TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
-        }
-        TlsCipherSuite::Tls12EcdheEcdsaAes256GcmSha384 => {
-            Some(TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384)
-        }
+        TlsCipherSuite::Tls13Aes128GcmSha256 => TLS13_AES_128_GCM_SHA256,
+        TlsCipherSuite::Tls13Aes256GcmSha384 => TLS13_AES_256_GCM_SHA384,
+        TlsCipherSuite::Tls13Chacha20Poly1305Sha256 => TLS13_CHACHA20_POLY1305_SHA256,
+        TlsCipherSuite::Tls12EcdheEcdsaAes128GcmSha256 => TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        TlsCipherSuite::Tls12EcdheEcdsaAes256GcmSha384 => TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         TlsCipherSuite::Tls12EcdheEcdsaChacha20Poly1305Sha256 => {
-            Some(TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256)
+            TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
         }
-        TlsCipherSuite::Tls12EcdheRsaAes128GcmSha256 => Some(TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256),
-        TlsCipherSuite::Tls12EcdheRsaAes256GcmSha384 => Some(TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384),
+        TlsCipherSuite::Tls12EcdheRsaAes128GcmSha256 => TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        TlsCipherSuite::Tls12EcdheRsaAes256GcmSha384 => TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
         TlsCipherSuite::Tls12EcdheRsaChacha20Poly1305Sha256 => {
-            Some(TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256)
+            TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
         }
     }
 }
 
 /// Map a [`TlsKxGroup`] to the corresponding `rustls` key exchange group.
-fn kx_group_to_rustls(kg: &TlsKxGroup) -> Option<&'static dyn rustls::crypto::SupportedKxGroup> {
+const fn kx_group_to_rustls(kg: TlsKxGroup) -> &'static dyn rustls::crypto::SupportedKxGroup {
     match kg {
-        TlsKxGroup::Secp256r1 => Some(SECP256R1),
-        TlsKxGroup::Secp384r1 => Some(SECP384R1),
-        TlsKxGroup::X25519 => Some(X25519),
-        TlsKxGroup::X25519Mlkem768 => Some(X25519MLKEM768),
-        TlsKxGroup::Mlkem768 => Some(MLKEM768),
+        TlsKxGroup::Secp256r1 => SECP256R1,
+        TlsKxGroup::Secp384r1 => SECP384R1,
+        TlsKxGroup::X25519 => X25519,
+        TlsKxGroup::X25519Mlkem768 => X25519MLKEM768,
+        TlsKxGroup::Mlkem768 => MLKEM768,
     }
 }
 
@@ -130,7 +136,9 @@ fn kx_group_to_rustls(kg: &TlsKxGroup) -> Option<&'static dyn rustls::crypto::Su
 /// - Both `min_version` and `max_version` `None` -> default (TLS 1.2 + 1.3)
 /// - Specific range -> `[min, ..., max]`
 ///
-/// Returns an error if min > max or if a version string is unrecognized.
+/// # Errors
+///
+/// Returns an error if the minimum version is newer than the maximum version.
 pub fn resolve_protocol_versions(
     crypto: &TlsCryptoConfig,
 ) -> Result<&'static [&'static rustls::SupportedProtocolVersion], Box<dyn std::error::Error>> {
@@ -138,14 +146,9 @@ pub fn resolve_protocol_versions(
     let max_v = crypto.max_version;
 
     match (min_v, max_v) {
-        (None, None) => Ok(TLS12_AND_13),
-        (Some(TlsVersion::Tls12), None) => Ok(TLS12_AND_13),
-        (Some(TlsVersion::Tls13), None) => Ok(TLS13_ONLY),
-        (None, Some(TlsVersion::Tls12)) => Ok(TLS12_ONLY),
-        (None, Some(TlsVersion::Tls13)) => Ok(TLS12_AND_13),
-        (Some(TlsVersion::Tls12), Some(TlsVersion::Tls12)) => Ok(TLS12_ONLY),
-        (Some(TlsVersion::Tls12), Some(TlsVersion::Tls13)) => Ok(TLS12_AND_13),
-        (Some(TlsVersion::Tls13), Some(TlsVersion::Tls13)) => Ok(TLS13_ONLY),
+        (None | Some(TlsVersion::Tls12), None | Some(TlsVersion::Tls13)) => Ok(TLS12_AND_13),
+        (Some(TlsVersion::Tls13), None | Some(TlsVersion::Tls13)) => Ok(TLS13_ONLY),
+        (None | Some(TlsVersion::Tls12), Some(TlsVersion::Tls12)) => Ok(TLS12_ONLY),
         (Some(TlsVersion::Tls13), Some(TlsVersion::Tls12)) => {
             Err("Maximum TLS version is older than minimum TLS version".into())
         }
@@ -156,6 +159,7 @@ pub fn resolve_protocol_versions(
 ///
 /// If a `ticket_keys` block is found, attempts to set up a `TicketKeyRotator`.
 /// Falls back to the default rustls ticketer if no block is found or if setup fails.
+#[must_use]
 pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn ProducesTickets>> {
     let Some(rot_config) = TicketKeyRotationConfig::from_config(config) else {
         return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
@@ -180,11 +184,9 @@ pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn Produ
             ferron_core::log_warn!("Failed to generate initial ticket keys: {e}");
             return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
         }
-    } else {
-        if let Err(e) = validate_ticket_keys_file(&rot_config.file) {
-            ferron_core::log_warn!("Invalid ticket keys file: {e}");
-            return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
-        }
+    } else if let Err(e) = validate_ticket_keys_file(&rot_config.file) {
+        ferron_core::log_warn!("Invalid ticket keys file: {e}");
+        return rustls::crypto::aws_lc_rs::Ticketer::new().ok();
     }
 
     match load_ticket_keys(&rot_config.file) {
@@ -206,7 +208,7 @@ pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn Produ
                 .collect();
 
             match TicketKeyRotator::new(
-                ticket_keys,
+                &ticket_keys,
                 rot_config
                     .auto_rotate
                     .then_some(rot_config.rotation_interval),
@@ -246,6 +248,11 @@ pub fn build_ticketer(config: &ServerConfigurationBlock) -> Option<Arc<dyn Produ
 ///
 /// The `provider` is forwarded to `WebPkiClientVerifier::builder_with_provider`
 /// so the verifier uses the same crypto backend.
+///
+/// # Errors
+///
+/// Returns an error if the CA source cannot be loaded or the verifier cannot
+/// be built from it.
 pub fn build_client_cert_verifier(
     client_auth: &TlsClientAuthConfig,
     provider: &Arc<CryptoProvider>,
@@ -269,6 +276,11 @@ pub fn build_client_cert_verifier(
 /// crypto, protocol versions, and client certificate verifier.
 ///
 /// This is a common starting point for TLS providers.
+///
+/// # Errors
+///
+/// Returns an error if the crypto provider, protocol versions or client
+/// certificate verifier cannot be built from the configuration.
 pub fn build_server_config_builder(
     crypto: &TlsCryptoConfig,
     client_auth: &TlsClientAuthConfig,
@@ -333,7 +345,10 @@ mod tests {
         let crypto = TlsCryptoConfig::default();
         let provider = build_crypto_provider(&crypto).unwrap();
         // defaults should be present
-        assert!(!provider.cipher_suites.is_empty());
+        assert_ne!(
+            provider.cipher_suites,
+            [] as [rustls::SupportedCipherSuite; 0]
+        );
         assert!(!provider.kx_groups.is_empty());
     }
 

@@ -142,7 +142,7 @@ impl HttpContext {
 /// Per-request context for static file serving.
 ///
 /// Extends [`HttpContext`] with file-specific state resolved during the
-/// file-serving stage (path, root, ETag, and the open file handle).
+/// file-serving stage (path, root, `ETag`, and the open file handle).
 #[derive(Default)]
 #[non_exhaustive]
 pub struct HttpFileContext {
@@ -154,7 +154,7 @@ pub struct HttpFileContext {
     pub path_info: Option<String>,
     /// The document root directory for this file.
     pub file_root: std::path::PathBuf,
-    /// Pre-computed ETag from the path resolve cache.
+    /// Pre-computed `ETag` from the path resolve cache.
     pub etag: String,
     /// The open file handle, if the file was found.
     pub file: Option<ReusedFile>,

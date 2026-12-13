@@ -17,7 +17,7 @@ use instant_acme::{ChallengeType, ExternalAccountKey};
 use rustls::ClientConfig;
 use tokio::sync::RwLock;
 
-use crate::cache::AcmeCache;
+use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{Http01DataLock, TlsAlpn01DataLock};
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -25,6 +25,20 @@ const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/dire
 /// Shared type for SNI resolver locks used in on-demand mode.
 pub type SniResolverLock =
     Arc<RwLock<std::collections::HashMap<String, Arc<dyn rustls::server::ResolvesServerCert>>>>;
+
+/// Shared state that parsed ACME configurations register their resolvers and
+/// challenge data into.
+#[derive(Clone)]
+pub struct AcmeSharedHandles {
+    /// In-memory ACME account cache, used when no file cache is configured.
+    pub memory_account_cache: MemoryCache,
+    /// SNI resolvers populated by on-demand issuance.
+    pub sni_resolver_lock: SniResolverLock,
+    /// Shared TLS-ALPN-01 challenge data locks.
+    pub tls_alpn_01_resolvers: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
+    /// Shared HTTP-01 challenge data locks.
+    pub http_01_resolvers: Arc<RwLock<Vec<Http01DataLock>>>,
+}
 
 /// A single ACME provider configuration (directory + optional parameters).
 #[derive(Clone)]
@@ -41,22 +55,19 @@ pub struct AcmeProviderConfig {
 
 impl AcmeProviderConfig {
     /// Builds a provider config from a configuration block.
-    pub fn from_block(
-        block: &ServerConfigurationBlock,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    #[must_use]
+    pub fn from_block(block: &ServerConfigurationBlock) -> Self {
         let directory = resolve_directory(block);
-        let contact = first_value(block, "contact")
-            .map(|c| vec![format!("mailto:{c}")])
-            .unwrap_or_default();
+        let contact = first_value(block, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
         let eab_key = parse_eab(block);
         let profile = first_value(block, "profile");
 
-        Ok(Self {
+        Self {
             directory,
             contact,
             eab_key,
             profile,
-        })
+        }
     }
 }
 
@@ -87,20 +98,19 @@ impl AcmeProviderList {
     ///
     /// The primary provider is extracted from the enclosing `tls { }` block,
     /// and fallbacks are extracted from `fallback { ... }` blocks.
-    pub fn from_block(
-        config: &ServerConfigurationBlock,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let primary = AcmeProviderConfig::from_block(config)?;
+    #[must_use]
+    pub fn from_block(config: &ServerConfigurationBlock) -> Self {
+        let primary = AcmeProviderConfig::from_block(config);
         let fallbacks = config
             .directives
             .get("fallback")
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.children.as_ref())
-            .flat_map(|fallback_block| AcmeProviderConfig::from_block(fallback_block).ok())
+            .map(AcmeProviderConfig::from_block)
             .collect();
 
-        Ok(Self { primary, fallbacks })
+        Self { primary, fallbacks }
     }
 }
 
@@ -238,9 +248,13 @@ pub struct AcmeOnDemandConfigData {
 
 impl AcmeOnDemandConfig {
     /// Extracts the cloneable data portion for use by the background task.
+    #[must_use]
     pub fn clone_for_state(&self) -> AcmeOnDemandConfigData {
         let provider_list = self.provider_list.blocking_read();
-        let primary = &provider_list.primary;
+        let profile = provider_list.primary.profile.clone();
+        let directory = provider_list.primary.directory.clone();
+        let eab_key = provider_list.primary.eab_key.clone();
+        drop(provider_list);
         AcmeOnDemandConfigData {
             rustls_client_config: self.rustls_client_config.clone(),
             challenge_type: self.challenge_type.clone(),
@@ -254,9 +268,9 @@ impl AcmeOnDemandConfig {
             on_demand_ask_auth: self.on_demand_ask_auth.clone(),
             on_demand_ask_no_verification: self.on_demand_ask_no_verification,
             error_message: self.error_message.clone(),
-            profile: primary.profile.clone(),
-            directory: primary.directory.clone(),
-            eab_key: primary.eab_key.clone(),
+            profile,
+            directory,
+            eab_key,
             cert_algo: self.cert_algo,
             cert_key_size: self.cert_key_size,
             cert_algo_default: self.cert_algo_default,
@@ -270,7 +284,7 @@ impl AcmeOnDemandConfig {
         tls_alpn_01_resolver_lock: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
         http_01_resolver_lock: Arc<RwLock<Vec<Http01DataLock>>>,
     ) -> Self {
-        AcmeOnDemandConfig {
+        Self {
             rustls_client_config: data.rustls_client_config,
             challenge_type: data.challenge_type,
             contact: data.contact,
@@ -308,6 +322,7 @@ fn first_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> 
 /// - `directory "https://..." "https://..."`
 ///
 /// Defaults to Let's Encrypt Production.
+#[must_use]
 pub fn resolve_directory(config: &ServerConfigurationBlock) -> String {
     config
         .directives
@@ -321,15 +336,16 @@ pub fn resolve_directory(config: &ServerConfigurationBlock) -> String {
 /// Parses the EAB key from configuration.
 ///
 /// Expects: `eab "key-id" "hmac-base64"`
+#[must_use]
 pub fn parse_eab(config: &ServerConfigurationBlock) -> Option<Arc<ExternalAccountKey>> {
     let entries = config.directives.get("eab")?;
     let entry = entries.first()?;
-    if entry.args.len() < 2 {
+    let [key_id, hmac_str, ..] = entry.args.as_slice() else {
         return None;
-    }
+    };
 
-    let key_id = entry.args[0].as_string_with_interpolations(&std::collections::HashMap::new())?;
-    let hmac_str = entry.args[1].as_string_with_interpolations(&std::collections::HashMap::new())?;
+    let key_id = key_id.as_string_with_interpolations(&std::collections::HashMap::new())?;
+    let hmac_str = hmac_str.as_string_with_interpolations(&std::collections::HashMap::new())?;
 
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(hmac_str.trim_end_matches('='))
@@ -341,6 +357,7 @@ pub fn parse_eab(config: &ServerConfigurationBlock) -> Option<Arc<ExternalAccoun
 /// Resolves the ACME cache path from config.
 ///
 /// If not specified, defaults to the platform data directory.
+#[must_use]
 pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> {
     if let Some(path_str) = first_value(config, "cache") {
         return Some(PathBuf::from(&path_str));
@@ -384,6 +401,12 @@ pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> 
 ///
 /// If `no_verification` is true, all certificate validation is skipped
 /// (for testing or internal ACME directories).
+///
+/// # Errors
+///
+/// Returns an error when the crypto provider supports none of the default
+/// TLS protocol versions, or (with verification on) when no root
+/// certificates can be loaded.
 pub fn build_rustls_client_config(
     no_verification: bool,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
@@ -426,24 +449,23 @@ pub fn build_rustls_client_config(
             }
 
             fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme::*;
+                use rustls::SignatureScheme as Scheme;
                 vec![
-                    ECDSA_NISTP384_SHA384,
-                    ECDSA_NISTP256_SHA256,
-                    ED25519,
-                    RSA_PSS_SHA512,
-                    RSA_PSS_SHA384,
-                    RSA_PSS_SHA256,
-                    RSA_PKCS1_SHA512,
-                    RSA_PKCS1_SHA384,
-                    RSA_PKCS1_SHA256,
+                    Scheme::ECDSA_NISTP384_SHA384,
+                    Scheme::ECDSA_NISTP256_SHA256,
+                    Scheme::ED25519,
+                    Scheme::RSA_PSS_SHA512,
+                    Scheme::RSA_PSS_SHA384,
+                    Scheme::RSA_PSS_SHA256,
+                    Scheme::RSA_PKCS1_SHA512,
+                    Scheme::RSA_PKCS1_SHA384,
+                    Scheme::RSA_PKCS1_SHA256,
                 ]
             }
         }
 
         Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .with_safe_default_protocol_versions()?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
             .with_no_client_auth())
@@ -451,8 +473,7 @@ pub fn build_rustls_client_config(
         let root_store = build_root_cert_store()?;
 
         Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .with_safe_default_protocol_versions()?
             .with_root_certificates(root_store)
             .with_no_client_auth())
     }
@@ -485,7 +506,7 @@ pub(crate) fn resolve_tls_cert_algo_config(
         .map(|v| v.to_uppercase())
         .as_deref()
     {
-        Some("PKCS_ECDSA_P256_SHA256") | Some("ECDSA") => {
+        Some("PKCS_ECDSA_P256_SHA256" | "ECDSA") => {
             Ok((&rcgen::PKCS_ECDSA_P256_SHA256, false, false))
         }
         Some("PKCS_ECDSA_P384_SHA384") => Ok((&rcgen::PKCS_ECDSA_P384_SHA384, false, false)),
@@ -499,14 +520,14 @@ pub(crate) fn resolve_tls_cert_algo_config(
         Some("PKCS_ML_DSA_65") => Ok((&rcgen::PKCS_ML_DSA_65, false, false)),
         Some("PKCS_ML_DSA_87") => Ok((&rcgen::PKCS_ML_DSA_87, false, false)),
 
-        Some("PKCS_RSA_SHA256") | Some("RSA") => Ok((&rcgen::PKCS_RSA_SHA256, false, true)),
+        Some("PKCS_RSA_SHA256" | "RSA") => Ok((&rcgen::PKCS_RSA_SHA256, false, true)),
         Some("PKCS_RSA_SHA384") => Ok((&rcgen::PKCS_RSA_SHA384, false, true)),
         Some("PKCS_RSA_SHA512") => Ok((&rcgen::PKCS_RSA_SHA512, false, true)),
 
         None => {
             if config
                 .get_value("key_size")
-                .and_then(|v| v.as_number())
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
                 .is_some()
             {
                 // Similar to rcgen defaults (SHA256 hash), but it's RSA
@@ -529,7 +550,7 @@ pub(crate) fn resolve_tls_cert_key_config(
 ) -> Result<Option<rcgen::RsaKeySize>, Box<dyn std::error::Error + Send + Sync>> {
     let key_size = config
         .get_value("key_size")
-        .and_then(|v| v.as_number())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
         .map(|sz| match sz {
             2048 => Ok(rcgen::RsaKeySize::_2048),
             3072 => Ok(rcgen::RsaKeySize::_3072),
@@ -591,53 +612,68 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
     Ok(root_store)
 }
 
+/// Parses the `save` directive into certificate and key paths.
+///
+/// Two `save` entries give the certificate and key paths. A single entry gives
+/// the certificate path, and the key goes next to it with a `.key` extension.
+fn parse_save_paths(config: &ServerConfigurationBlock) -> Option<(PathBuf, PathBuf)> {
+    first_value(config, "save").and_then(|path_str| {
+        // Check if there's a second value (separate directive entry)
+        let entries = config.directives.get("save")?;
+        if let [cert_entry, key_entry, ..] = entries.as_slice() {
+            let cert_path = cert_entry
+                .args
+                .first()
+                .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))?;
+            let key_path = key_entry
+                .args
+                .first()
+                .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))?;
+            Some((PathBuf::from(cert_path), PathBuf::from(key_path)))
+        } else {
+            // Single value: just the cert path, key at same location with .key extension
+            let p = PathBuf::from(&path_str);
+            let mut key_path = p.clone();
+            key_path.set_extension("key");
+            Some((p, key_path))
+        }
+    })
+}
+
 /// Parse TLS configuration block for ACME settings.
 ///
 /// This is the entry point for parsing the `tls { provider acme; ... }` block.
-#[allow(clippy::too_many_arguments)]
+///
+/// # Errors
+///
+/// Returns an error when the ACME HTTPS client configuration cannot be built
+/// (see [`build_rustls_client_config`]) or when the certificate algorithm or
+/// key size settings are invalid.
 pub fn parse_acme_config(
     config: &ServerConfigurationBlock,
     domain: &str,
     port: u16,
-    memory_account_cache: Arc<RwLock<std::collections::HashMap<String, Vec<u8>>>>,
-    tls_alpn_01_resolvers: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
-    http_01_resolvers: Arc<RwLock<Vec<Http01DataLock>>>,
-    sni_resolver_lock: SniResolverLock,
+    shared: AcmeSharedHandles,
     dns_client: Option<Arc<dyn DnsClient>>,
 ) -> Result<AcmeConfigOrOnDemand, Box<dyn std::error::Error + Send + Sync>> {
+    let AcmeSharedHandles {
+        memory_account_cache,
+        sni_resolver_lock,
+        tls_alpn_01_resolvers,
+        http_01_resolvers,
+    } = shared;
     let challenge_type = first_value(config, "challenge")
         .and_then(|s| crate::challenge::parse_challenge_type(&s))
         .unwrap_or(ChallengeType::Http01);
 
-    let contact = first_value(config, "contact")
-        .map(|c| vec![format!("mailto:{c}")])
-        .unwrap_or_default();
+    let contact = first_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
 
-    let provider_list = AcmeProviderList::from_block(config)?;
+    let provider_list = AcmeProviderList::from_block(config);
 
     let on_demand = config.get_flag("on_demand");
     let no_verification = config.get_flag("no_verification");
 
-    let save_paths =
-        first_value(config, "save").and_then(|path_str| {
-            // Check if there's a second value (separate directive entry)
-            let entries = config.directives.get("save")?;
-            if entries.len() >= 2 {
-                let cert_path = entries[0].args.first().and_then(|v| {
-                    v.as_string_with_interpolations(&std::collections::HashMap::new())
-                })?;
-                let key_path = entries[1].args.first().and_then(|v| {
-                    v.as_string_with_interpolations(&std::collections::HashMap::new())
-                })?;
-                Some((PathBuf::from(cert_path), PathBuf::from(key_path)))
-            } else {
-                // Single value: just the cert path, key at same location with .key extension
-                let p = PathBuf::from(&path_str);
-                let mut key_path = p.clone();
-                key_path.set_extension("key");
-                Some((p, key_path))
-            }
-        });
+    let save_paths = parse_save_paths(config);
 
     let post_obtain_command = first_value(config, "post_obtain_command");
 
@@ -689,22 +725,24 @@ pub fn parse_acme_config(
                     .blocking_write()
                     .push(http_01_data_lock.clone());
             }
-            _ => {}
+            ChallengeType::Dns01
+            | ChallengeType::DeviceAttest01
+            | ChallengeType::Unknown(_)
+            | _ => {}
         }
 
         let cache_path = resolve_cache_path(config);
 
-        let account_cache = if let Some(ref path) = cache_path {
-            AcmeCache::File(path.clone())
-        } else {
-            AcmeCache::Memory(memory_account_cache)
-        };
+        let account_cache = cache_path
+            .as_ref()
+            .map_or(AcmeCache::Memory(memory_account_cache), |path| {
+                AcmeCache::File(path.clone())
+            });
 
-        let certificate_cache = if let Some(ref path) = cache_path {
-            AcmeCache::File(path.clone())
-        } else {
-            AcmeCache::Memory(Arc::new(RwLock::new(std::collections::HashMap::new())))
-        };
+        let certificate_cache = cache_path.as_ref().map_or_else(
+            || AcmeCache::Memory(Arc::new(RwLock::new(std::collections::HashMap::new()))),
+            |path| AcmeCache::File(path.clone()),
+        );
 
         Ok(AcmeConfigOrOnDemand::Eager(AcmeConfig {
             rustls_client_config: client_config,

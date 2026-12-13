@@ -47,10 +47,8 @@ pub fn emit_certificate_not_after(
         rasn_pkix::Time::General(t) => t.timestamp(),
         rasn_pkix::Time::Utc(t) => t.timestamp(),
     };
-    let not_after = match not_after {
-        ts if ts < 0 => 0u64,
-        ts => ts as u64,
-    };
+    // A notAfter before the Unix epoch is treated as already expired.
+    let not_after = u64::try_from(not_after).unwrap_or(0);
     let Some(serial) = cert
         .tbs_certificate
         .serial_number

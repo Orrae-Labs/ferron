@@ -25,7 +25,9 @@ use crate::config::{build_rustls_client_config, AcmeConfig};
 use crate::errors::acme_error_to_string;
 use crate::{emit_log, emit_metric};
 
-use self::account::{cached_credentials_unless, create_new_account, HttpsClientForAcme};
+use self::account::{
+    cached_credentials_unless, create_new_account, AccountRequest, HttpsClientForAcme,
+};
 use self::cert_install::install_certified_key;
 use self::challenge::{cleanup_challenge_data, wait_for_dns_propagation};
 use self::csr::generate_csr;
@@ -68,6 +70,11 @@ fn emit_lock_metric(
 /// `lock_certificate_*`). Peers skip the cycle and pick up the resulting
 /// `certificate_*` file on a later cycle, which damps thundering herds after
 /// restarts/expiries. Dead holders self-heal via lock heartbeat + lease.
+///
+/// # Errors
+///
+/// Returns an error when checking or installing a cached certificate fails,
+/// or when every configured ACME provider failed to issue a certificate.
 pub async fn provision_certificate(
     config: &mut AcmeConfig,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -88,118 +95,14 @@ pub async fn provision_certificate(
         .cache_dir()
         .or_else(|| config.certificate_cache.cache_dir());
     let domains_label = config.domains.join(", ");
-    let guard = if let Some(ref dir) = lock_dir {
-        let lock_key = crate::cache::get_cert_lock_key(config);
-        match dist_lock::acquire_with_timeout(
-            dir,
-            &lock_key,
-            &domains_label,
-            &config.directory,
-            Duration::from_secs(5),
-        )
-        .await
+    let guard =
+        match acquire_provisioning_lock(config, lock_dir.as_deref(), &domains_label, event_sink)
+            .await
         {
-            Ok((guard_opt, stale_broken)) => {
-                if stale_broken {
-                    emit_log(
-                        event_sink,
-                        ferron_observability::LogLevel::Warn,
-                        "ACME lock stale, broken",
-                        &format!(
-                            "Broke a stale ACME provisioning lock for {domains_label}; \
-                             a previous holder likely crashed"
-                        ),
-                        "ferron-tls-acme",
-                        vec![
-                            (
-                                "ferron.acme.domains",
-                                ferron_observability::LogAttributeValue::String(
-                                    domains_label.clone(),
-                                ),
-                            ),
-                            (
-                                "ferron.acme.lock_key",
-                                ferron_observability::LogAttributeValue::String(lock_key.clone()),
-                            ),
-                        ],
-                    );
-                    emit_lock_metric(
-                        event_sink,
-                        "ferron.acme.lock_breaks_total",
-                        "Stale ACME provisioning locks broken",
-                        &domains_label,
-                        &lock_key,
-                    );
-                }
-                match guard_opt {
-                    Some(g) => {
-                        emit_lock_metric(
-                            event_sink,
-                            "ferron.acme.lock_acquired_total",
-                            "ACME provisioning locks acquired",
-                            &domains_label,
-                            &lock_key,
-                        );
-                        Some(g)
-                    }
-                    None => {
-                        // A live peer is ordering; skip this cycle (thundering-herd
-                        // damping). The next 10s cycle re-checks the file cache.
-                        emit_log(
-                            event_sink,
-                            ferron_observability::LogLevel::Debug,
-                            "ACME provisioning skipped, peer holds lock",
-                            &format!(
-                                "Skipping ACME provisioning for {domains_label}: \
-                                 a peer holds the provisioning lock"
-                            ),
-                            "ferron-tls-acme",
-                            vec![(
-                                "ferron.acme.domains",
-                                ferron_observability::LogAttributeValue::String(
-                                    domains_label.clone(),
-                                ),
-                            )],
-                        );
-                        emit_lock_metric(
-                            event_sink,
-                            "ferron.acme.lock_contention_total",
-                            "ACME provisioning cycles skipped due to peer-held locks",
-                            &domains_label,
-                            &lock_key,
-                        );
-                        return Ok(false);
-                    }
-                }
-            }
-            Err(e) => {
-                // Fail open: a broken cache dir must not wedge issuance.
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Warn,
-                    "ACME lock acquisition failed",
-                    &format!(
-                        "Failed to acquire ACME provisioning lock for {domains_label}, \
-                         proceeding without it: {e}"
-                    ),
-                    "ferron-tls-acme",
-                    vec![
-                        (
-                            "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains_label.clone()),
-                        ),
-                        (
-                            "error.message",
-                            ferron_observability::LogAttributeValue::String(e.to_string()),
-                        ),
-                    ],
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
+            ProvisioningLock::Held(guard) => Some(guard),
+            ProvisioningLock::NotShared | ProvisioningLock::Failed => None,
+            ProvisioningLock::PeerHolds => return Ok(false),
+        };
 
     // Re-check after acquiring: a peer may have installed the cert while we waited.
     if check_certificate_validity_or_install_cached(config, event_sink).await? {
@@ -214,6 +117,140 @@ pub async fn provision_certificate(
         g.release().await;
     }
     outcome
+}
+
+/// Outcome of trying to take the cross-node provisioning lock.
+enum ProvisioningLock {
+    /// This node holds the lock and may order.
+    Held(dist_lock::DistributedLockGuard),
+    /// The cache is not file-backed, so there is no lock to take.
+    NotShared,
+    /// Taking the lock failed; ordering proceeds without it (fail open).
+    Failed,
+    /// A live peer holds the lock; skip this cycle.
+    PeerHolds,
+}
+
+/// Logs and counts a stale provisioning lock that was broken while waiting.
+fn report_stale_lock_broken(
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+    domains_label: &str,
+    lock_key: &str,
+) {
+    emit_log(
+        event_sink,
+        ferron_observability::LogLevel::Warn,
+        "ACME lock stale, broken",
+        &format!(
+            "Broke a stale ACME provisioning lock for {domains_label}; \
+             a previous holder likely crashed"
+        ),
+        "ferron-tls-acme",
+        vec![
+            (
+                "ferron.acme.domains",
+                ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+            ),
+            (
+                "ferron.acme.lock_key",
+                ferron_observability::LogAttributeValue::String(lock_key.to_string()),
+            ),
+        ],
+    );
+    emit_lock_metric(
+        event_sink,
+        "ferron.acme.lock_breaks_total",
+        "Stale ACME provisioning locks broken",
+        domains_label,
+        lock_key,
+    );
+}
+
+/// Takes the cross-node provisioning lock in the shared cache directory,
+/// logging and counting the outcome.
+async fn acquire_provisioning_lock(
+    config: &AcmeConfig,
+    lock_dir: Option<&std::path::Path>,
+    domains_label: &str,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> ProvisioningLock {
+    let Some(dir) = lock_dir else {
+        return ProvisioningLock::NotShared;
+    };
+    let lock_key = crate::cache::get_cert_lock_key(config);
+    match dist_lock::acquire_with_timeout(
+        dir,
+        &lock_key,
+        domains_label,
+        &config.directory,
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        Ok((guard_opt, stale_broken)) => {
+            if stale_broken {
+                report_stale_lock_broken(event_sink, domains_label, &lock_key);
+            }
+            let Some(g) = guard_opt else {
+                // A live peer is ordering; skip this cycle (thundering-herd
+                // damping). The next 10s cycle re-checks the file cache.
+                emit_log(
+                    event_sink,
+                    ferron_observability::LogLevel::Debug,
+                    "ACME provisioning skipped, peer holds lock",
+                    &format!(
+                        "Skipping ACME provisioning for {domains_label}: \
+                         a peer holds the provisioning lock"
+                    ),
+                    "ferron-tls-acme",
+                    vec![(
+                        "ferron.acme.domains",
+                        ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                    )],
+                );
+                emit_lock_metric(
+                    event_sink,
+                    "ferron.acme.lock_contention_total",
+                    "ACME provisioning cycles skipped due to peer-held locks",
+                    domains_label,
+                    &lock_key,
+                );
+                return ProvisioningLock::PeerHolds;
+            };
+            emit_lock_metric(
+                event_sink,
+                "ferron.acme.lock_acquired_total",
+                "ACME provisioning locks acquired",
+                domains_label,
+                &lock_key,
+            );
+            ProvisioningLock::Held(g)
+        }
+        Err(e) => {
+            // Fail open: a broken cache dir must not wedge issuance.
+            emit_log(
+                event_sink,
+                ferron_observability::LogLevel::Warn,
+                "ACME lock acquisition failed",
+                &format!(
+                    "Failed to acquire ACME provisioning lock for {domains_label}, \
+                     proceeding without it: {e}"
+                ),
+                "ferron-tls-acme",
+                vec![
+                    (
+                        "ferron.acme.domains",
+                        ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                    ),
+                    (
+                        "error.message",
+                        ferron_observability::LogAttributeValue::String(e.to_string()),
+                    ),
+                ],
+            );
+            ProvisioningLock::Failed
+        }
+    }
 }
 
 /// Runs the provider (primary + fallbacks) ordering loop.
@@ -251,63 +288,21 @@ async fn provision_with_providers(
 
         // Orders run concurrently; only one may create a missing account.
         let account_guard = ACCOUNT_LOCKS.lock(&account_cache_key).await;
-        let account_result =
-            if let Some(credentials_bytes) = config.account_cache.get(&account_cache_key).await {
-                if let Ok(credentials) =
-                    serde_json::from_slice::<instant_acme::AccountCredentials>(&credentials_bytes)
-                {
-                    emit_log(
-                        event_sink,
-                        ferron_observability::LogLevel::Debug,
-                        "ACME account loaded from cache",
-                        &format!(
-                            "ACME account loaded from cache for {domains} (provider: {})",
-                            provider_name
-                        ),
-                        "ferron-tls-acme",
-                        vec![
-                            (
-                                "ferron.acme.domains",
-                                ferron_observability::LogAttributeValue::String(domains.clone()),
-                            ),
-                            (
-                                "ferron.acme.provider",
-                                ferron_observability::LogAttributeValue::String(
-                                    provider_name.to_string(),
-                                ),
-                            ),
-                        ],
-                    );
-                    account_builder
-                        .from_credentials(credentials)
-                        .await
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
-                } else {
-                    create_new_account(
-                        config,
-                        &directory,
-                        &contact,
-                        eab_key.as_ref(),
-                        profile.as_deref(),
-                        account_builder,
-                        &account_cache_key,
-                        event_sink,
-                    )
-                    .await
-                }
-            } else {
-                create_new_account(
-                    config,
-                    &directory,
-                    &contact,
-                    eab_key.as_ref(),
-                    profile.as_deref(),
-                    account_builder,
-                    &account_cache_key,
-                    event_sink,
-                )
-                .await
-            };
+        let account_result = load_or_create_account(
+            config,
+            AccountRequest {
+                directory: &directory,
+                contact: &contact,
+                eab_key: eab_key.as_ref(),
+                profile: profile.as_deref(),
+            },
+            account_builder,
+            &account_cache_key,
+            &domains,
+            provider_name,
+            event_sink,
+        )
+        .await;
 
         drop(account_guard);
 
@@ -331,9 +326,7 @@ async fn provision_with_providers(
                     // Try the next provider
                     if idx == providers.len() - 1 {
                         return Err(anyhow::anyhow!(
-                            "Error provisioning certificate from {} provider: {}",
-                            provider_name,
-                            e
+                            "Error provisioning certificate from {provider_name} provider: {e}"
                         )
                         .into_boxed_dyn_error());
                     }
@@ -346,10 +339,7 @@ async fn provision_with_providers(
                     event_sink,
                     ferron_observability::LogLevel::Warn,
                     "ACME account creation failed",
-                    &format!(
-                        "Failed to create account on {} provider: {}",
-                        provider_name, e
-                    ),
+                    &format!("Failed to create account on {provider_name} provider: {e}"),
                     "ferron-tls-acme",
                     vec![
                         (
@@ -380,9 +370,115 @@ async fn provision_with_providers(
     Ok(true)
 }
 
-#[inline]
+/// Loads the ACME account from the account cache, or creates (and caches) a
+/// new one when the cache has no usable credentials.
+async fn load_or_create_account(
+    config: &AcmeConfig,
+    request: AccountRequest<'_>,
+    account_builder: instant_acme::AccountBuilder,
+    account_cache_key: &str,
+    domains: &str,
+    provider_name: &'static str,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> Result<instant_acme::Account, Box<dyn std::error::Error + Send + Sync>> {
+    let cached_credentials = config
+        .account_cache
+        .get(account_cache_key)
+        .await
+        .and_then(|bytes| serde_json::from_slice::<instant_acme::AccountCredentials>(&bytes).ok());
+    let Some(credentials) = cached_credentials else {
+        return create_new_account(
+            config,
+            request,
+            account_builder,
+            account_cache_key,
+            event_sink,
+        )
+        .await;
+    };
+    emit_log(
+        event_sink,
+        ferron_observability::LogLevel::Debug,
+        "ACME account loaded from cache",
+        &format!("ACME account loaded from cache for {domains} (provider: {provider_name})"),
+        "ferron-tls-acme",
+        vec![
+            (
+                "ferron.acme.domains",
+                ferron_observability::LogAttributeValue::String(domains.to_string()),
+            ),
+            (
+                "ferron.acme.provider",
+                ferron_observability::LogAttributeValue::String(provider_name.to_string()),
+            ),
+        ],
+    );
+    account_builder
+        .from_credentials(credentials)
+        .await
+        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+}
+
+/// Logging context for the steps of one ACME order.
+struct OrderLog<'a> {
+    event_sink: &'a Arc<ferron_observability::CompositeEventSink>,
+    domains: &'a str,
+    provider_name: &'static str,
+}
+
+impl OrderLog<'_> {
+    /// Logs a failed order step with the domains, the error text and the provider.
+    fn step_failed(&self, summary: &'static str, message: &str, error_message: String) {
+        emit_log(
+            self.event_sink,
+            ferron_observability::LogLevel::Error,
+            summary,
+            message,
+            "ferron-tls-acme",
+            vec![
+                (
+                    "ferron.acme.domains",
+                    ferron_observability::LogAttributeValue::String(self.domains.to_string()),
+                ),
+                (
+                    "error.message",
+                    ferron_observability::LogAttributeValue::String(error_message),
+                ),
+                (
+                    "ferron.acme.provider",
+                    ferron_observability::LogAttributeValue::StaticStr(self.provider_name),
+                ),
+            ],
+        );
+    }
+
+    /// Logs a debug event about the challenge type for this order.
+    fn challenge_event(&self, config: &AcmeConfig, summary: &'static str, message: &str) {
+        emit_log(
+            self.event_sink,
+            ferron_observability::LogLevel::Debug,
+            summary,
+            message,
+            "ferron-tls-acme",
+            vec![
+                (
+                    "ferron.acme.domains",
+                    ferron_observability::LogAttributeValue::String(self.domains.to_string()),
+                ),
+                (
+                    "ferron.acme.challenge_type",
+                    ferron_observability::LogAttributeValue::String(format!(
+                        "{:?}",
+                        config.challenge_type
+                    )),
+                ),
+            ],
+        );
+    }
+}
+
 async fn provision_certificate_inner(
-    config: &mut AcmeConfig,
+    config: &AcmeConfig,
     account_cache_key: &str,
     certificate_cache_key: &str,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -392,15 +488,17 @@ async fn provision_certificate_inner(
         anyhow::anyhow!("No valid ACME account obtained after trying all providers")
     })?;
     let domains = config.domains.join(", ");
+    let log = OrderLog {
+        event_sink,
+        domains: &domains,
+        provider_name,
+    };
     let acme_identifiers: Vec<Identifier> = config
         .domains
         .iter()
         .map(|s| {
-            if let Ok(ip) = s.parse::<IpAddr>() {
-                Identifier::Ip(ip)
-            } else {
-                Identifier::Dns(s.clone())
-            }
+            s.parse::<IpAddr>()
+                .map_or_else(|_| Identifier::Dns(s.clone()), Identifier::Ip)
         })
         .collect();
 
@@ -420,8 +518,39 @@ async fn provision_certificate_inner(
             ferron_observability::LogAttributeValue::String(domains.clone()),
         )],
     );
-    let mut order = match acme_account.new_order(&new_order).await {
-        Ok(o) => o,
+    let mut order = create_order(config, acme_account, account_cache_key, &new_order, &log).await?;
+
+    let dns_01_domains = complete_authorizations(config, &mut order, &log).await?;
+    wait_until_order_ready(&mut order, &log).await?;
+    let (certificate_chain_pem, private_key_pem) = finalize_order(config, &mut order, &log).await?;
+    store_and_install_certificate(
+        config,
+        certificate_cache_key,
+        certificate_chain_pem,
+        private_key_pem,
+        event_sink,
+    )
+    .await?;
+
+    // Don't leave stale DNS records...
+    cleanup_challenge_data(config, &dns_01_domains, event_sink).await;
+
+    Ok(())
+}
+
+/// Places a new order, recreating the ACME account once if the server no
+/// longer knows it.
+async fn create_order(
+    config: &AcmeConfig,
+    acme_account: &instant_acme::Account,
+    account_cache_key: &str,
+    new_order: &NewOrder<'_>,
+    log: &OrderLog<'_>,
+) -> Result<instant_acme::Order, Box<dyn std::error::Error + Send + Sync>> {
+    let domains = log.domains;
+    let event_sink = log.event_sink;
+    match acme_account.new_order(new_order).await {
+        Ok(o) => Ok(o),
         Err(instant_acme::Error::Api(ref problem))
             if problem.r#type.as_deref()
                 == Some("urn:ietf:params:acme:error:accountDoesNotExist") =>
@@ -433,80 +562,76 @@ async fn provision_certificate_inner(
             let account_builder = instant_acme::Account::builder_with_http(Box::new(
                 HttpsClientForAcme::new(client_config),
             ));
-            let new_account =
-                match cached_credentials_unless(config, account_cache_key, acme_account.id()).await
-                {
-                    Some(credentials) => account_builder.from_credentials(credentials).await?,
-                    None => {
-                        emit_log(
-                            event_sink,
-                            ferron_observability::LogLevel::Warn,
-                            "ACME account recreated",
-                            &format!(
-                                "ACME account not found on server for {directory}, recreating",
-                                directory = config.directory
+            let new_account = if let Some(credentials) =
+                cached_credentials_unless(config, account_cache_key, acme_account.id()).await
+            {
+                account_builder.from_credentials(credentials).await?
+            } else {
+                emit_log(
+                    event_sink,
+                    ferron_observability::LogLevel::Warn,
+                    "ACME account recreated",
+                    &format!(
+                        "ACME account not found on server for {directory}, recreating",
+                        directory = config.directory
+                    ),
+                    "ferron-tls-acme",
+                    vec![
+                        (
+                            "ferron.acme.domains",
+                            ferron_observability::LogAttributeValue::String(domains.to_string()),
+                        ),
+                        (
+                            "ferron.acme.directory",
+                            ferron_observability::LogAttributeValue::String(
+                                config.directory.clone(),
                             ),
-                            "ferron-tls-acme",
-                            vec![
-                                (
-                                    "ferron.acme.domains",
-                                    ferron_observability::LogAttributeValue::String(
-                                        domains.clone(),
-                                    ),
-                                ),
-                                (
-                                    "ferron.acme.directory",
-                                    ferron_observability::LogAttributeValue::String(
-                                        config.directory.clone(),
-                                    ),
-                                ),
-                            ],
-                        );
-                        config.account_cache.remove(account_cache_key).await;
-                        create_new_account(
-                            config,
-                            &config.directory,
-                            &config.contact,
-                            config.eab_key.as_ref(),
-                            config.profile.as_deref(),
-                            account_builder,
-                            account_cache_key,
-                            event_sink,
-                        )
-                        .await?
-                    }
-                };
-            new_account.new_order(&new_order).await?
+                        ),
+                    ],
+                );
+                config.account_cache.remove(account_cache_key).await;
+                create_new_account(
+                    config,
+                    AccountRequest {
+                        directory: &config.directory,
+                        contact: &config.contact,
+                        eab_key: config.eab_key.as_ref(),
+                        profile: config.profile.as_deref(),
+                    },
+                    account_builder,
+                    account_cache_key,
+                    event_sink,
+                )
+                .await?
+            };
+            Ok(new_account.new_order(new_order).await?)
         }
         Err(e) => {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Error,
+            log.step_failed(
                 "ACME order creation failed",
                 &format!(
-                    "Failed to create ACME order for {domains} from {provider_name}: {}",
+                    "Failed to create ACME order for {domains} from {}: {}",
+                    log.provider_name,
                     acme_error_to_string(&e)
                 ),
-                "ferron-tls-acme",
-                vec![
-                    (
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    ),
-                    (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(acme_error_to_string(&e)),
-                    ),
-                    (
-                        "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
+                acme_error_to_string(&e),
             );
-            return Err(Box::new(e));
+            Err(Box::new(e))
         }
-    };
+    }
+}
 
+/// Solves the challenge of every pending authorization in the order.
+///
+/// Returns the identifiers whose DNS-01 records must be cleaned up afterwards.
+async fn complete_authorizations(
+    config: &AcmeConfig,
+    order: &mut instant_acme::Order,
+    log: &OrderLog<'_>,
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let domains = log.domains;
+    let provider_name = log.provider_name;
+    let event_sink = log.event_sink;
     let mut dns_01_domains = Vec::new();
     let mut authorizations = order.authorizations();
     while let Some(auth) = authorizations.next().await {
@@ -514,7 +639,10 @@ async fn provision_certificate_inner(
         match auth.status {
             AuthorizationStatus::Pending => {}
             AuthorizationStatus::Valid => continue,
-            _ => {
+            AuthorizationStatus::Invalid
+            | AuthorizationStatus::Revoked
+            | AuthorizationStatus::Expired
+            | AuthorizationStatus::Deactivated => {
                 emit_log(
                     event_sink,
                     ferron_observability::LogLevel::Error,
@@ -527,7 +655,7 @@ async fn provision_certificate_inner(
                     vec![
                         (
                             "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.clone()),
+                            ferron_observability::LogAttributeValue::String(domains.to_string()),
                         ),
                         (
                             "ferron.acme.auth_status",
@@ -547,254 +675,127 @@ async fn provision_certificate_inner(
         }
 
         let mut challenge = auth
-        .challenge(config.challenge_type.clone())
-        .ok_or_else(|| {
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Error,
-                    "ACME challenge type unsupported",
-                    &format!(
-                        "ACME server doesn't support the requested challenge type {:?} for {domains}, provider: {provider_name}",
-                        config.challenge_type
-                    ),
-                    "ferron-tls-acme",
-                    vec![
-                        (
-                            "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.clone()),
-                        ),
-                        (
-                            "ferron.acme.challenge_type",
-                            ferron_observability::LogAttributeValue::String(
-                                format!("{:?}", config.challenge_type),
-                            ),
-                        ),
-                        (
-                            "ferron.acme.provider",
-                            ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                        ),
-                    ],
-                );
-                anyhow::anyhow!("The ACME server doesn't support the requested challenge type")
-        })?;
+            .challenge(config.challenge_type.clone())
+            .ok_or_else(|| unsupported_challenge_type(config, log))?;
 
-        let identifier = match &challenge.identifier().identifier {
-            Identifier::Dns(name) => name.to_string(),
-            Identifier::Ip(ip) => ip.to_string(),
-            _ => {
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Error,
-                    "ACME identifier type unsupported",
-                    &format!(
-                        "Unsupported ACME identifier type for {domains}, provider: {provider_name}: {:?}",
-                        challenge.identifier().identifier
-                    ),
-                    "ferron-tls-acme",
-                    vec![
-                        (
-                            "ferron.acme.domains",
-                            ferron_observability::LogAttributeValue::String(domains.clone()),
-                        ),
-                        (
-                            "ferron.acme.identifier_type",
-                            ferron_observability::LogAttributeValue::String(format!(
-                                "{:?}",
-                                challenge.identifier().identifier
-                            )),
-                        ),
-                        (
-                            "ferron.acme.provider",
-                            ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                        ),
-                    ],
-                );
-                return Err(anyhow::anyhow!("Unsupported ACME identifier type").into());
-            }
-        };
-
+        let identifier = authorized_identifier(&challenge, log)?;
         let key_authorization = challenge.key_authorization();
 
-        emit_log(
-            event_sink,
-            ferron_observability::LogLevel::Debug,
+        log.challenge_event(
+            config,
             "ACME challenge initiated",
             &format!(
                 "ACME {:?} challenge initiated for {domains}",
                 config.challenge_type
             ),
-            "ferron-tls-acme",
-            vec![
-                (
-                    "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains.clone()),
-                ),
-                (
-                    "ferron.acme.challenge_type",
-                    ferron_observability::LogAttributeValue::String(format!(
-                        "{:?}",
-                        config.challenge_type
-                    )),
-                ),
-            ],
         );
 
-        match config.challenge_type {
-            instant_acme::ChallengeType::TlsAlpn01 => {
-                let (certified_key, _ident, cert_pem, key_pem) =
-                    TlsAlpn01Resolver::generate_challenge_cert_with_pem(
-                        &identifier,
-                        &key_authorization,
-                    )?;
-                *config.tls_alpn_01_data_lock.write().await =
-                    Some((certified_key, identifier.clone()));
-                // Share with peers so any node can answer the CA validation.
-                if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
-                    crate::challenge_sync::publish_tlsalpn01_challenge(
-                        &dir,
-                        &identifier,
-                        &cert_pem,
-                        &key_pem,
-                    )
-                    .await;
-                }
-            }
-            instant_acme::ChallengeType::Http01 => {
-                let key_auth_string = key_authorization.as_str().to_string();
-                *config.http_01_data_lock.write().await =
-                    Some((challenge.token.clone(), key_auth_string.clone()));
-                // Share with peers so any node can answer the CA validation.
-                if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
-                    crate::challenge_sync::publish_http01_challenge(
-                        &dir,
-                        &challenge.token,
-                        &key_auth_string,
-                    )
-                    .await;
-                }
-            }
-            instant_acme::ChallengeType::Dns01 => {
-                if let Some(ref dns_client) = config.dns_client {
-                    let challenge_domain = format!("_acme-challenge.{identifier}");
-                    let _ = dns_client
-                        .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
-                        .await;
-
-                    let dns_value = key_authorization.dns_value();
-                    let ttl = dns_client.minimum_ttl().max(60);
-                    let challenge_domain_log = challenge_domain.clone();
-                    dns_client
-                        .update_record(&ferron_dns::DnsRecord {
-                            name: challenge_domain,
-                            record_type: ferron_dns::DnsRecordType::TXT,
-                            value: dns_value.clone(),
-                            ttl,
-                        })
-                        .await?;
-
-                    emit_log(
-                        event_sink,
-                        ferron_observability::LogLevel::Debug,
-                        "ACME DNS-01 record created",
-                        &format!("DNS-01 record created for {challenge_domain_log}, TTL {ttl}"),
-                        "ferron-tls-acme",
-                        vec![
-                            (
-                                "ferron.acme.dns_challenge_domain",
-                                ferron_observability::LogAttributeValue::String(
-                                    challenge_domain_log.clone(),
-                                ),
-                            ),
-                            (
-                                "ferron.acme.dns_ttl",
-                                ferron_observability::LogAttributeValue::I64(ttl as i64),
-                            ),
-                        ],
-                    );
-
-                    wait_for_dns_propagation(&challenge_domain_log, &dns_value, event_sink).await;
-                    dns_01_domains.push(identifier.clone());
-                } else {
-                    return Err(
-                        anyhow::anyhow!("No DNS client configured for DNS-01 challenge").into(),
-                    );
-                }
-            }
-            _ => {}
+        if let Some(dns_domain) = publish_challenge(
+            config,
+            &challenge,
+            identifier,
+            &key_authorization,
+            event_sink,
+        )
+        .await?
+        {
+            dns_01_domains.push(dns_domain);
         }
 
         if let Err(err) = challenge.set_ready().await {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Error,
+            log.step_failed(
                 "ACME challenge ready failed",
                 &format!(
                     "Failed to set ACME challenge ready for {domains}, provider: {provider_name}: {}",
                     acme_error_to_string(&err)
                 ),
-                "ferron-tls-acme",
-                vec![
-                    (
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    ),
-                    (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(acme_error_to_string(&err)),
-                    ),
-                    (
-                        "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
+                acme_error_to_string(&err),
             );
             return Err(Box::new(err));
-        };
-        emit_log(
-            event_sink,
-            ferron_observability::LogLevel::Debug,
+        }
+        log.challenge_event(
+            config,
             "ACME challenge solved",
             &format!(
                 "ACME {:?} challenge solved for {domains}",
                 config.challenge_type
             ),
-            "ferron-tls-acme",
-            vec![
-                (
-                    "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains.clone()),
-                ),
-                (
-                    "ferron.acme.challenge_type",
-                    ferron_observability::LogAttributeValue::String(format!(
-                        "{:?}",
-                        config.challenge_type
-                    )),
-                ),
-            ],
         );
     }
+    Ok(dns_01_domains)
+}
 
-    let order_status = match order.poll_ready(&RetryPolicy::default()).await {
-        Ok(status) => status,
-        Err(e) => {
+/// Logs that the server offers no challenge of the configured type and
+/// returns the matching error.
+fn unsupported_challenge_type(config: &AcmeConfig, log: &OrderLog<'_>) -> anyhow::Error {
+    let domains = log.domains;
+    let provider_name = log.provider_name;
+    emit_log(
+        log.event_sink,
+        ferron_observability::LogLevel::Error,
+        "ACME challenge type unsupported",
+        &format!(
+            "ACME server doesn't support the requested challenge type {:?} for {domains}, provider: {provider_name}",
+            config.challenge_type
+        ),
+        "ferron-tls-acme",
+        vec![
+            (
+                "ferron.acme.domains",
+                ferron_observability::LogAttributeValue::String(domains.to_string()),
+            ),
+            (
+                "ferron.acme.challenge_type",
+                ferron_observability::LogAttributeValue::String(format!(
+                    "{:?}",
+                    config.challenge_type
+                )),
+            ),
+            (
+                "ferron.acme.provider",
+                ferron_observability::LogAttributeValue::StaticStr(provider_name),
+            ),
+        ],
+    );
+    anyhow::anyhow!("The ACME server doesn't support the requested challenge type")
+}
+
+/// Returns the DNS name or IP address the challenge is for.
+///
+/// # Errors
+///
+/// Returns an error (after logging it) for identifier types other than DNS
+/// names and IP addresses.
+fn authorized_identifier(
+    challenge: &instant_acme::ChallengeHandle<'_>,
+    log: &OrderLog<'_>,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let domains = log.domains;
+    let provider_name = log.provider_name;
+    match &challenge.identifier().identifier {
+        Identifier::Dns(name) => Ok(name.clone()),
+        Identifier::Ip(ip) => Ok(ip.to_string()),
+        Identifier::PermanentIdentifier(_) | Identifier::HardwareModule(_) | _ => {
             emit_log(
-                event_sink,
+                log.event_sink,
                 ferron_observability::LogLevel::Error,
-                "ACME order finalization failed",
+                "ACME identifier type unsupported",
                 &format!(
-                    "Failed to finalize ACME order for {domains}, provider: {provider_name}: {}",
-                    acme_error_to_string(&e)
+                    "Unsupported ACME identifier type for {domains}, provider: {provider_name}: {:?}",
+                    challenge.identifier().identifier
                 ),
                 "ferron-tls-acme",
                 vec![
                     (
                         "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
+                        ferron_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(acme_error_to_string(&e)),
+                        "ferron.acme.identifier_type",
+                        ferron_observability::LogAttributeValue::String(format!(
+                            "{:?}",
+                            challenge.identifier().identifier
+                        )),
                     ),
                     (
                         "ferron.acme.provider",
@@ -802,11 +803,140 @@ async fn provision_certificate_inner(
                     ),
                 ],
             );
+            Err(anyhow::anyhow!("Unsupported ACME identifier type").into())
+        }
+    }
+}
+
+/// Publishes the challenge response so this node (and peers sharing the cache)
+/// can answer the CA's validation.
+///
+/// Returns the identifier when a DNS-01 record was created, so it can be
+/// removed after the order.
+async fn publish_challenge(
+    config: &AcmeConfig,
+    challenge: &instant_acme::ChallengeHandle<'_>,
+    identifier: String,
+    key_authorization: &instant_acme::KeyAuthorization,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    match config.challenge_type {
+        instant_acme::ChallengeType::TlsAlpn01 => {
+            let (certified_key, _ident, cert_pem, key_pem) =
+                TlsAlpn01Resolver::generate_challenge_cert_with_pem(
+                    &identifier,
+                    key_authorization,
+                )?;
+            *config.tls_alpn_01_data_lock.write().await = Some((certified_key, identifier.clone()));
+            // Share with peers so any node can answer the CA validation.
+            if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
+                crate::challenge_sync::publish_tlsalpn01_challenge(
+                    &dir,
+                    &identifier,
+                    &cert_pem,
+                    &key_pem,
+                )
+                .await;
+            }
+            Ok(None)
+        }
+        instant_acme::ChallengeType::Http01 => {
+            let key_auth_string = key_authorization.as_str().to_string();
+            *config.http_01_data_lock.write().await =
+                Some((challenge.token.clone(), key_auth_string.clone()));
+            // Share with peers so any node can answer the CA validation.
+            if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
+                crate::challenge_sync::publish_http01_challenge(
+                    &dir,
+                    &challenge.token,
+                    &key_auth_string,
+                )
+                .await;
+            }
+            Ok(None)
+        }
+        instant_acme::ChallengeType::Dns01 => {
+            let Some(ref dns_client) = config.dns_client else {
+                return Err(
+                    anyhow::anyhow!("No DNS client configured for DNS-01 challenge").into(),
+                );
+            };
+            let challenge_domain = format!("_acme-challenge.{identifier}");
+            // Clear any stale record first; failing because none exists is expected.
+            let _stale_record_removed = dns_client
+                .delete_record(&challenge_domain, ferron_dns::DnsRecordType::TXT)
+                .await;
+
+            let dns_value = key_authorization.dns_value();
+            let ttl = dns_client.minimum_ttl().max(60);
+            let challenge_domain_log = challenge_domain.clone();
+            dns_client
+                .update_record(&ferron_dns::DnsRecord {
+                    name: challenge_domain,
+                    record_type: ferron_dns::DnsRecordType::TXT,
+                    value: dns_value.clone(),
+                    ttl,
+                })
+                .await?;
+
+            emit_log(
+                event_sink,
+                ferron_observability::LogLevel::Debug,
+                "ACME DNS-01 record created",
+                &format!("DNS-01 record created for {challenge_domain_log}, TTL {ttl}"),
+                "ferron-tls-acme",
+                vec![
+                    (
+                        "ferron.acme.dns_challenge_domain",
+                        ferron_observability::LogAttributeValue::String(
+                            challenge_domain_log.clone(),
+                        ),
+                    ),
+                    (
+                        "ferron.acme.dns_ttl",
+                        ferron_observability::LogAttributeValue::I64(i64::from(ttl)),
+                    ),
+                ],
+            );
+
+            wait_for_dns_propagation(&challenge_domain_log, &dns_value, event_sink).await;
+            Ok(Some(identifier))
+        }
+        instant_acme::ChallengeType::DeviceAttest01
+        | instant_acme::ChallengeType::Unknown(_)
+        | _ => Ok(None),
+    }
+}
+
+/// Waits until the order is ready for finalization.
+///
+/// # Errors
+///
+/// Returns an error (after logging it) when polling fails or the order ends in
+/// any status other than `ready`.
+async fn wait_until_order_ready(
+    order: &mut instant_acme::Order,
+    log: &OrderLog<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let domains = log.domains;
+    let provider_name = log.provider_name;
+    let event_sink = log.event_sink;
+    let order_status = match order.poll_ready(&RetryPolicy::default()).await {
+        Ok(status) => status,
+        Err(e) => {
+            log.step_failed(
+                "ACME order finalization failed",
+                &format!(
+                    "Failed to finalize ACME order for {domains}, provider: {provider_name}: {}",
+                    acme_error_to_string(&e)
+                ),
+                acme_error_to_string(&e),
+            );
             return Err(Box::new(e));
         }
     };
     match order_status {
-        OrderStatus::Ready => {}
+        OrderStatus::Ready => Ok(()),
         OrderStatus::Invalid => {
             emit_log(
                 event_sink,
@@ -816,8 +946,8 @@ async fn provision_certificate_inner(
                     "ACME order failed — status: invalid, domains: {domains}, reason: {}",
                     order.refresh().await.map_or_else(
                         |e| e.to_string(),
-                        |s| s.error.as_ref().map_or(
-                            "unknown (failed ACME challenge verification?)".to_string(),
+                        |s| s.error.as_ref().map_or_else(
+                            || "unknown (failed ACME challenge verification?)".to_string(),
                             |s| acme_error_to_string(&instant_acme::Error::Api(s.to_owned()))
                         )
                     )
@@ -825,12 +955,12 @@ async fn provision_certificate_inner(
                 "ferron-tls-acme",
                 vec![(
                     "ferron.acme.domains",
-                    ferron_observability::LogAttributeValue::String(domains.clone()),
+                    ferron_observability::LogAttributeValue::String(domains.to_string()),
                 )],
             );
-            return Err(anyhow::anyhow!("ACME order is invalid").into());
+            Err(anyhow::anyhow!("ACME order is invalid").into())
         }
-        _ => {
+        OrderStatus::Pending | OrderStatus::Processing | OrderStatus::Valid => {
             emit_log(
                 event_sink,
                 ferron_observability::LogLevel::Error,
@@ -840,7 +970,7 @@ async fn provision_certificate_inner(
                 vec![
                     (
                         "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
+                        ferron_observability::LogAttributeValue::String(domains.to_string()),
                     ),
                     (
                         "ferron.acme.order_status",
@@ -850,10 +980,21 @@ async fn provision_certificate_inner(
                     ),
                 ],
             );
-            return Err(anyhow::anyhow!("ACME order is not ready").into());
+            Err(anyhow::anyhow!("ACME order is not ready").into())
         }
     }
+}
 
+/// Sends the CSR and downloads the issued certificate.
+///
+/// Returns the PEM certificate chain and the PEM private key.
+async fn finalize_order(
+    config: &AcmeConfig,
+    order: &mut instant_acme::Order,
+    log: &OrderLog<'_>,
+) -> Result<(String, String), Box<dyn std::error::Error + Send + Sync>> {
+    let domains = log.domains;
+    let provider_name = log.provider_name;
     let (private_key, csr) = match generate_csr(
         order.identifiers(),
         config.cert_algo,
@@ -863,100 +1004,63 @@ async fn provision_certificate_inner(
     {
         Ok(csr) => csr,
         Err(e) => {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Error,
+            log.step_failed(
                 "ACME CSR generatation failed",
                 &format!(
                     "Failed to generate a CSR for ACME order for {domains}, provider: {provider_name}: {e}",
                 ),
-                "ferron-tls-acme",
-                vec![
-                    (
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    ),
-                    (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(e.to_string()),
-                    ),
-                    (
-                        "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
+                e.to_string(),
             );
             return Err(e);
         }
     };
     let private_key_pem = private_key.serialize_pem();
 
-    match order.finalize_csr(csr.der()).await {
-        Ok(_) => {}
+    if let Err(e) = order.finalize_csr(csr.der()).await {
+        log.step_failed(
+            "ACME finalize failed",
+            &format!(
+                "Failed to finalize ACME order for {domains}, provider: {provider_name}: {}",
+                acme_error_to_string(&e)
+            ),
+            acme_error_to_string(&e),
+        );
+        return Err(Box::new(e));
+    }
+    match order.poll_certificate(&RetryPolicy::default()).await {
+        Ok(certificate_chain_pem) => Ok((certificate_chain_pem, private_key_pem)),
         Err(e) => {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Error,
-                "ACME finalize failed",
-                &format!(
-                    "Failed to finalize ACME order for {domains}, provider: {provider_name}: {}",
-                    acme_error_to_string(&e)
-                ),
-                "ferron-tls-acme",
-                vec![
-                    (
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    ),
-                    (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(acme_error_to_string(&e)),
-                    ),
-                    (
-                        "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
-            );
-            return Err(Box::new(e));
-        }
-    };
-    let certificate_chain_pem = match order.poll_certificate(&RetryPolicy::default()).await {
-        Ok(pem) => pem,
-        Err(e) => {
-            emit_log(
-                event_sink,
-                ferron_observability::LogLevel::Error,
+            log.step_failed(
                 "ACME certificate obtain failed",
                 &format!(
                     "Failed to obtain ACME certificate for {domains}, provider: {provider_name}: {}",
                     acme_error_to_string(&e)
                 ),
-                "ferron-tls-acme",
-                vec![
-                    (
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains.clone()),
-                    ),
-                    (
-                        "error.message",
-                        ferron_observability::LogAttributeValue::String(acme_error_to_string(&e)),
-                    ),
-                    (
-                        "ferron.acme.provider",
-                        ferron_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
+                acme_error_to_string(&e),
             );
-            return Err(Box::new(e));
+            Err(Box::new(e))
         }
-    };
+    }
+}
 
+/// Caches the issued certificate (best-effort) and installs it.
+async fn store_and_install_certificate(
+    config: &AcmeConfig,
+    certificate_cache_key: &str,
+    certificate_chain_pem: String,
+    private_key_pem: String,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let certs = CertificateDer::pem_slice_iter(certificate_chain_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| match e {
             rustls_pki_types::pem::Error::Io(err) => err,
-            err => std::io::Error::other(err),
+            err @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
+            | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
+            | rustls_pki_types::pem::Error::Base64Decode(_)
+            | rustls_pki_types::pem::Error::NoItemsFound
+            | rustls_pki_types::pem::Error::SectionTooLarge
+            | _) => std::io::Error::other(err),
         })?;
     let private_key = match PrivateKeyDer::from_pem_slice(private_key_pem.as_bytes()) {
         Ok(k) => k,
@@ -965,8 +1069,8 @@ async fn provision_certificate_inner(
     };
 
     let cache_data = CertificateCacheData {
-        certificate_chain_pem: certificate_chain_pem.clone(),
-        private_key_pem: private_key_pem.clone(),
+        certificate_chain_pem,
+        private_key_pem,
     };
 
     if let Err(err) = config
@@ -978,7 +1082,7 @@ async fn provision_certificate_inner(
             event_sink,
             ferron_observability::LogLevel::Warn,
             "ACME certificate cache save failed",
-            &format!("Failed to save ACME certificate cache: {}", err),
+            &format!("Failed to save ACME certificate cache: {err}"),
             "ferron-tls-acme",
             vec![(
                 "error.message",
@@ -987,12 +1091,7 @@ async fn provision_certificate_inner(
         );
     }
 
-    install_certified_key(config, certs, private_key, &cache_data, event_sink).await?;
-
-    // Don't leave stale DNS records...
-    cleanup_challenge_data(config, &dns_01_domains, event_sink).await;
-
-    Ok(())
+    install_certified_key(config, certs, private_key, &cache_data, event_sink).await
 }
 
 /// Takes the locks for the names in `domains`, compared the way DNS compares
