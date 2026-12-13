@@ -36,7 +36,7 @@ use super::BatchConfig;
 /// to `queue_capacity`; a new span is dropped (newest dropped) when the
 /// queue is full, and the dropped counter is incremented.
 #[derive(Clone)]
-pub struct TraceBuffer {
+pub(crate) struct TraceBuffer {
     inner: Arc<TraceBufferInner>,
 }
 
@@ -124,7 +124,11 @@ fn warn_once() {
 
 /// Export a batch of spans. Implemented by the real transport and by mocks
 /// in tests.
-pub trait TraceExporter: Send + Sync {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) trait TraceExporter: Send + Sync {
     /// Export one batch, applying retry/backoff internally.
     fn export_traces<'a>(&'a self, request: &'a ExportTraceServiceRequest) -> ExportFuture<'a>;
 }
@@ -215,7 +219,11 @@ impl BatchTraceExporter {
 
 /// Handle to a spawned batch trace exporter: the shared buffer (for the
 /// event loop to push into) and a completion signal for shutdown draining.
-pub struct TracePipeline {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TracePipeline {
     pub(crate) buffer: TraceBuffer,
     done: oneshot::Receiver<()>,
 }

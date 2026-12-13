@@ -18,7 +18,11 @@ use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 /// `log.target` attribute is kept).
 #[inline]
 #[must_use]
-pub fn build_log_record(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_log_record(
     event: &LogEvent,
     promotions: &[BaggageKeyPromotion],
     log_style: LogStyle,

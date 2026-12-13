@@ -4,7 +4,11 @@ use ferron_core::config::validator::{
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::{validate_directive, validate_nested};
 
-pub struct OtlpObservabilityConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OtlpObservabilityConfigurationValidator;
 
 impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
     #[inline]

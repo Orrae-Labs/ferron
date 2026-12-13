@@ -9,7 +9,19 @@ use super::bin;
 
 /// Scale limits, bucket limit, and the binning formulas live in
 /// [`super::bin`]; this module re-exports the bounds it is configured with.
-pub use super::bin::{EXPO_MAX_SCALE, EXPO_MAX_SIZE, EXPO_MIN_SCALE};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use super::bin::EXPO_MAX_SIZE;
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
+pub use super::bin::{EXPO_MAX_SCALE, EXPO_MIN_SCALE};
 
 /// The default upper bounds of the buckets; the final bucket has no upper bound.
 pub(super) const DEFAULT_EXPLICIT_BOUNDS: &[f64] = &[
@@ -19,7 +31,7 @@ pub(super) const DEFAULT_EXPLICIT_BOUNDS: &[f64] = &[
 
 /// A histogram aggregated into fixed, explicit buckets.
 #[derive(Debug)]
-pub struct ExplicitHistogram {
+pub(super) struct ExplicitHistogram {
     count: u64,
     min: f64,
     max: f64,
@@ -31,13 +43,13 @@ pub struct ExplicitHistogram {
 impl ExplicitHistogram {
     #[inline]
     #[must_use]
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with_buckets(DEFAULT_EXPLICIT_BOUNDS.into())
     }
 
     #[inline]
     #[must_use]
-    pub fn with_buckets(buckets: Cow<'static, [f64]>) -> Self {
+    pub(super) fn with_buckets(buckets: Cow<'static, [f64]>) -> Self {
         Self {
             count: 0,
             min: f64::MAX,
@@ -53,7 +65,7 @@ impl ExplicitHistogram {
     /// would corrupt the count, sum, and min/max (mirroring
     /// [`ExpoHistogram::record`]).
     #[inline]
-    pub fn record(&mut self, value: f64) {
+    pub(super) fn record(&mut self, value: f64) {
         if !value.is_finite() {
             return;
         }
@@ -76,7 +88,7 @@ impl ExplicitHistogram {
     /// Export the histogram as an OTLP data point.
     #[inline]
     #[must_use]
-    pub fn to_proto(
+    pub(super) fn to_proto(
         &self,
         attributes: Vec<KeyValue>,
         start_time_unix_nano: u64,
@@ -109,6 +121,13 @@ impl Default for ExplicitHistogram {
 /// A measurement that cannot fit even at the minimum scale is silently
 /// dropped (parity with the SDK, which logs a debug message instead).
 #[derive(Debug)]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub struct ExpoHistogram {
     max_size: i32,
     count: u64,
@@ -124,6 +143,13 @@ pub struct ExpoHistogram {
 impl ExpoHistogram {
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn new() -> Self {
         Self {
             max_size: EXPO_MAX_SIZE,
@@ -165,6 +191,13 @@ impl ExpoHistogram {
     /// silently dropped too. Neither kind affects the count, sum, or
     /// min/max.
     #[inline]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn record(&mut self, value: f64) {
         if !value.is_finite() {
             return;
@@ -221,13 +254,28 @@ impl ExpoHistogram {
 
     /// The index of the bucket `value` belongs to at a given scale.
     #[inline]
-    fn get_bin(&self, value: f64) -> i32 {
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
+    #[must_use]
+    pub fn get_bin(&self, value: f64) -> i32 {
         bin::get_bin(value, self.scale)
     }
 
     /// Export the histogram as an OTLP data point.
     #[inline]
     #[must_use]
+    #[cfg_attr(
+        not(feature = "fuzz"),
+        expect(
+            unreachable_pub,
+            reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+        )
+    )]
     pub fn to_proto(
         &self,
         attributes: Vec<KeyValue>,

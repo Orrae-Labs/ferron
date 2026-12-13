@@ -39,11 +39,15 @@ fn span_flags(trace_context: Option<&EventTraceContext>) -> u32 {
 /// Returns the span evicted from the correlation context when the LRU cache
 /// overflows (finished with an error status so it is not silently lost).
 #[inline]
-pub fn start_span(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn start_span(
     event: &TraceEvent,
     correlation: &mut CorrelationContext,
     promotions: &[BaggageKeyPromotion],
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     now: SystemTime,
 ) -> Option<Span> {
     let TraceEvent::StartSpan {
@@ -84,7 +88,7 @@ pub fn start_span(
         attrs.push(trace_kv(key.clone(), value));
     }
     // Prefer event-level metadata over provider-level metadata.
-    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata.as_ref());
+    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata);
     if let Some(metadata) = effective_metadata {
         for (attr_key, value) in metadata.iter() {
             attrs.push(kv(
@@ -158,7 +162,11 @@ pub fn start_span(
 /// The span start time is the `StartSpan` ingestion time, the end time is
 /// the `EndSpan` ingestion time (never before the start time).
 #[inline]
-pub fn end_span(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn end_span(
     event: &TraceEvent,
     correlation: &mut CorrelationContext,
     now: SystemTime,

@@ -6,7 +6,11 @@ use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
 /// Log style for OTLP log records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LogStyle {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LogStyle {
     /// Legacy behavior: emit `event.message` as the log body verbatim and do not
     /// publish per-event attributes to the OTLP record. The configured `format`
     /// directive (if any) is honored as before.
@@ -22,7 +26,11 @@ pub enum LogStyle {
 /// the value is not a recognized log style.
 #[inline]
 #[must_use]
-pub fn parse_log_style(value: &str) -> Option<LogStyle> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_log_style(value: &str) -> Option<LogStyle> {
     match value.to_ascii_lowercase().as_str() {
         "legacy" => Some(LogStyle::Legacy),
         "modern" => Some(LogStyle::Modern),
@@ -31,7 +39,11 @@ pub fn parse_log_style(value: &str) -> Option<LogStyle> {
 }
 
 /// Per-host configuration for a single OTLP signal (logs, metrics, or traces)
-pub struct SignalConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SignalConfig {
     pub endpoint: String,
     pub protocol: String,
     pub authorization: Option<String>,
@@ -53,7 +65,11 @@ pub struct SignalConfig {
 }
 
 /// Shared configuration for an OTLP backend instance
-pub struct OtlpBackendConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OtlpBackendConfig {
     pub service_name: String,
     pub no_verify: bool,
     pub logs: Option<SignalConfig>,
@@ -67,7 +83,7 @@ pub struct OtlpBackendConfig {
 impl OtlpBackendConfig {
     /// Parse the OTLP backend configuration from a `ServerConfigurationBlock`
     #[inline]
-    pub fn parse_config(config: &ServerConfigurationBlock) -> Self {
+    pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
         let service_name = config
             .get_value("service_name")
             .and_then(|v| v.as_str())

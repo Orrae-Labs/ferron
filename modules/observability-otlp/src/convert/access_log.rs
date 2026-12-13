@@ -51,13 +51,17 @@ fn format_access_event(
 /// mode the body is a short summary and the traditional fields are mapped
 /// onto OTEL semantic-convention attributes.
 #[inline]
-pub fn build_access_log_record(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_access_log_record(
     event: &Arc<dyn AccessEvent>,
     log_config: &Arc<ServerConfigurationBlock>,
     registry: &Registry,
     promotions: &[BaggageKeyPromotion],
     log_style: LogStyle,
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     now: SystemTime,
 ) -> LogRecord {
     let mut attrs: Vec<KeyValue> = Vec::new();
@@ -105,7 +109,7 @@ pub fn build_access_log_record(
     // Inject control plane metadata as access log attributes.
     // Prefer event-level metadata over provider-level metadata.
     let event_metadata = event.control_plane_metadata().map(|m| Arc::new(m.clone()));
-    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata.as_ref());
+    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata);
     if let Some(metadata) = effective_metadata {
         for (attr_key, value) in metadata.iter() {
             attrs.push(kv(
@@ -139,6 +143,10 @@ pub fn build_access_log_record(
 /// OTEL semantic-convention equivalents (e.g. `client.address`,
 /// `http.response.status_code`, `http.request.header.user_agent`).
 #[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) struct OtelAccessAttributeVisitor {
     pub attributes: Vec<(String, AnyValue)>,
 }

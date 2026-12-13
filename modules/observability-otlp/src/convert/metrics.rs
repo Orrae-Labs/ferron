@@ -9,6 +9,10 @@ use super::{any_bool, any_double, any_int, any_string, kv};
 ///
 /// Control characters are replaced with `?` to avoid log injection.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn sanitize_label_value(s: &str) -> String {
     let s = s.trim();
     s.chars()
@@ -20,7 +24,13 @@ pub(crate) fn sanitize_label_value(s: &str) -> String {
 /// string label values to prevent telemetry poisoning.
 #[inline]
 #[must_use]
-pub fn metric_key_values(attributes: &[(&'static str, MetricAttributeValue)]) -> Vec<KeyValue> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn metric_key_values(
+    attributes: &[(&'static str, MetricAttributeValue)],
+) -> Vec<KeyValue> {
     attributes
         .iter()
         .map(|(key, value)| metric_kv(key, value))

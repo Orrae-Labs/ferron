@@ -22,8 +22,12 @@
 //! decoded from hex-ASCII to raw bytes and attached to the exported data
 //! point.
 
-pub mod bin;
-pub mod histogram;
+mod bin;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod histogram;
 mod tests;
 
 use std::collections::HashMap;
@@ -39,7 +43,7 @@ use ferron_observability::baggage::{
 };
 use ferron_observability::{MetricEvent, MetricType, MetricValue};
 
-pub use self::histogram::*;
+use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
 use crate::convert::{
     any_string, build_resource, build_scope, decode_span_id, decode_trace_id, kv,
@@ -525,7 +529,7 @@ impl MetricGroup {
 /// The per-series accumulator registry, shared by the event loop (recorder)
 /// and the reader task (collector).
 #[derive(Clone)]
-pub struct MetricStore {
+pub(crate) struct MetricStore {
     inner: Arc<MetricStoreInner>,
 }
 
@@ -742,7 +746,11 @@ fn series_key(name: &str, attributes: &[KeyValue]) -> String {
 
 /// Export one batch of metrics. Implemented by the real transport and by
 /// mocks in tests.
-pub trait MetricExporter: Send + Sync {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) trait MetricExporter: Send + Sync {
     /// Export one collection round.
     fn export_metrics<'a>(
         &'a self,
@@ -821,7 +829,11 @@ impl MetricReader {
 
 /// Handle to a spawned metric reader: the shared store (for the event loop
 /// to record into) and a completion signal for shutdown.
-pub struct MetricPipeline {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct MetricPipeline {
     pub(crate) store: MetricStore,
     done: tokio::sync::oneshot::Receiver<()>,
 }

@@ -5,14 +5,22 @@ use crate::proto::opentelemetry::proto::trace::v1::Span;
 /// Decode a 32-char hex-ASCII trace ID into its 16 raw bytes.
 #[inline]
 #[must_use]
-pub fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
     decode_hex_id(hex_ascii, 16)
 }
 
 /// Decode a 16-char hex-ASCII span ID into its 8 raw bytes.
 #[inline]
 #[must_use]
-pub fn decode_span_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn decode_span_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
     decode_hex_id(hex_ascii, 8)
 }
 
@@ -32,7 +40,7 @@ fn decode_hex_id(hex_ascii: &[u8], expected_len: usize) -> Option<Vec<u8>> {
 
 /// IDs requested for a new span via an incoming trace context.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct RequestedIds {
+pub(super) struct RequestedIds {
     pub(crate) trace_id: Option<[u8; 16]>,
     pub(crate) span_id: Option<[u8; 8]>,
 }
@@ -43,7 +51,7 @@ pub struct RequestedIds {
 /// context determines the span's own IDs (trace continuation).
 #[inline]
 #[must_use]
-pub fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
+pub(super) fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
     RequestedIds {
         trace_id: decode_trace_id(&trace_context.trace_id).and_then(|v| v.try_into().ok()),
         span_id: decode_span_id(&trace_context.span_id).and_then(|v| v.try_into().ok()),
@@ -53,7 +61,7 @@ pub fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
 /// Generate a random 16-byte trace ID (never all-zero).
 #[inline]
 #[must_use]
-pub fn generate_trace_id() -> [u8; 16] {
+pub(super) fn generate_trace_id() -> [u8; 16] {
     loop {
         let id: [u8; 16] = rand::random();
         if id != [0; 16] {
@@ -65,7 +73,7 @@ pub fn generate_trace_id() -> [u8; 16] {
 /// Generate a random 8-byte span ID (never all-zero).
 #[inline]
 #[must_use]
-pub fn generate_span_id() -> [u8; 8] {
+pub(super) fn generate_span_id() -> [u8; 8] {
     loop {
         let id: [u8; 8] = rand::random();
         if id != [0; 8] {
@@ -75,7 +83,7 @@ pub fn generate_span_id() -> [u8; 8] {
 }
 
 /// A started but not yet finished span, tracked for parent resolution.
-pub struct StoredSpan {
+pub(super) struct StoredSpan {
     pub(crate) span: Span,
     pub(crate) baggage: Option<String>,
 }
@@ -84,7 +92,11 @@ pub struct StoredSpan {
 const MAX_ACTIVE_SPANS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(65_535);
 
 /// Correlation context: tracks active spans per host sink instance.
-pub struct CorrelationContext {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CorrelationContext {
     /// Active spans: `span_key` -> started span
     active_spans: lru::LruCache<String, StoredSpan>,
 }
@@ -92,7 +104,7 @@ pub struct CorrelationContext {
 impl CorrelationContext {
     #[inline]
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             active_spans: lru::LruCache::new(MAX_ACTIVE_SPANS),
         }
@@ -101,7 +113,7 @@ impl CorrelationContext {
     /// Store a started span under its key, evicting the oldest entry when the
     /// cache is full. Returns the evicted span, if any.
     #[inline]
-    pub fn insert_span(
+    pub(super) fn insert_span(
         &mut self,
         key: impl Into<String>,
         stored: StoredSpan,
@@ -113,13 +125,16 @@ impl CorrelationContext {
 
     /// Remove and return the span stored under `key`, if any.
     #[inline]
-    pub(crate) fn remove_span(&mut self, key: &str) -> Option<StoredSpan> {
+    pub(super) fn remove_span(&mut self, key: &str) -> Option<StoredSpan> {
         self.active_spans.pop(key)
     }
 
     /// Look up an active span's IDs for use as a parent.
     #[inline]
-    pub fn get_parent_ids(&mut self, key: &str) -> Option<(Vec<u8>, Vec<u8>, Option<String>)> {
+    pub(crate) fn get_parent_ids(
+        &mut self,
+        key: &str,
+    ) -> Option<(Vec<u8>, Vec<u8>, Option<String>)> {
         self.active_spans.get(key).map(|stored| {
             (
                 stored.span.trace_id.clone(),

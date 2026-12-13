@@ -56,13 +56,31 @@ use ferron_core::cast::f64_to_i64_saturating;
 
 /// Maximum scale of the Base2 exponential histogram (parity with the SDK
 /// view: `max_scale 20`).
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const EXPO_MAX_SCALE: i8 = 20;
 /// Minimum scale before a measurement is dropped (parity with the SDK's
 /// `EXPO_MIN_SCALE`).
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub const EXPO_MIN_SCALE: i8 = -10;
 /// Maximum number of buckets in the exponential histogram (parity with the
 /// SDK view: `max_size 160`).
-pub const EXPO_MAX_SIZE: i32 = 160;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const EXPO_MAX_SIZE: i32 = 160;
 
 /// The bucket index that holds `value` at `scale`, following the `OTel`
 /// exponential histogram mapping described at the top of this module.
@@ -72,7 +90,7 @@ pub const EXPO_MAX_SIZE: i32 = 160;
     clippy::float_cmp,
     reason = "`frexp` returns `frac` exactly, so `frac == 0.5` is the exact power-of-two test the mapping needs, not an approximate comparison"
 )]
-pub fn get_bin(value: f64, scale: i8) -> i32 {
+pub(super) fn get_bin(value: f64, scale: i8) -> i32 {
     debug_assert!(value >= 0.0 && value.is_finite(), "invalid histogram value");
     let (frac, exp) = frexp(value);
     if scale <= 0 {
@@ -108,7 +126,7 @@ pub fn get_bin(value: f64, scale: i8) -> i32 {
 /// minimum scale.
 #[inline]
 #[must_use]
-pub const fn scale_delta(max_size: i32, bin: i32, start_bin: i32, length: i32) -> u32 {
+pub(super) const fn scale_delta(max_size: i32, bin: i32, start_bin: i32, length: i32) -> u32 {
     if length == 0 {
         return 0;
     }

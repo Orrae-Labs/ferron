@@ -13,6 +13,13 @@ use serde_json::Value;
 ///
 /// Returns an error when `message` cannot be serialized to JSON.
 #[inline]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn request_to_json<T: serde::Serialize>(message: &T) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(message)?;
     hexify_id_fields(&mut value);
@@ -35,6 +42,13 @@ pub fn request_to_json<T: serde::Serialize>(message: &T) -> Result<Value, serde_
 /// `pbjson` IDs always carry base64 padding (`=`) for the valid 8/16-byte
 /// ID lengths, so they are never mistaken for hex.
 #[inline]
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        unreachable_pub,
+        reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
+    )
+)]
 pub fn hexify_id_fields(value: &mut Value) {
     match value {
         Value::Object(map) => {

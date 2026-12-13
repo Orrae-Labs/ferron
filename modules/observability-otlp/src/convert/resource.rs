@@ -10,7 +10,11 @@ use super::{any_int, any_string, kv};
 /// lifetimes.
 #[inline]
 #[must_use]
-pub fn build_resource(service_name: String) -> Resource {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_resource(service_name: String) -> Resource {
     let pid = std::process::id();
     let start_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -34,7 +38,11 @@ pub fn build_resource(service_name: String) -> Resource {
 /// and `"ferron.access"` logger and tracer names).
 #[inline]
 #[must_use]
-pub fn build_scope(name: &str) -> InstrumentationScope {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_scope(name: &str) -> InstrumentationScope {
     InstrumentationScope {
         name: name.to_string(),
         version: String::new(),

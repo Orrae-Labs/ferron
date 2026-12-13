@@ -7,6 +7,7 @@ use std::time::Duration;
 use ferron_observability::MetricEvent;
 use tokio::sync::Mutex;
 
+use super::histogram::EXPO_MAX_SCALE;
 use super::*;
 
 fn event(name: &'static str, ty: MetricType, value: MetricValue) -> MetricEvent {

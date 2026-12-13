@@ -50,7 +50,7 @@ const RETRYABLE_STATUSES: [StatusCode; 4] = [
 /// HTTP transport for one OTLP signal: POSTs the encoded request to the
 /// configured endpoint (which includes the `/v1/<signal>` path) with
 /// `Content-Type: application/x-protobuf` or `application/json`.
-pub struct HttpSignal {
+pub(super) struct HttpSignal {
     client: HyperOtelClient,
     endpoint: String,
     json: bool,
@@ -66,7 +66,7 @@ impl HttpSignal {
     /// Returns an error when the TLS client configuration cannot be built or
     /// `authorization` is not a valid header value.
     #[inline]
-    pub fn new(
+    pub(super) fn new(
         _kind: SignalKind,
         endpoint: String,
         json: bool,
@@ -85,7 +85,7 @@ impl HttpSignal {
 
     /// Export a batch of log records over HTTP, with retry/backoff.
     #[inline]
-    pub async fn export_logs(
+    pub(super) async fn export_logs(
         &self,
         request: &ExportLogsServiceRequest,
         retry: &RetryConfig,
@@ -103,7 +103,7 @@ impl HttpSignal {
 
     /// Export a batch of metric data points over HTTP, with retry/backoff.
     #[inline]
-    pub async fn export_metrics(
+    pub(super) async fn export_metrics(
         &self,
         request: &ExportMetricsServiceRequest,
         retry: &RetryConfig,
@@ -121,7 +121,7 @@ impl HttpSignal {
 
     /// Export a batch of spans over HTTP, with retry/backoff.
     #[inline]
-    pub async fn export_traces(
+    pub(super) async fn export_traces(
         &self,
         request: &ExportTraceServiceRequest,
         retry: &RetryConfig,

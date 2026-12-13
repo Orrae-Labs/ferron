@@ -53,7 +53,7 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send
 
 /// Error produced by [`HyperOtelClient::send`].
 #[derive(Debug)]
-pub enum ClientError {
+pub(super) enum ClientError {
     /// The response body exceeded the configured size cap.
     TooLargeResponse,
     /// Transport-level failure (connect, TLS, timeout, body read).
@@ -77,7 +77,7 @@ impl std::error::Error for ClientError {}
 /// Uses hyper-util + hyper-rustls with the appropriate TLS config for OTLP
 /// HTTP exporters: native certificate store with webpki-roots fallback.
 #[derive(Clone, Debug)]
-pub struct HyperOtelClient {
+pub(super) struct HyperOtelClient {
     inner: Client<
         hyper_rustls::HttpsConnector<HttpConnector>,
         http_body_util::Full<hyper::body::Bytes>,
@@ -94,7 +94,7 @@ impl HyperOtelClient {
     /// Returns an error when the TLS protocol versions cannot be set up for
     /// the crypto provider, or when no root certificates can be loaded.
     #[inline]
-    pub fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
+    pub(super) fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
         use hyper_rustls::HttpsConnectorBuilder;
         use rustls::client::danger::ServerCertVerifier;
         use rustls::crypto::CryptoProvider;
@@ -196,7 +196,7 @@ impl HyperOtelClient {
     /// `max_response_size`, and [`ClientError::Transport`] when the request
     /// times out, fails, or its body cannot be read.
     #[inline]
-    pub async fn send(
+    pub(super) async fn send(
         &self,
         request: hyper::Request<Full<Bytes>>,
         max_response_size: usize,
@@ -246,7 +246,7 @@ impl HyperOtelClient {
 /// Returns an error when the TLS configuration cannot be built, no root
 /// certificates can be loaded, or `endpoint` is not a valid URI.
 #[inline]
-pub fn build_tonic_channel(
+pub(super) fn build_tonic_channel(
     endpoint: &str,
     no_verify: bool,
 ) -> Result<tonic::transport::Channel, Box<dyn std::error::Error + Send + Sync>> {

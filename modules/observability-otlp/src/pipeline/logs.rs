@@ -44,7 +44,7 @@ type TaggedRecord = (String, LogRecord);
 /// `queue_capacity`; a new record is dropped (newest dropped) when the
 /// queue is full, and the dropped counter is incremented.
 #[derive(Clone)]
-pub struct LogBuffer {
+pub(crate) struct LogBuffer {
     inner: Arc<LogBufferInner>,
 }
 
@@ -132,7 +132,11 @@ fn warn_once() {
 
 /// Export a batch of log records. Implemented by the real transport and by
 /// mocks in tests.
-pub trait LogExporter: Send + Sync {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) trait LogExporter: Send + Sync {
     /// Export one batch, applying retry/backoff internally.
     fn export_logs<'a>(&'a self, request: &'a ExportLogsServiceRequest) -> ExportLogsFuture<'a>;
 }
@@ -232,7 +236,11 @@ impl BatchLogExporter {
 
 /// Handle to a spawned batch log exporter: the shared buffer (for the event
 /// loop to push into) and a completion signal for shutdown draining.
-pub struct LogPipeline {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LogPipeline {
     pub(crate) buffer: LogBuffer,
     done: oneshot::Receiver<()>,
 }

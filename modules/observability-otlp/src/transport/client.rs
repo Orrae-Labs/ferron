@@ -19,14 +19,18 @@ const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// Upper bound for a server-provided retry hint (`Retry-After` / `RetryInfo`).
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Max size of a request body sent to the OTLP receiver (spec recommendation).
-pub const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
+pub(super) const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
 /// Max size of a response body accepted from the OTLP receiver (spec
 /// recommendation). Responses larger than this are discarded.
-pub const MAX_RESPONSE_SIZE: usize = 4 * 1024 * 1024;
+pub(super) const MAX_RESPONSE_SIZE: usize = 4 * 1024 * 1024;
 
 /// Outcome of an OTLP export after all retries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExportResult {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ExportResult {
     /// The receiver accepted the whole request.
     Success,
     /// The receiver accepted the request partially and rejected some items.
@@ -45,7 +49,7 @@ pub enum ExportResult {
 /// Retry/backoff parameters for OTLP exports (see the OTLP specification,
 /// "Retry" section).
 #[derive(Debug, Clone)]
-pub struct RetryConfig {
+pub(super) struct RetryConfig {
     /// Total number of attempts, including the first one.
     pub max_attempts: u32,
     /// Backoff delay before the first retry.
@@ -72,7 +76,7 @@ impl Default for RetryConfig {
 /// `RetryInfo.retry_delay` for gRPC) overrides the exponential backoff for
 /// that attempt.
 #[inline]
-pub async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
+pub(super) async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ExportResult>,
@@ -130,7 +134,11 @@ fn jittered(base: Duration) -> Duration {
 /// One transport instance for all three configured OTLP signals. Each signal
 /// selects its own protocol (`grpc`, `http/protobuf`, or `http/json`), so the
 /// three signals may use different transports.
-pub struct OtlpTransport {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OtlpTransport {
     logs: Option<SignalTransport>,
     metrics: Option<SignalTransport>,
     traces: Option<SignalTransport>,
@@ -153,7 +161,9 @@ impl OtlpTransport {
     /// its gRPC channel or HTTP client cannot be built (for example an invalid
     /// endpoint URI, authorization header, or TLS setup).
     #[inline]
-    pub fn from_config(config: &OtlpBackendConfig) -> Result<Self, Box<dyn Error + Send + Sync>> {
+    pub(crate) fn from_config(
+        config: &OtlpBackendConfig,
+    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let retry = RetryConfig::default();
         Ok(Self {
             logs: build_signal(

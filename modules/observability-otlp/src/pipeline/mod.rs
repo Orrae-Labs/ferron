@@ -5,28 +5,60 @@
 //! shutdown. Signals are wired in one pipeline per step (traces first, logs
 //! second).
 
-pub mod logs;
-pub mod metrics;
-pub mod traces;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod logs;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod metrics;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod traces;
 
 use std::time::Duration;
 
 /// Default number of finished items that trigger an export.
-pub const DEFAULT_BATCH_SIZE: usize = 512;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_BATCH_SIZE: usize = 512;
 /// Default upper bound on buffered finished items. New items are dropped
 /// when the buffer is full (mirrors the SDK batch processor default queue).
 const DEFAULT_QUEUE_CAPACITY: usize = 2048;
 /// Default interval at which a partially full buffer is flushed.
-pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Default upper bound on one export round (including transport retries).
-pub const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(30);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default interval at which the metric reader collects and exports all
 /// series (parity with the SDK `PeriodicReader`).
-pub const DEFAULT_READ_INTERVAL: Duration = Duration::from_secs(30);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_READ_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Batching parameters for the exporters.
 #[derive(Debug, Clone, Copy)]
-pub struct BatchConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BatchConfig {
     /// Number of finished items that trigger a flush.
     pub batch_size: usize,
     /// Upper bound on buffered finished items.

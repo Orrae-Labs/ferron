@@ -19,7 +19,7 @@ use crate::proto::opentelemetry::proto::collector::{
 
 /// Which OTLP signal a transport instance carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignalKind {
+pub(super) enum SignalKind {
     Logs,
     Metrics,
     Traces,
@@ -28,7 +28,7 @@ pub enum SignalKind {
 /// gRPC transport for one OTLP signal: the generated tonic client over a
 /// channel built with the shared TLS configuration, with optional
 /// `authorization` metadata on every request.
-pub struct GrpcSignal {
+pub(super) struct GrpcSignal {
     client: GrpcSignalClient,
 }
 
@@ -106,7 +106,7 @@ impl GrpcSignal {
     /// configuration cannot be built, or `authorization` is not a valid ASCII
     /// metadata value.
     #[inline]
-    pub fn new(
+    pub(super) fn new(
         kind: SignalKind,
         endpoint: &str,
         no_verify: bool,
@@ -135,7 +135,7 @@ impl GrpcSignal {
 
     /// Export a batch of log records over gRPC, with retry/backoff.
     #[inline]
-    pub async fn export_logs(
+    pub(super) async fn export_logs(
         &self,
         request: &ExportLogsServiceRequest,
         retry: &RetryConfig,
@@ -169,7 +169,7 @@ impl GrpcSignal {
 
     /// Export a batch of metric data points over gRPC, with retry/backoff.
     #[inline]
-    pub async fn export_metrics(
+    pub(super) async fn export_metrics(
         &self,
         request: &ExportMetricsServiceRequest,
         retry: &RetryConfig,
@@ -201,7 +201,7 @@ impl GrpcSignal {
 
     /// Export a batch of spans over gRPC, with retry/backoff.
     #[inline]
-    pub async fn export_traces(
+    pub(super) async fn export_traces(
         &self,
         request: &ExportTraceServiceRequest,
         retry: &RetryConfig,

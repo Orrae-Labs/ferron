@@ -1,18 +1,19 @@
 #![forbid(unsafe_code)]
 
-pub mod config;
-pub mod pipeline;
+mod config;
+mod pipeline;
 #[expect(
     clippy::allow_attributes,
     clippy::doc_markdown,
     clippy::missing_const_for_fn,
-    clippy::missing_errors_doc,
-    clippy::must_use_candidate,
-    clippy::too_long_first_doc_paragraph,
+    clippy::struct_field_names,
     clippy::too_many_lines,
+    clippy::trivially_copy_pass_by_ref,
     clippy::use_self,
     clippy::useless_borrows_in_formatting,
     rustdoc::invalid_html_tags,
+    dead_code,
+    unreachable_pub,
     reason = "prost and pbjson generate this module in build.rs; it is not edited by hand"
 )]
 #[cfg_attr(
@@ -22,11 +23,28 @@ pub mod pipeline;
         reason = "the test-only tonic server code is generated in build.rs"
     )
 )]
-pub mod proto;
-pub mod transport;
-pub mod validator;
+#[cfg_attr(
+    not(feature = "fuzz"),
+    expect(
+        clippy::enum_variant_names,
+        reason = "prost names `AnyValue` variants after their types; the `fuzz` facade exports the enum, which exempts it"
+    )
+)]
+mod proto;
+mod transport;
+mod validator;
 
-pub mod convert;
+mod convert;
+
+/// Items the fuzz targets in `fuzz/` reach. Built only with the `fuzz` feature; not a stable API.
+#[cfg(feature = "fuzz")]
+#[doc(hidden)]
+pub mod fuzz {
+    pub use crate::pipeline::metrics::histogram::{ExpoHistogram, EXPO_MAX_SCALE, EXPO_MIN_SCALE};
+    pub use crate::proto::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
+    pub use crate::proto::opentelemetry::proto::common::v1::any_value;
+    pub use crate::transport::json::{hexify_id_fields, request_to_json};
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -330,7 +348,7 @@ fn route_event(
                     trace_event,
                     &mut trace.correlation,
                     &trace.baggage_promotions,
-                    &trace.control_plane_metadata,
+                    trace.control_plane_metadata.as_ref(),
                     now,
                 ),
                 TraceEvent::EndSpan { .. } => end_span(trace_event, &mut trace.correlation, now),
@@ -349,7 +367,7 @@ fn route_event(
                     registry,
                     &log.baggage_promotions,
                     config.log_style,
-                    &log.control_plane_metadata,
+                    log.control_plane_metadata.as_ref(),
                     SystemTime::now(),
                 );
                 pipeline.buffer.push("ferron.access", record);
