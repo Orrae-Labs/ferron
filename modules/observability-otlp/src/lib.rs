@@ -11,7 +11,6 @@ mod pipeline;
     clippy::trivially_copy_pass_by_ref,
     clippy::use_self,
     clippy::useless_borrows_in_formatting,
-    rustdoc::invalid_html_tags,
     dead_code,
     unreachable_pub,
     reason = "prost and pbjson generate this module in build.rs; it is not edited by hand"
