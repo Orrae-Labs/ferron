@@ -1,10 +1,8 @@
 use std::mem::ManuallyDrop;
 #[cfg(unix)]
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::io::{
-    AsRawSocket, AsSocket, BorrowedSocket, FromRawSocket, IntoRawSocket, RawSocket,
-};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -368,52 +366,6 @@ impl<S: SendableStreamPoll> AsyncWrite for SendStreamPoll<S> {
             Some(inner) if on_inner_thread => inner.is_write_vectored(),
             Some(_) | None => self.is_write_vectored,
         }
-    }
-}
-
-#[cfg(unix)]
-impl<S: SendableStreamPoll> AsRawFd for SendStreamPoll<S> {
-    #[inline]
-    fn as_raw_fd(&self) -> RawFd {
-        self.inner_fd
-    }
-}
-
-#[cfg(unix)]
-impl<S: SendableStreamPoll> AsFd for SendStreamPoll<S> {
-    #[inline]
-    #[expect(
-        unsafe_code,
-        reason = "the fd is owned by the inner stream, which cannot lend it while it may be on another thread"
-    )]
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        // SAFETY: `inner_fd` is the fd of the stream this wrapper owns. The
-        // wrapper closes it only when it drops, so it stays open for the
-        // borrow's lifetime, which is tied to `&self`.
-        unsafe { BorrowedFd::borrow_raw(self.inner_fd) }
-    }
-}
-
-#[cfg(not(unix))]
-impl<S: SendableStreamPoll> AsRawSocket for SendStreamPoll<S> {
-    #[inline]
-    fn as_raw_socket(&self) -> RawSocket {
-        self.inner_fd
-    }
-}
-
-#[cfg(not(unix))]
-impl<S: SendableStreamPoll> AsSocket for SendStreamPoll<S> {
-    #[inline]
-    #[expect(
-        unsafe_code,
-        reason = "the socket is owned by the inner stream, which cannot lend it while it may be on another thread"
-    )]
-    fn as_socket(&self) -> BorrowedSocket<'_> {
-        // SAFETY: `inner_fd` is the socket of the stream this wrapper owns.
-        // The wrapper closes it only when it drops, so it stays open for the
-        // borrow's lifetime, which is tied to `&self`.
-        unsafe { BorrowedSocket::borrow_raw(self.inner_fd) }
     }
 }
 
