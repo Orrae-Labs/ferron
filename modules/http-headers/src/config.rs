@@ -9,7 +9,11 @@ use http::header::HeaderName;
 
 /// A response header action.
 #[derive(Clone)]
-pub enum HeaderAction {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HeaderAction {
     /// Append the given value to the header (allows duplicates).
     Append(HeaderName, String),
     /// Replace the header value (removes existing, sets new value).
@@ -20,7 +24,11 @@ pub enum HeaderAction {
 
 /// CORS configuration.
 #[derive(Clone, Default)]
-pub struct CorsConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CorsConfig {
     /// Allowed origins (empty means disabled, `["*"]` means any origin).
     pub origins: Vec<String>,
     /// Allowed HTTP methods.
@@ -37,7 +45,11 @@ pub struct CorsConfig {
 
 /// Parsed HTTP headers configuration.
 #[derive(Clone, Default)]
-pub struct HeadersConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HeadersConfig {
     pub header_actions: Vec<HeaderAction>,
     pub cors: Option<CorsConfig>,
 }
@@ -48,63 +60,52 @@ fn parse_header_entry(
     cfg: &mut HeadersConfig,
     ctx: &HttpContext,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    if entry.args.is_empty() {
-        return Err("header requires at least one argument".into());
-    }
-
-    let first_arg = entry.args[0]
+    let first_arg = entry
+        .args
+        .first()
+        .ok_or("header requires at least one argument")?
         .as_str()
         .ok_or("header name must be a string")?;
 
-    match first_arg.chars().next() {
-        Some('+') => {
-            let name = &first_arg[1..];
-            let value = entry
-                .args
-                .get(1)
-                .and_then(|v| v.as_string_with_interpolations(ctx))
-                .ok_or("header +Name requires a value")?;
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.header_actions
-                .push(HeaderAction::Append(header_name, value));
-        }
-        Some('-') => {
-            let name = &first_arg[1..];
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.header_actions.push(HeaderAction::Remove(header_name));
-        }
-        _ => {
-            let name = first_arg;
-            let value = entry
-                .args
-                .get(1)
-                .and_then(|v| v.as_string_with_interpolations(ctx))
-                .ok_or("header Name requires a value")?;
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.header_actions
-                .push(HeaderAction::Replace(header_name, value));
-        }
+    if let Some(name) = first_arg.strip_prefix('+') {
+        let value = entry
+            .args
+            .get(1)
+            .and_then(|v| v.as_string_with_interpolations(ctx))
+            .ok_or("header +Name requires a value")?;
+        let header_name =
+            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
+        cfg.header_actions
+            .push(HeaderAction::Append(header_name, value));
+    } else if let Some(name) = first_arg.strip_prefix('-') {
+        let header_name =
+            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
+        cfg.header_actions.push(HeaderAction::Remove(header_name));
+    } else {
+        let name = first_arg;
+        let value = entry
+            .args
+            .get(1)
+            .and_then(|v| v.as_string_with_interpolations(ctx))
+            .ok_or("header Name requires a value")?;
+        let header_name =
+            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
+        cfg.header_actions
+            .push(HeaderAction::Replace(header_name, value));
     }
 
     Ok(())
 }
 
 /// Parse a single CORS directive block.
-fn parse_cors_block(
-    block: &ServerConfigurationBlock,
-    cors: &mut CorsConfig,
-    ctx: &HttpContext,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx: &HttpContext) {
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
             "origins" => {
                 for entry in entries {
                     for arg in &entry.args {
-                        if let Some(val) = arg.as_string_with_interpolations(ctx) {
-                            cors.origins.push(val);
+                        if let Some(origin) = arg.as_string_with_interpolations(ctx) {
+                            cors.origins.push(origin);
                         }
                     }
                 }
@@ -112,8 +113,8 @@ fn parse_cors_block(
             "methods" => {
                 for entry in entries {
                     for arg in &entry.args {
-                        if let Some(val) = arg.as_str() {
-                            cors.methods.push(val.to_string());
+                        if let Some(method) = arg.as_str() {
+                            cors.methods.push(method.to_string());
                         }
                     }
                 }
@@ -121,32 +122,36 @@ fn parse_cors_block(
             "headers" => {
                 for entry in entries {
                     for arg in &entry.args {
-                        if let Some(val) = arg.as_str() {
-                            cors.headers.push(val.to_string());
+                        if let Some(header) = arg.as_str() {
+                            cors.headers.push(header.to_string());
                         }
                     }
                 }
             }
             "credentials" => {
-                if let Some(val) = entries.first().map(|e| e.get_flag()) {
-                    cors.credentials = val;
+                if let Some(credentials) = entries
+                    .first()
+                    .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
+                {
+                    cors.credentials = credentials;
                 }
             }
             "max_age" => {
-                if let Some(val) = entries
+                if let Some(max_age_secs) = entries
                     .first()
                     .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_duration())
+                    .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
                     .map(|d| d.as_secs())
                 {
-                    cors.max_age = Some(val as u32);
+                    // `Access-Control-Max-Age` above `u32::MAX` seconds is capped, not wrapped.
+                    cors.max_age = Some(u32::try_from(max_age_secs).unwrap_or(u32::MAX));
                 }
             }
             "expose_headers" => {
                 for entry in entries {
                     for arg in &entry.args {
-                        if let Some(val) = arg.as_str() {
-                            cors.expose_headers.push(val.to_string());
+                        if let Some(header) = arg.as_str() {
+                            cors.expose_headers.push(header.to_string());
                         }
                     }
                 }
@@ -154,11 +159,14 @@ fn parse_cors_block(
             _ => {}
         }
     }
-    Ok(())
 }
 
-/// Parse headers configuration from an HttpContext.
-pub fn parse_headers_config(
+/// Parse headers configuration from an `HttpContext`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_headers_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<HeadersConfig>, Box<dyn Error + Send + Sync>> {
     let header_entries = ctx.configuration.get_entries("header", false);
@@ -177,7 +185,7 @@ pub fn parse_headers_config(
     for entry in &cors_entries {
         let mut cors = CorsConfig::default();
         if let Some(block) = &entry.children {
-            parse_cors_block(block, &mut cors, ctx)?;
+            parse_cors_block(block, &mut cors, ctx);
         }
         cfg.cors = Some(cors);
     }

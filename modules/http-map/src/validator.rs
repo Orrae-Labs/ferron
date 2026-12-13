@@ -12,7 +12,11 @@ const REGEX_OPTIONS: &[&str] = &["case_insensitive"];
 
 /// Validator for `map` configuration.
 #[derive(Default)]
-pub struct MapValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct MapValidator;
 
 impl ConfigurationValidator for MapValidator {
     fn validate_block(
@@ -23,7 +27,7 @@ impl ConfigurationValidator for MapValidator {
         if let Some(entries) = config.directives.get("map") {
             ctx.used_directives.insert("map".to_string());
             for entry in entries {
-                self.validate_map_entry(entry, ctx)?;
+                Self::validate_map_entry(entry, ctx)?;
             }
         }
 
@@ -33,20 +37,19 @@ impl ConfigurationValidator for MapValidator {
 
 impl MapValidator {
     fn validate_map_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 2 {
+        let [source, destination] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `map` — must have exactly two arguments (source variable and destination variable), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            source,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -57,7 +60,7 @@ impl MapValidator {
         }
 
         if !matches!(
-            &entry.args[1],
+            destination,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -74,37 +77,42 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         };
 
-        self.validate_map_block(children, ctx)?;
+        Self::validate_map_block(children, ctx)?;
 
         Ok(())
     }
 
     fn validate_map_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
-            if !MAP_BLOCK_DIRECTIVES.contains(&key.as_str()) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `map` — unknown sub-directive `{key}` inside map block (recognized: {})",
-                    MAP_BLOCK_DIRECTIVES.join(", ")
-                ))
-                .with_span(entry_span(
-                    entries.first().expect("non-empty block directives"),
-                )));
-            }
-
-            sub.insert(key.clone());
-            for entry in entries {
-                match key.as_str() {
-                    "default" => self.validate_default_entry(entry)?,
-                    "exact" => self.validate_exact_entry(entry)?,
-                    "regex" => self.validate_regex_entry(entry, ctx)?,
-                    _ => unreachable!(),
+            match key.as_str() {
+                "default" => {
+                    for entry in entries {
+                        Self::validate_default_entry(entry)?;
+                    }
+                }
+                "exact" => {
+                    for entry in entries {
+                        Self::validate_exact_entry(entry)?;
+                    }
+                }
+                "regex" => {
+                    for entry in entries {
+                        Self::validate_regex_entry(entry, ctx)?;
+                    }
+                }
+                _ => {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `map` — unknown sub-directive `{key}` inside map block (recognized: {})",
+                        MAP_BLOCK_DIRECTIVES.join(", ")
+                    ))
+                    .with_span(entries.first().and_then(entry_span)));
                 }
             }
+            sub.insert(key.clone());
         }
         ferron_core::check_unused_subdirectives!(
             block,
@@ -116,19 +124,18 @@ impl MapValidator {
     }
 
     fn validate_default_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 1 {
+        let [default_value] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `default` inside map block — must have exactly one argument (the default value), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            default_value,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -142,19 +149,18 @@ impl MapValidator {
     }
 
     fn validate_exact_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 2 {
+        let [pattern, result] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `exact` inside map block — must have exactly two arguments (pattern and result), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            pattern,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -165,7 +171,7 @@ impl MapValidator {
         }
 
         if !matches!(
-            &entry.args[1],
+            result,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -179,20 +185,19 @@ impl MapValidator {
     }
 
     fn validate_regex_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 2 {
+        let [pattern, result] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `regex` inside map block — must have exactly two arguments (pattern and result), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            pattern,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -203,7 +208,7 @@ impl MapValidator {
         }
 
         if !matches!(
-            &entry.args[1],
+            result,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -213,7 +218,7 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         }
 
-        if let ServerConfigurationValue::String(pattern, span) = &entry.args[0] {
+        if let ServerConfigurationValue::String(pattern, span) = pattern {
             if let Err(e) = Regex::new(pattern) {
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `regex` inside map block — failed to compile regular expression: {e}"
@@ -223,14 +228,13 @@ impl MapValidator {
         }
 
         if let Some(ref children) = entry.children {
-            self.validate_regex_block_options(children, ctx)?;
+            Self::validate_regex_block_options(children, ctx)?;
         }
 
         Ok(())
     }
 
     fn validate_regex_block_options(
-        &self,
         children: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -241,29 +245,24 @@ impl MapValidator {
                     "Invalid `regex` inside map block — unknown option `{key}` (recognized options: {})",
                     REGEX_OPTIONS.join(", ")
                 ))
-                .with_span(entry_span(
-                    nested_entries.first().expect("non-empty block directives"),
-                )));
+                .with_span(nested_entries.first().and_then(entry_span)));
             }
             sub.insert(key.clone());
             for nested_entry in nested_entries {
-                if nested_entry.args.is_empty() {
+                let [option_value, other_args @ ..] = nested_entry.args.as_slice() else {
                     continue;
-                }
-                if nested_entry.args.len() != 1 {
+                };
+                if !other_args.is_empty() {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `{key}` inside regex block — must have zero or one argument"
                     ))
                     .with_span(entry_span(nested_entry)));
                 }
-                match &nested_entry.args[0] {
-                    ServerConfigurationValue::Boolean(_, _) => {}
-                    _ => {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Invalid `{key}` inside regex block — must be a boolean"
-                        ))
-                        .with_span(entry_span(nested_entry)));
-                    }
+                if !matches!(option_value, ServerConfigurationValue::Boolean(_, _)) {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `{key}` inside regex block — must be a boolean"
+                    ))
+                    .with_span(entry_span(nested_entry)));
                 }
             }
         }

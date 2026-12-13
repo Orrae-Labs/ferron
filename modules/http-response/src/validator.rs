@@ -2,7 +2,9 @@ use cidr::IpCidr;
 use ferron_core::config::validator::{
     entry_span, ConfigurationValidationError, ConfigurationValidator,
 };
-use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferron_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 
 #[inline]
 fn validate_ip_directive(
@@ -40,6 +42,115 @@ fn validate_ip_directive(
     Ok(())
 }
 
+/// Validates one `status` directive entry and its child block.
+///
+/// # Errors
+///
+/// Returns an error when the status code is missing, not an integer or outside 100-599, or when
+/// a child directive fails [`validate_status_children`].
+fn validate_status_entry(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<(), ConfigurationValidationError> {
+    let Some(first_arg) = entry.args.first() else {
+        return Err(ConfigurationValidationError::from(
+            "Invalid `status` — directive requires a status code as its first argument",
+        )
+        .with_span(entry_span(entry)));
+    };
+
+    let status_code = first_arg.as_number().ok_or_else(|| {
+        ConfigurationValidationError::from("Invalid `status` — code must be an integer")
+            .with_span(entry_span(entry))
+    })?;
+
+    if !(100..=599).contains(&status_code) {
+        return Err(ConfigurationValidationError::from(format!(
+            "Invalid `status` — must be a valid HTTP status code (100-599), got {status_code}"
+        ))
+        .with_span(entry_span(entry)));
+    }
+
+    if let Some(children) = &entry.children {
+        validate_status_children(children)?;
+    }
+    Ok(())
+}
+
+/// Validates the directives inside a `status` block.
+///
+/// # Errors
+///
+/// Returns an error when `url`, `regex`, `location` or `body` has no string value (`regex` must
+/// be a plain string, the others may be interpolated), when `name` is not a plain string, or when
+/// a `regex` value is not a valid regular expression.
+fn validate_status_children(
+    children: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for (child_name, child_entries) in children.directives.iter() {
+        match child_name.as_str() {
+            "url" | "regex" | "location" | "body" => {
+                for child_entry in child_entries {
+                    let Some(first_arg) = child_entry.args.first() else {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Invalid `{child_name}` — requires a string value"
+                        ))
+                        .with_span(entry_span(child_entry)));
+                    };
+                    if first_arg.as_str().is_none()
+                        && (child_name.as_str() == "regex"
+                            || !matches!(
+                                first_arg,
+                                ServerConfigurationValue::InterpolatedString(_, _),
+                            ))
+                    {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Invalid `{child_name}` — value must be a string"
+                        ))
+                        .with_span(entry_span(child_entry)));
+                    }
+                }
+            }
+            "name" => {
+                // Rule names are reused as metric labels, so only plain strings are allowed
+                // here: interpolated values could vary per request.
+                for child_entry in child_entries {
+                    if child_entry
+                        .args
+                        .first()
+                        .and_then(ServerConfigurationValue::as_str)
+                        .is_none()
+                    {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Invalid `{child_name}` — value must be a plain string"
+                        ))
+                        .with_span(entry_span(child_entry)));
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+
+    if let Some(regex_entries) = children.directives.get("regex") {
+        for regex_entry in regex_entries {
+            let Some(regex_str) = regex_entry
+                .args
+                .first()
+                .and_then(ServerConfigurationValue::as_str)
+            else {
+                continue;
+            };
+            if regex::Regex::new(regex_str).is_err() {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `regex` — invalid regular expression: {regex_str}"
+                ))
+                .with_span(entry_span(regex_entry)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validator for http-response related directives.
 #[derive(Default)]
 pub struct HttpResponseValidator;
@@ -59,101 +170,7 @@ impl ConfigurationValidator for HttpResponseValidator {
         if let Some(entries) = config.directives.get("status") {
             used_directives.insert("status".to_string());
             for entry in entries {
-                if entry.args.is_empty() {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `status` — directive requires a status code as its first argument",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-
-                let status_code = entry.args[0].as_number().ok_or_else(|| {
-                    ConfigurationValidationError::from("Invalid `status` — code must be an integer")
-                        .with_span(entry_span(entry))
-                })?;
-
-                if !(100..=599).contains(&status_code) {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `status` — must be a valid HTTP status code (100-599), got {status_code}"
-                    ))
-                    .with_span(entry_span(entry)));
-                }
-
-                if let Some(children) = &entry.children {
-                    for child_name in children.directives.keys() {
-                        match child_name.as_str() {
-                            "url" | "regex" | "location" | "body" => {
-                                // Each should be a string value
-                                if let Some(child_entries) = children.directives.get(child_name) {
-                                    for child_entry in child_entries {
-                                        if child_entry.args.is_empty() {
-                                            return Err(ConfigurationValidationError::from(
-                                                format!(
-                                                "Invalid `{child_name}` — requires a string value"
-                                            ),
-                                            )
-                                            .with_span(entry_span(child_entry)));
-                                        }
-                                        if child_entry.args[0].as_str().is_none()
-                                            && (child_name.as_str() == "regex"
-                                                || !matches!(
-                                                    child_entry.args[0],
-                                                    ServerConfigurationValue::InterpolatedString(
-                                                        _,
-                                                        _,
-                                                    ),
-                                                ))
-                                        {
-                                            return Err(ConfigurationValidationError::from(
-                                                format!(
-                                                "Invalid `{child_name}` — value must be a string"
-                                            ),
-                                            )
-                                            .with_span(entry_span(child_entry)));
-                                        }
-                                    }
-                                }
-                            }
-                            "name" => {
-                                // Rule names are reused as metric labels, so
-                                // only plain strings are allowed here:
-                                // interpolated values could vary per request.
-                                if let Some(child_entries) = children.directives.get(child_name) {
-                                    for child_entry in child_entries {
-                                        if child_entry
-                                            .args
-                                            .first()
-                                            .and_then(|arg| arg.as_str())
-                                            .is_none()
-                                        {
-                                            return Err(ConfigurationValidationError::from(
-                                                format!(
-                                                "Invalid `{child_name}` — value must be a plain string"
-                                            ),
-                                            )
-                                            .with_span(entry_span(child_entry)));
-                                        }
-                                    }
-                                }
-                            }
-                            _ => (),
-                        }
-                    }
-
-                    if let Some(regex_entries) = children.directives.get("regex") {
-                        for regex_entry in regex_entries {
-                            if let Some(regex_str) =
-                                regex_entry.args.first().and_then(|v| v.as_str())
-                            {
-                                if regex::Regex::new(regex_str).is_err() {
-                                    return Err(ConfigurationValidationError::from(format!(
-                                        "Invalid `regex` — invalid regular expression: {regex_str}"
-                                    ))
-                                    .with_span(entry_span(regex_entry)));
-                                }
-                            }
-                        }
-                    }
-                }
+                validate_status_entry(entry)?;
             }
         }
 

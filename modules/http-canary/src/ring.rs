@@ -17,13 +17,13 @@ const VNODES_PER_VARIANT: usize = 160;
 /// This produces deterministic hashing of affinity keys, so that the same
 /// key always maps to the same variant across processes and reloads.
 #[inline]
-pub fn get_ahasher() -> ahash::AHasher {
+fn get_ahasher() -> ahash::AHasher {
     // Hard-coded seed values, matching the reverse proxy consistent hash ring.
     ahash::RandomState::with_seeds(
-        0x0f1fdc6efcc97fd9,
-        0x942bd4a9d2ec6246,
-        0xcf8d27c1af157eb4,
-        0xda2d3937288cc846,
+        0x0f1f_dc6e_fcc9_7fd9,
+        0x942b_d4a9_d2ec_6246,
+        0xcf8d_27c1_af15_7eb4,
+        0xda2d_3937_288c_c846,
     )
     .build_hasher()
 }
@@ -39,7 +39,11 @@ pub fn get_ahasher() -> ahash::AHasher {
 /// whose nearest virtual node was added or removed, so preferences survive
 /// weight changes and configuration reloads.
 #[derive(Clone, Debug)]
-pub struct VariantRing {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct VariantRing {
     nodes: Vec<(u64, usize)>,
 }
 
@@ -51,7 +55,7 @@ impl VariantRing {
 
     /// Build a ring from the given variants. Heavier variants receive
     /// proportionally more virtual nodes.
-    pub fn new(variants: &[CanaryVariant]) -> Self {
+    pub(crate) fn new(variants: &[CanaryVariant]) -> Self {
         let total_vnodes: usize = variants
             .iter()
             .map(|v| Self::effective_vnodes(v.weight))
@@ -77,7 +81,7 @@ impl VariantRing {
     ///
     /// Returns `None` when the ring has no virtual nodes.
     #[inline]
-    pub fn get(&self, key: &[u8]) -> Option<usize> {
+    pub(crate) fn get(&self, key: &[u8]) -> Option<usize> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -88,18 +92,15 @@ impl VariantRing {
 
         // O(log N) jump to the first node >= target, wrapping around.
         let start_idx = self.nodes.partition_point(|(h, _)| *h < hash);
-        let idx = if start_idx < self.nodes.len() {
-            start_idx
-        } else {
-            0
-        };
-
-        Some(self.nodes[idx].1)
+        self.nodes
+            .get(start_idx)
+            .or_else(|| self.nodes.first())
+            .map(|node| node.1)
     }
 
     #[cfg(test)]
     #[inline]
-    fn len(&self) -> usize {
+    const fn len(&self) -> usize {
         self.nodes.len()
     }
 }
@@ -169,7 +170,7 @@ mod tests {
             }
         }
 
-        let ratio = heavy_count as f64 / total as f64;
+        let ratio = f64::from(heavy_count) / f64::from(total);
         assert!(
             (0.70..0.80).contains(&ratio),
             "Expected ~75% for weight-3 variant, got {:.2}%",
@@ -201,7 +202,7 @@ mod tests {
             VariantRing::new(&[make_variant("stable", 85), make_variant("new", 15)]);
 
         let total = 20_000;
-        let mut changed = 0usize;
+        let mut changed = 0u32;
         for i in 0..total {
             let key = format!("key-{i}");
             if ring_original.get(key.as_bytes()) != ring_modified.get(key.as_bytes()) {
@@ -212,7 +213,7 @@ mod tests {
         // Only the clients whose nearest virtual node was removed flip; the
         // rest keep their variant. The expected flip rate tracks the weight
         // delta (~5%). Assert far away from both 0% and 100%.
-        let ratio = changed as f64 / total as f64;
+        let ratio = f64::from(changed) / f64::from(total);
         assert!(
             (0.01..0.15).contains(&ratio),
             "Expected ~5% of keys to move on a 5-point weight change, got {:.2}%",
@@ -228,7 +229,7 @@ mod tests {
             VariantRing::new(&[make_variant("stable", 90), make_variant("new", 10)]);
 
         let total = 20_000;
-        let mut changed = 0usize;
+        let mut changed = 0u32;
         for i in 0..total {
             let key = format!("key-{i}");
             if ring_original.get(key.as_bytes()) != ring_modified.get(key.as_bytes()) {
@@ -238,7 +239,7 @@ mod tests {
 
         // Moving from 50/50 to 90/10 remaps roughly half the clients (the
         // share proportional to the weight delta of the changed variant).
-        let ratio = changed as f64 / total as f64;
+        let ratio = f64::from(changed) / f64::from(total);
         assert!(
             (0.25..0.70).contains(&ratio),
             "Expected ~40% of keys to move on a 40-point weight change, got {:.2}%",

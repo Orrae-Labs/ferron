@@ -21,7 +21,11 @@ const THRESHOLD_DIRECTIVES: &[&str] = &["events", "window"];
 const ERROR_RATE_THRESHOLD_DIRECTIVES: &[&str] = &["events", "window", "status_codes"];
 
 #[derive(Default)]
-pub struct AbuseProtectionValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbuseProtectionValidator;
 
 impl ConfigurationValidator for AbuseProtectionValidator {
     fn validate_block(
@@ -39,7 +43,7 @@ impl ConfigurationValidator for AbuseProtectionValidator {
                     );
                 }
                 if let Some(ref children) = entry.children {
-                    self.validate_abuse_protection_block(children, ctx)?;
+                    Self::validate_abuse_protection_block(children, ctx)?;
                 }
             }
         }
@@ -52,28 +56,24 @@ impl ConfigurationValidator for AbuseProtectionValidator {
 
 impl AbuseProtectionValidator {
     fn validate_abuse_protection_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
 
-        for directive_name in block.directives.keys() {
+        for (directive_name, entries) in block.directives.iter() {
             if !RECOGNIZED_DIRECTIVES.contains(&directive_name.as_str()) {
-                let entry = block.directives[directive_name.as_str()]
-                    .first()
-                    .expect("non-empty block directives");
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{directive_name}` — unknown directive in abuse_protection block"
                 ))
-                .with_span(entry_span(entry)));
+                .with_span(entries.first().and_then(entry_span)));
             }
         }
 
         if let Some(entries) = block.directives.get("ban_duration") {
             sub.insert("ban_duration".to_string());
             for entry in entries {
-                self.validate_duration_entry(entry, "ban_duration")?;
+                Self::validate_duration_entry(entry, "ban_duration")?;
             }
         }
 
@@ -84,7 +84,7 @@ impl AbuseProtectionValidator {
                     && entry
                         .args
                         .first()
-                        .and_then(|arg| arg.as_boolean())
+                        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
                         .is_none()
                 {
                     return Err(ConfigurationValidationError::from(
@@ -104,7 +104,7 @@ impl AbuseProtectionValidator {
                 sub.insert(threshold_name.to_string());
                 for entry in entries {
                     if let Some(ref children) = entry.children {
-                        self.validate_threshold_block(children, threshold_name)?;
+                        Self::validate_threshold_block(children, threshold_name)?;
                     }
                 }
             }
@@ -114,7 +114,7 @@ impl AbuseProtectionValidator {
             sub.insert("error_rate_threshold".to_string());
             for entry in entries {
                 if let Some(ref children) = entry.children {
-                    self.validate_error_rate_threshold_block(children)?;
+                    Self::validate_error_rate_threshold_block(children)?;
                 }
             }
         }
@@ -161,19 +161,15 @@ impl AbuseProtectionValidator {
     }
 
     fn validate_threshold_block(
-        &self,
         block: &ServerConfigurationBlock,
         threshold_name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        for directive_name in block.directives.keys() {
+        for (directive_name, entries) in block.directives.iter() {
             if !THRESHOLD_DIRECTIVES.contains(&directive_name.as_str()) {
-                let entry = block.directives[directive_name.as_str()]
-                    .first()
-                    .expect("non-empty block directives");
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{directive_name}` — unknown directive in {threshold_name} block"
                 ))
-                .with_span(entry_span(entry)));
+                .with_span(entries.first().and_then(entry_span)));
             }
         }
 
@@ -185,7 +181,7 @@ impl AbuseProtectionValidator {
         }
 
         for entry in events_entry.into_iter().flatten() {
-            self.validate_number_entry(entry, "events", 1)?;
+            Self::validate_number_entry(entry, "events", 1)?;
         }
 
         let window_entry = block.directives.get("window");
@@ -196,37 +192,33 @@ impl AbuseProtectionValidator {
         }
 
         for entry in window_entry.into_iter().flatten() {
-            self.validate_duration_entry(entry, "window")?;
+            Self::validate_duration_entry(entry, "window")?;
         }
 
         Ok(())
     }
 
     fn validate_error_rate_threshold_block(
-        &self,
         block: &ServerConfigurationBlock,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        for directive_name in block.directives.keys() {
+        for (directive_name, entries) in block.directives.iter() {
             if !ERROR_RATE_THRESHOLD_DIRECTIVES.contains(&directive_name.as_str()) {
-                let entry = block.directives[directive_name.as_str()]
-                    .first()
-                    .expect("non-empty block directives");
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{directive_name}` — unknown directive in error_rate_threshold block"
                 ))
-                .with_span(entry_span(entry)));
+                .with_span(entries.first().and_then(entry_span)));
             }
         }
 
         if let Some(entries) = block.directives.get("events") {
             for entry in entries {
-                self.validate_number_entry(entry, "events", 1)?;
+                Self::validate_number_entry(entry, "events", 1)?;
             }
         }
 
         if let Some(entries) = block.directives.get("window") {
             for entry in entries {
-                self.validate_duration_entry(entry, "window")?;
+                Self::validate_duration_entry(entry, "window")?;
             }
         }
 
@@ -265,7 +257,6 @@ impl AbuseProtectionValidator {
     }
 
     fn validate_number_entry(
-        &self,
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
         min: i64,
@@ -292,7 +283,6 @@ impl AbuseProtectionValidator {
     }
 
     fn validate_duration_entry(
-        &self,
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {

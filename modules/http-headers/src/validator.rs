@@ -18,26 +18,26 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
         config: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        let _is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
         if let Some(entries) = config.directives.get("header") {
             used_directives.insert("header".to_string());
             for e in entries {
-                if e.args.is_empty() {
+                let Some(first_arg) = e.args.first() else {
                     return Err(ConfigurationValidationError::from(
                         "Invalid `header` — requires at least one argument",
                     )
                     .with_span(entry_span(e)));
-                }
-                let first = e.args[0].as_str().ok_or_else(|| {
+                };
+                let first = first_arg.as_str().ok_or_else(|| {
                     ConfigurationValidationError::from("Invalid `header` — name must be a string")
                         .with_span(entry_span(e))
                 })?;
-                let (name, needs_value) = match first.chars().next() {
-                    Some('+') => (&first[1..], true),
-                    Some('-') => (&first[1..], false),
-                    _ => (first, true),
-                };
+                // `+Name` appends and `-Name` removes; a bare `Name` replaces.
+                let (name, needs_value) = first
+                    .strip_prefix('+')
+                    .map(|name| (name, true))
+                    .or_else(|| first.strip_prefix('-').map(|name| (name, false)))
+                    .unwrap_or((first, true));
                 HeaderName::from_str(name).map_err(|err| {
                     ConfigurationValidationError::from(format!(
                         "Invalid `header` — invalid header name '{name}': {err}"

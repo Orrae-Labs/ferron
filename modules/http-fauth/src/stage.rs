@@ -17,14 +17,18 @@ use crate::config::{parse_forwarded_auth_from_context, ForwardedAuthConfig};
 use crate::{ConnpoolKey, ProxyBody};
 
 /// Pipeline stage that handles forwarded authentication.
-pub struct ForwardedAuthenticationStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ForwardedAuthenticationStage {
     /// Shared HTTP client for authentication requests.
     client: Arc<ForwardedAuthClient>,
 }
 
 impl ForwardedAuthenticationStage {
     /// Create a new forwarded authentication stage.
-    pub fn new(client: Arc<ForwardedAuthClient>) -> Self {
+    pub(crate) const fn new(client: Arc<ForwardedAuthClient>) -> Self {
         Self { client }
     }
 
@@ -44,7 +48,7 @@ impl ForwardedAuthenticationStage {
     fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
         if let Some(existing) = headers.get("x-forwarded-for") {
             if let Ok(existing_str) = existing.to_str() {
-                let new_value = format!("{}, {}", existing_str, client_ip_str);
+                let new_value = format!("{existing_str}, {client_ip_str}");
                 if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
                     headers.insert("x-forwarded-for", hv);
                     return;
@@ -77,7 +81,7 @@ impl ForwardedAuthenticationStage {
         let element = Self::build_forwarded_element(client_ip_str, proto, local_ip_str);
         if let Some(existing) = headers.get("forwarded") {
             if let Ok(existing_str) = existing.to_str() {
-                let new_value = format!("{}, {}", existing_str, element);
+                let new_value = format!("{existing_str}, {element}");
                 if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
                     headers.insert("forwarded", hv);
                     return;
@@ -92,21 +96,20 @@ impl ForwardedAuthenticationStage {
     fn build_forwarded_element(client_ip_str: &str, proto: &str, local_ip_str: &str) -> String {
         // Detect IPv6 from the pre-formatted string
         let for_value = if client_ip_str.contains(':') {
-            format!("\"[{}]\"", client_ip_str)
+            format!("\"[{client_ip_str}]\"")
         } else {
             client_ip_str.to_string()
         };
         let by_value = if local_ip_str.contains(':') {
-            format!("\"[{}]\"", local_ip_str)
+            format!("\"[{local_ip_str}]\"")
         } else {
             local_ip_str.to_string()
         };
-        format!("for={};proto={};by={}", for_value, proto, by_value)
+        format!("for={for_value};proto={proto};by={by_value}")
     }
 
     /// Build the authentication request to send to the backend.
     fn build_auth_request(
-        &self,
         ctx: &HttpContext,
         config: &ForwardedAuthConfig,
     ) -> Result<Request<ProxyBody>, Box<dyn std::error::Error>> {
@@ -116,12 +119,11 @@ impl ForwardedAuthenticationStage {
         let query = original_request
             .uri()
             .query()
-            .map(|q| format!("?{}", q))
-            .unwrap_or_default();
-        let auth_uri = if !config.append_uri {
-            config.backend_url.clone()
-        } else {
+            .map_or_default(|q| format!("?{q}"));
+        let auth_uri = if config.append_uri {
             format!("{}{}{}", config.backend_url, path, query)
+        } else {
+            config.backend_url.clone()
         };
 
         let mut auth_request = Request::builder()
@@ -181,7 +183,7 @@ impl ForwardedAuthenticationStage {
         );
         headers.insert(
             http::header::HeaderName::from_static("x-forwarded-uri"),
-            http::header::HeaderValue::from_str(&format!("{}{}", path, query))?,
+            http::header::HeaderValue::from_str(&format!("{path}{query}"))?,
         );
         headers.insert(
             http::header::HeaderName::from_static("x-forwarded-method"),
@@ -208,23 +210,29 @@ impl ForwardedAuthenticationStage {
     }
 
     /// Send the authentication request and handle the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the pooled item holds no connection, or the original request is
+    /// gone when copying headers after a successful authentication.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     async fn send_auth_request(
         &self,
         ctx: &mut HttpContext,
         config: &ForwardedAuthConfig,
     ) -> Result<bool, PipelineError> {
-        let auth_request = match self.build_auth_request(ctx, config) {
+        let auth_request = match Self::build_auth_request(ctx, config) {
             Ok(req) => req,
             Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("fauth: failed to build auth request: {}", e),
-                    summary: "Forwarded auth failed to build request".into(),
-                    target: "ferron-http-fauth",
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
+                respond_internal_error(
+                    ctx,
+                    format!("fauth: failed to build auth request: {e}"),
+                    "Forwarded auth failed to build request",
+                    e.to_string(),
+                );
                 return Ok(false);
             }
         };
@@ -246,144 +254,175 @@ impl ForwardedAuthenticationStage {
         {
             Ok(conn) => conn,
             Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("fauth: failed to get connection: {}", e),
-                    summary: "Forwarded auth failed to get connection".into(),
-                    target: "ferron-http-fauth",
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
+                respond_internal_error(
+                    ctx,
+                    format!("fauth: failed to get connection: {e}"),
+                    "Forwarded auth failed to get connection",
+                    e.to_string(),
+                );
                 return Ok(false);
             }
         };
 
-        let auth_response = match conn_item
+        let send_result = conn_item
             .inner_mut()
             .as_mut()
-            .expect("connection is guaranteed to be available")
+            .ok_or_else(|| PipelineError::custom("Forwarded auth connection is not available"))?
             .client
             .send_request(auth_request)
-            .await
-        {
-            Ok(resp) => resp,
+            .await;
+        // Dropping the item returns the connection to the pool.
+        drop(conn_item);
+
+        match send_result {
+            Ok(auth_response) if auth_response.status().is_success() => {
+                on_auth_success(ctx, config, &auth_response)?;
+                Ok(true)
+            }
+            Ok(auth_response) => {
+                on_auth_failure(ctx, config, auth_response);
+                Ok(false)
+            }
             Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("fauth: auth request failed: {}", e),
-                    summary: "Forwarded auth request failed".into(),
-                    target: "ferron-http-fauth",
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                self.client.return_connection(pool_key, conn_item);
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
-                return Ok(false);
+                respond_internal_error(
+                    ctx,
+                    format!("fauth: auth request failed: {e}"),
+                    "Forwarded auth request failed",
+                    e.to_string(),
+                );
+                Ok(false)
             }
-        };
-
-        // Check if authentication was successful
-        if auth_response.status().is_success() {
-            if !config.copy_headers.is_empty() {
-                let original_request = ctx
-                    .req
-                    .as_mut()
-                    .ok_or(PipelineError::custom("No request in context"))?;
-                let auth_headers = auth_response.headers();
-                let request_headers = original_request.headers_mut();
-
-                for header_name in &config.copy_headers {
-                    if auth_headers.contains_key(header_name) {
-                        while request_headers.remove(header_name).is_some() {}
-                        // Copy all values from auth response
-                        for header_value in auth_headers.get_all(header_name) {
-                            request_headers.append(header_name.clone(), header_value.clone());
-                        }
-                    }
-                }
-            }
-
-            self.client.return_connection(pool_key, conn_item);
-
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Debug,
-                message: "fauth: authentication successful".to_string(),
-                summary: "Forwarded auth succeeded".into(),
-                target: "ferron-http-fauth",
-                attributes: Vec::new(),
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-
-            ctx.get_span_attributes().insert(
-                "ferron.fauth.result",
-                TraceAttributeValue::StaticStr("success"),
-            );
-            ctx.get_span_attributes().insert(
-                "ferron.fauth.backend_url",
-                TraceAttributeValue::String(config.backend_url.clone()),
-            );
-            let log_fields = custom_access_log_fields(ctx);
-            log_fields.insert(
-                "ferron.fauth.result".into(),
-                CustomAccessLogField::String("success".into()),
-            );
-            log_fields.insert(
-                "ferron.fauth.backend_url".into(),
-                CustomAccessLogField::String(config.backend_url.clone()),
-            );
-            Ok(true)
-        } else {
-            let auth_status = auth_response.status();
-            // Authentication failed - return the auth response as the final response
-            if config.intercept_errors {
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(
-                    auth_status.as_u16(),
-                    None,
-                ));
-            } else {
-                ctx.res = Some(ferron_http::HttpResponse::Custom(
-                    auth_response.map(|body| body.map_err(std::io::Error::other).boxed_unsync()),
-                ));
-            }
-
-            self.client.return_connection(pool_key, conn_item);
-
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Info,
-                message: format!("fauth: authentication failed with status {}", auth_status),
-                summary: "Forwarded auth failed".into(),
-                target: "ferron-http-fauth",
-                attributes: vec![(
-                    "http.response.status_code",
-                    LogAttributeValue::I64(auth_status.as_u16() as i64),
-                )],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-
-            ctx.get_span_attributes().insert(
-                "ferron.fauth.result",
-                TraceAttributeValue::StaticStr("failure"),
-            );
-            ctx.get_span_attributes().insert(
-                "http.response.status_code",
-                TraceAttributeValue::I64(auth_status.as_u16() as i64),
-            );
-            ctx.get_span_attributes()
-                .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
-            custom_access_log_fields(ctx).insert(
-                "ferron.fauth.result".into(),
-                CustomAccessLogField::String("failure".into()),
-            );
-
-            Ok(false)
         }
     }
 }
 
+/// Logs an error and answers with a 500.
+fn respond_internal_error(
+    ctx: &mut HttpContext,
+    message: String,
+    summary: &'static str,
+    error_message: String,
+) {
+    ctx.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Error,
+        message,
+        summary: summary.into(),
+        target: "ferron-http-fauth",
+        attributes: vec![("error.message", LogAttributeValue::String(error_message))],
+        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+    }));
+    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
+}
+
+/// Copies the configured headers from the auth response into the request and records success.
+///
+/// # Errors
+///
+/// Returns an error when headers must be copied but the context holds no request.
+fn on_auth_success<B>(
+    ctx: &mut HttpContext,
+    config: &ForwardedAuthConfig,
+    auth_response: &http::Response<B>,
+) -> Result<(), PipelineError> {
+    if !config.copy_headers.is_empty() {
+        let original_request = ctx
+            .req
+            .as_mut()
+            .ok_or_else(|| PipelineError::custom("No request in context"))?;
+        let auth_headers = auth_response.headers();
+        let request_headers = original_request.headers_mut();
+
+        for header_name in &config.copy_headers {
+            if auth_headers.contains_key(header_name) {
+                while request_headers.remove(header_name).is_some() {}
+                // Copy all values from auth response
+                for header_value in auth_headers.get_all(header_name) {
+                    request_headers.append(header_name.clone(), header_value.clone());
+                }
+            }
+        }
+    }
+
+    ctx.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Debug,
+        message: "fauth: authentication successful".to_string(),
+        summary: "Forwarded auth succeeded".into(),
+        target: "ferron-http-fauth",
+        attributes: Vec::new(),
+        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+    }));
+
+    ctx.get_span_attributes().insert(
+        "ferron.fauth.result",
+        TraceAttributeValue::StaticStr("success"),
+    );
+    ctx.get_span_attributes().insert(
+        "ferron.fauth.backend_url",
+        TraceAttributeValue::String(config.backend_url.clone()),
+    );
+    let log_fields = custom_access_log_fields(ctx);
+    log_fields.insert(
+        "ferron.fauth.result".into(),
+        CustomAccessLogField::String("success".into()),
+    );
+    log_fields.insert(
+        "ferron.fauth.backend_url".into(),
+        CustomAccessLogField::String(config.backend_url.clone()),
+    );
+    Ok(())
+}
+
+/// Answers with the auth backend's response (or its status as a built-in error page) and
+/// records the failure.
+fn on_auth_failure(
+    ctx: &mut HttpContext,
+    config: &ForwardedAuthConfig,
+    auth_response: http::Response<hyper::body::Incoming>,
+) {
+    let auth_status = auth_response.status();
+    // Authentication failed - return the auth response as the final response
+    if config.intercept_errors {
+        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(
+            auth_status.as_u16(),
+            None,
+        ));
+    } else {
+        ctx.res = Some(ferron_http::HttpResponse::Custom(
+            auth_response.map(|body| body.map_err(std::io::Error::other).boxed_unsync()),
+        ));
+    }
+
+    ctx.events.emit(Event::Log(LogEvent {
+        level: LogLevel::Info,
+        message: format!("fauth: authentication failed with status {auth_status}"),
+        summary: "Forwarded auth failed".into(),
+        target: "ferron-http-fauth",
+        attributes: vec![(
+            "http.response.status_code",
+            LogAttributeValue::I64(i64::from(auth_status.as_u16())),
+        )],
+        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+    }));
+
+    ctx.get_span_attributes().insert(
+        "ferron.fauth.result",
+        TraceAttributeValue::StaticStr("failure"),
+    );
+    ctx.get_span_attributes().insert(
+        "http.response.status_code",
+        TraceAttributeValue::I64(i64::from(auth_status.as_u16())),
+    );
+    ctx.get_span_attributes()
+        .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
+    custom_access_log_fields(ctx).insert(
+        "ferron.fauth.result".into(),
+        CustomAccessLogField::String("failure".into()),
+    );
+}
+
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for ForwardedAuthenticationStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "forwarded_auth"
     }
 
@@ -410,7 +449,7 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             Err(e) => {
                 ctx.events.emit(Event::Log(LogEvent {
                     level: LogLevel::Error,
-                    message: format!("fauth: configuration error: {}", e),
+                    message: format!("fauth: configuration error: {e}"),
                     summary: "Forwarded auth configuration error".into(),
                     target: "ferron-http-fauth",
                     attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],

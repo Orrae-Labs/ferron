@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 /// Captured secondary runtime handle.
-pub static SECONDARY_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+static SECONDARY_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 /// Try to get the captured secondary handle, if `Module::start` ran.
 #[inline]
@@ -23,6 +23,7 @@ pub fn try_get_secondary_handle() -> Option<tokio::runtime::Handle> {
 #[inline]
 pub fn capture_secondary_handle(runtime: &ferron_core::runtime::Runtime) -> tokio::runtime::Handle {
     let handle = runtime.block_on(async move { tokio::runtime::Handle::current() });
-    let _ = SECONDARY_HANDLE.set(handle.clone());
+    // A second capture keeps the first handle; both point at the same secondary runtime.
+    let _already_captured = SECONDARY_HANDLE.set(handle.clone());
     handle
 }

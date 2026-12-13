@@ -16,7 +16,11 @@ const BRUTE_FORCE_DIRECTIVES: &[&str] = &["max_attempts", "lockout_duration", "w
 
 /// Validator for `basic_auth` configuration blocks.
 #[derive(Default)]
-pub struct BasicAuthValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BasicAuthValidator;
 
 impl ConfigurationValidator for BasicAuthValidator {
     fn validate_block(
@@ -46,7 +50,7 @@ impl ConfigurationValidator for BasicAuthValidator {
             ctx.used_directives.insert("basic_auth".to_string());
             for entry in entries {
                 if let Some(ref children) = entry.children {
-                    self.validate_basic_auth_block(children, ctx)?;
+                    Self::validate_basic_auth_block(children, ctx)?;
                 }
             }
         }
@@ -66,7 +70,6 @@ fn is_valid_header_value(value: &str) -> bool {
 
 impl BasicAuthValidator {
     fn validate_basic_auth_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -85,7 +88,7 @@ impl BasicAuthValidator {
         if let Some(entries) = block.directives.get("realm") {
             sub.insert("realm".to_string());
             for entry in entries {
-                self.validate_single_string_entry(entry, "realm")?;
+                Self::validate_single_string_entry(entry, "realm")?;
             }
         }
 
@@ -99,7 +102,7 @@ impl BasicAuthValidator {
 
         for users_entry in users_entries.into_iter().flatten() {
             if let Some(ref users_block) = users_entry.children {
-                self.validate_users_block(users_block, ctx)?;
+                Self::validate_users_block(users_block, ctx)?;
             } else {
                 return Err(ConfigurationValidationError::from(
                     "Invalid `basic_auth` — `users` must be a block form: `users {{ ... }}`",
@@ -121,7 +124,7 @@ impl BasicAuthValidator {
                     );
                 }
                 if let Some(ref bfp_block) = bfp_entry.children {
-                    self.validate_brute_force_block(bfp_block, ctx)?;
+                    Self::validate_brute_force_block(bfp_block, ctx)?;
                 }
             }
         }
@@ -136,7 +139,6 @@ impl BasicAuthValidator {
     }
 
     fn validate_users_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -149,7 +151,7 @@ impl BasicAuthValidator {
 
         for (username, entries) in block.directives.iter() {
             for entry in entries {
-                self.validate_single_string_entry(entry, &format!("user '{username}'"))?;
+                Self::validate_single_string_entry(entry, &format!("user '{username}'"))?;
 
                 if let Some(value) = entry.args.first() {
                     if let Some(hash_str) = value.as_str() {
@@ -217,7 +219,6 @@ impl BasicAuthValidator {
     }
 
     fn validate_brute_force_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -236,21 +237,21 @@ impl BasicAuthValidator {
         if let Some(entries) = block.directives.get("max_attempts") {
             sub.insert("max_attempts".to_string());
             for entry in entries {
-                self.validate_positive_number_entry(entry, "max_attempts")?;
+                Self::validate_positive_number_entry(entry, "max_attempts")?;
             }
         }
 
         if let Some(entries) = block.directives.get("lockout_duration") {
             sub.insert("lockout_duration".to_string());
             for entry in entries {
-                self.validate_duration_entry(entry, "lockout_duration")?;
+                Self::validate_duration_entry(entry, "lockout_duration")?;
             }
         }
 
         if let Some(entries) = block.directives.get("window") {
             sub.insert("window".to_string());
             for entry in entries {
-                self.validate_duration_entry(entry, "window")?;
+                Self::validate_duration_entry(entry, "window")?;
             }
         }
 
@@ -265,7 +266,6 @@ impl BasicAuthValidator {
 
     /// Validate that an entry has exactly one string argument.
     fn validate_single_string_entry(
-        &self,
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -298,7 +298,6 @@ impl BasicAuthValidator {
 
     /// Validate that an entry has exactly one positive number argument.
     fn validate_positive_number_entry(
-        &self,
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -328,7 +327,6 @@ impl BasicAuthValidator {
 
     /// Validate that an entry has a duration string or number value.
     fn validate_duration_entry(
-        &self,
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {

@@ -14,20 +14,23 @@ use crate::config::parse_abuse_protection_config;
 use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck};
 
 /// HTTP pipeline stage that checks for IP bans and rejects banned clients.
-pub struct AbuseProtectionStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbuseProtectionStage {
     registry: Arc<AbuseRegistry>,
 }
 
 impl AbuseProtectionStage {
-    pub fn new(registry: Arc<AbuseRegistry>) -> Self {
+    pub(crate) const fn new(registry: Arc<AbuseRegistry>) -> Self {
         Self { registry }
     }
 
-    #[inline]
-    async fn run_abuse_protection(&self, context: &mut HttpContext) -> Result<bool, PipelineError> {
+    fn run_abuse_protection(&self, context: &mut HttpContext) -> bool {
         let Some(config) = parse_abuse_protection_config(&context.configuration) else {
             // No abuse protection config, skip this stage
-            return Ok(true);
+            return true;
         };
 
         context
@@ -39,104 +42,19 @@ impl AbuseProtectionStage {
         // Without a client IP (e.g. Unix socket listeners) we cannot apply
         // IP-based abuse bans; allow the request through.
         let Some(client_ip) = client_ip else {
-            return Ok(true);
+            return true;
         };
 
         match self.registry.check_ban(client_ip, &config.registry_config) {
             BanCheck::Banned { reason, remaining } => {
-                let remaining_secs = remaining.as_secs();
-
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    http::header::RETRY_AFTER,
-                    http::HeaderValue::from_str(&remaining_secs.to_string())
-                        .expect("retry-after value should be valid"),
+                reject_banned(
+                    context,
+                    client_ip,
+                    reason,
+                    remaining.as_secs(),
+                    config.log_rejections,
                 );
-
-                context.res = Some(HttpResponse::BuiltinError(403, Some(headers)));
-
-                // Per-request rejection logs would spam the observability
-                // pipeline under ban waves; lifecycle transitions (triggered /
-                // expired) are logged instead. Operators debugging a specific
-                // client can opt back into per-request logs.
-                if config.log_rejections {
-                    context.events.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Debug,
-                            message: format!("Ban rejection: IP {} - {}", client_ip, reason),
-                            summary: "Ban rejection".into(),
-                            target: "ferron-http-abuseban",
-                            attributes: vec![
-                                (
-                                    "client.address",
-                                    LogAttributeValue::String(client_ip.to_string()),
-                                ),
-                                (
-                                    "ferron.abuseban.reason",
-                                    LogAttributeValue::String(reason.clone()),
-                                ),
-                                (
-                                    "ferron.abuseban.remaining_secs",
-                                    LogAttributeValue::I64(remaining_secs as i64),
-                                ),
-                            ],
-                            trace_context: ferron_http::trace_context::current_event_trace_context(
-                                context,
-                            ),
-                        },
-                    ));
-                }
-
-                context.events.emit(ferron_observability::Event::Metric(
-                    ferron_observability::MetricEvent {
-                        name: "ferron.abuseban.rejected",
-                        attributes: vec![(
-                            "ferron.abuseban.reason",
-                            ferron_observability::MetricAttributeValue::String(reason.clone()),
-                        )],
-                        ty: ferron_observability::MetricType::Counter,
-                        value: ferron_observability::MetricValue::U64(1),
-                        unit: Some("{request}"),
-                        description: Some("Requests rejected due to IP ban."),
-                        trace_context: ferron_http::trace_context::current_event_trace_context(
-                            context,
-                        ),
-                    },
-                ));
-
-                {
-                    let sa = context.get_span_attributes();
-                    sa.insert(
-                        "ferron.abuseban.action",
-                        TraceAttributeValue::String("rejected".to_string()),
-                    );
-                    sa.insert(
-                        "ferron.abuseban.reason",
-                        TraceAttributeValue::String(reason.clone()),
-                    );
-                    sa.insert(
-                        "ferron.abuseban.remaining_secs",
-                        TraceAttributeValue::I64(remaining_secs as i64),
-                    );
-                    sa.insert(
-                        "error.type",
-                        TraceAttributeValue::String("ip_banned".to_string()),
-                    );
-                    let log_fields = custom_access_log_fields(context);
-                    log_fields.insert(
-                        "ferron.abuseban.action".into(),
-                        CustomAccessLogField::String("rejected".into()),
-                    );
-                    log_fields.insert(
-                        "ferron.abuseban.reason".into(),
-                        CustomAccessLogField::String(reason),
-                    );
-                    log_fields.insert(
-                        "ferron.abuseban.remaining_secs".into(),
-                        CustomAccessLogField::U64(remaining_secs),
-                    );
-                }
-                return Ok(false);
+                return false;
             }
             BanCheck::Expired { reason } => {
                 // Only the first observer of an expiry sees this variant, so
@@ -163,83 +81,174 @@ impl AbuseProtectionStage {
                 CustomAccessLogField::String("skip".into()),
             );
         }
-        Ok(true)
+        true
+    }
+}
+
+/// Answers a banned client with a 403 and `Retry-After`, and records the rejection.
+fn reject_banned(
+    context: &mut HttpContext,
+    client_ip: std::net::IpAddr,
+    reason: String,
+    remaining_secs: u64,
+    log_rejections: bool,
+) {
+    // Log and trace attributes are `i64`; a ban longer than `i64::MAX` seconds saturates.
+    let remaining_secs_i64 = i64::try_from(remaining_secs).unwrap_or(i64::MAX);
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::RETRY_AFTER,
+        http::HeaderValue::from(remaining_secs),
+    );
+
+    context.res = Some(HttpResponse::BuiltinError(403, Some(headers)));
+
+    // Per-request rejection logs would spam the observability
+    // pipeline under ban waves; lifecycle transitions (triggered /
+    // expired) are logged instead. Operators debugging a specific
+    // client can opt back into per-request logs.
+    if log_rejections {
+        context.events.emit(ferron_observability::Event::Log(
+            ferron_observability::LogEvent {
+                level: ferron_observability::LogLevel::Debug,
+                message: format!("Ban rejection: IP {client_ip} - {reason}"),
+                summary: "Ban rejection".into(),
+                target: "ferron-http-abuseban",
+                attributes: vec![
+                    (
+                        "client.address",
+                        LogAttributeValue::String(client_ip.to_string()),
+                    ),
+                    (
+                        "ferron.abuseban.reason",
+                        LogAttributeValue::String(reason.clone()),
+                    ),
+                    (
+                        "ferron.abuseban.remaining_secs",
+                        LogAttributeValue::I64(remaining_secs_i64),
+                    ),
+                ],
+                trace_context: ferron_http::trace_context::current_event_trace_context(context),
+            },
+        ));
     }
 
-    #[inline]
-    async fn run_abuse_event(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let Some(abuse_event_type) = ctx
-            .configuration
-            .get_value("abuse_event", true)
-            .and_then(|v| v.as_str())
-        else {
-            return Ok(true);
-        };
+    context.events.emit(ferron_observability::Event::Metric(
+        ferron_observability::MetricEvent {
+            name: "ferron.abuseban.rejected",
+            attributes: vec![(
+                "ferron.abuseban.reason",
+                ferron_observability::MetricAttributeValue::String(reason.clone()),
+            )],
+            ty: ferron_observability::MetricType::Counter,
+            value: ferron_observability::MetricValue::U64(1),
+            unit: Some("{request}"),
+            description: Some("Requests rejected due to IP ban."),
+            trace_context: ferron_http::trace_context::current_event_trace_context(context),
+        },
+    ));
 
-        if let (Some(recorder), Some(ip)) = (
-            get_global_abuse_recorder(),
-            ctx.remote_address.map(|a| a.ip()),
-        ) {
-            let abuse_event = AbuseEvent::new(
-                AbuseEventType::Custom,
-                ip,
-                format!("Custom abuse event: {abuse_event_type}"),
-                40,
-            );
-            recorder.record_event(&abuse_event, ctx);
-        }
+    let sa = context.get_span_attributes();
+    sa.insert(
+        "ferron.abuseban.action",
+        TraceAttributeValue::String("rejected".to_string()),
+    );
+    sa.insert(
+        "ferron.abuseban.reason",
+        TraceAttributeValue::String(reason.clone()),
+    );
+    sa.insert(
+        "ferron.abuseban.remaining_secs",
+        TraceAttributeValue::I64(remaining_secs_i64),
+    );
+    sa.insert(
+        "error.type",
+        TraceAttributeValue::String("ip_banned".to_string()),
+    );
+    let log_fields = custom_access_log_fields(context);
+    log_fields.insert(
+        "ferron.abuseban.action".into(),
+        CustomAccessLogField::String("rejected".into()),
+    );
+    log_fields.insert(
+        "ferron.abuseban.reason".into(),
+        CustomAccessLogField::String(reason),
+    );
+    log_fields.insert(
+        "ferron.abuseban.remaining_secs".into(),
+        CustomAccessLogField::U64(remaining_secs),
+    );
+}
 
-        Ok(true)
+/// Records the location's configured `abuse_event` for the client, if any.
+fn record_configured_abuse_event(ctx: &HttpContext) {
+    let Some(abuse_event_type) = ctx
+        .configuration
+        .get_value("abuse_event", true)
+        .and_then(|v| v.as_str())
+    else {
+        return;
+    };
+
+    if let (Some(recorder), Some(ip)) = (
+        get_global_abuse_recorder(),
+        ctx.remote_address.map(|a| a.ip()),
+    ) {
+        let abuse_event = AbuseEvent::new(
+            AbuseEventType::Custom,
+            ip,
+            format!("Custom abuse event: {abuse_event_type}"),
+            40,
+        );
+        recorder.record_event(&abuse_event, ctx);
+    }
+}
+
+/// Records an error-rate abuse event when the response status matches a configured threshold.
+fn record_error_rate_event(ctx: &HttpContext) {
+    let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() else {
+        return;
+    };
+
+    if config.error_rate_thresholds.is_empty() {
+        return;
     }
 
-    #[inline]
-    async fn run_error_rate_check(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        let config = match ctx.extensions.get::<AbuseRegistryConfig>() {
-            Some(config) => config.clone(),
-            None => return Ok(()),
-        };
+    let status_code = match &ctx.res {
+        Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+        Some(HttpResponse::BuiltinError(status, _)) => *status,
+        None => 404, // implicit 404 when no response is set
+        Some(HttpResponse::Abort) => return,
+    };
 
-        if config.error_rate_thresholds.is_empty() {
-            return Ok(());
-        }
+    let matches_any = config
+        .error_rate_thresholds
+        .iter()
+        .any(|t| t.status_codes.contains(&status_code));
 
-        let status_code = match &ctx.res {
-            Some(HttpResponse::Custom(response)) => response.status().as_u16(),
-            Some(HttpResponse::BuiltinError(status, _)) => *status,
-            None => 404, // implicit 404 when no response is set
-            _ => return Ok(()),
-        };
+    if !matches_any {
+        return;
+    }
 
-        let matches_any = config
-            .error_rate_thresholds
-            .iter()
-            .any(|t| t.status_codes.contains(&status_code));
-
-        if !matches_any {
-            return Ok(());
-        }
-
-        if let (Some(recorder), Some(ip)) = (
-            get_global_abuse_recorder(),
-            ctx.remote_address.map(|a| a.ip()),
-        ) {
-            let abuse_event = AbuseEvent::with_status_code(
-                AbuseEventType::ErrorRate,
-                ip,
-                format!("Error rate: {status_code} responses"),
-                40,
-                status_code,
-            );
-            recorder.record_event(&abuse_event, ctx);
-        }
-
-        Ok(())
+    if let (Some(recorder), Some(ip)) = (
+        get_global_abuse_recorder(),
+        ctx.remote_address.map(|a| a.ip()),
+    ) {
+        let abuse_event = AbuseEvent::with_status_code(
+            AbuseEventType::ErrorRate,
+            ip,
+            format!("Error rate: {status_code} responses"),
+            40,
+            status_code,
+        );
+        recorder.record_event(&abuse_event, ctx);
     }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for AbuseProtectionStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "abuse_protection"
     }
 
@@ -262,16 +271,16 @@ impl Stage<HttpContext> for AbuseProtectionStage {
     }
 
     async fn run(&self, context: &mut HttpContext) -> Result<bool, PipelineError> {
-        let to_continue = self.run_abuse_protection(context).await?;
+        let to_continue = self.run_abuse_protection(context);
         if to_continue {
-            self.run_abuse_event(context).await
-        } else {
-            Ok(to_continue)
+            record_configured_abuse_event(context);
         }
+        Ok(to_continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        self.run_error_rate_check(ctx).await
+        record_error_rate_event(ctx);
+        Ok(())
     }
 }
 
@@ -553,12 +562,12 @@ mod tests {
     /// Test sink that records every event for assertions.
     #[derive(Default)]
     struct RecordingSink {
-        events: std::sync::Mutex<Vec<Event>>,
+        events: parking_lot::Mutex<Vec<Event>>,
     }
 
     impl EventSink for RecordingSink {
         fn emit(&self, event: Event) {
-            self.events.lock().unwrap().push(event);
+            self.events.lock().push(event);
         }
     }
 
@@ -566,11 +575,10 @@ mod tests {
         recorder
             .events
             .lock()
-            .unwrap()
             .iter()
             .filter_map(|event| match event {
                 Event::Log(log) => Some(log.summary.to_string()),
-                _ => None,
+                Event::Access(_) | Event::Metric(_) | Event::Trace(_) => None,
             })
             .collect()
     }

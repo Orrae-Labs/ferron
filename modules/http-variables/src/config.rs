@@ -9,7 +9,11 @@ use regex::{Regex, RegexBuilder};
 
 /// A compiled `set_var` rule from configuration.
 #[derive(Debug, Clone)]
-pub struct SetVarRule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SetVarRule {
     /// The source variable name (e.g., `request.uri.path`).
     pub source: String,
     /// Pre-compiled regex pattern to match against the source value.
@@ -24,7 +28,11 @@ pub struct SetVarRule {
 
 /// A parsed `log_field` rule from configuration.
 #[derive(Debug, Clone)]
-pub struct LogFieldRule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LogFieldRule {
     /// The custom access log field name.
     pub field_name: String,
     /// The source value: either a plain variable name or an interpolated string.
@@ -33,7 +41,11 @@ pub struct LogFieldRule {
 
 /// How the source value for a `log_field` directive is resolved.
 #[derive(Debug, Clone)]
-pub enum LogFieldSource {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LogFieldSource {
     /// Resolve a variable by name (e.g., `network_type`).
     Variable(String),
     /// Resolve an interpolated string at runtime (e.g., `"{{request.header.x_custom_header}}"`).
@@ -41,7 +53,11 @@ pub enum LogFieldSource {
 }
 
 /// Parse all `set_var` directives from the layered configuration.
-pub fn parse_set_var_rules(config: &LayeredConfiguration) -> Vec<SetVarRule> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_set_var_rules(config: &LayeredConfiguration) -> Vec<SetVarRule> {
     let mut rules = Vec::new();
     for entry in config.get_entries("set_var", true) {
         if let Some(rule) = parse_set_var_entry(entry) {
@@ -52,7 +68,11 @@ pub fn parse_set_var_rules(config: &LayeredConfiguration) -> Vec<SetVarRule> {
 }
 
 /// Parse all `log_field` directives from the layered configuration.
-pub fn parse_log_field_rules(config: &LayeredConfiguration) -> Vec<LogFieldRule> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_log_field_rules(config: &LayeredConfiguration) -> Vec<LogFieldRule> {
     let mut rules = Vec::new();
     for entry in config.get_entries("log_field", true) {
         if let Some(rule) = parse_log_field_entry(entry) {
@@ -64,17 +84,19 @@ pub fn parse_log_field_rules(config: &LayeredConfiguration) -> Vec<LogFieldRule>
 
 /// Parse a single `log_field` entry into a `LogFieldRule`.
 fn parse_log_field_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<LogFieldRule> {
-    if entry.args.len() != 2 {
+    let [field_name, source] = entry.args.as_slice() else {
         return None;
-    }
+    };
 
-    let field_name = entry.args[0].as_str()?.to_string();
-    let source = match &entry.args[1] {
+    let field_name = field_name.as_str()?.to_string();
+    let source = match source {
         ServerConfigurationValue::String(s, _) => LogFieldSource::Variable(s.clone()),
         ServerConfigurationValue::InterpolatedString(parts, _) => {
             LogFieldSource::Interpolated(parts.clone())
         }
-        _ => return None,
+        ServerConfigurationValue::Number(..)
+        | ServerConfigurationValue::Float(..)
+        | ServerConfigurationValue::Boolean(..) => return None,
     };
 
     Some(LogFieldRule { field_name, source })
@@ -84,13 +106,13 @@ fn parse_log_field_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Lo
 fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetVarRule> {
     // Inline form: set_var source regex variable
     // Block form:  set_var source regex variable { ... }
-    if entry.args.len() != 3 {
+    let [source, pattern_str, variable] = entry.args.as_slice() else {
         return None;
-    }
+    };
 
-    let source = entry.args[0].as_str()?.to_string();
-    let pattern_str = entry.args[1].as_str()?.to_string();
-    let variable = entry.args[2].as_str()?.to_string();
+    let source = source.as_str()?.to_string();
+    let pattern_str = pattern_str.as_str()?.to_string();
+    let variable = variable.as_str()?.to_string();
 
     let mut value = "1".to_string();
     let mut case_insensitive = false;
@@ -142,7 +164,11 @@ fn parse_set_var_block(
 
 /// Evaluate all `set_var` rules against the given context, returning
 /// `(variable_name, value)` pairs for variables that should be set.
-pub fn evaluate_set_var_rules(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn evaluate_set_var_rules(
     rules: &[SetVarRule],
     variables: &impl Variables,
 ) -> Vec<(String, String)> {

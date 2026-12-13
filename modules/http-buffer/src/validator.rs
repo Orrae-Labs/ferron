@@ -40,8 +40,8 @@ impl ConfigurationValidator for HttpBufferConfigurationValidator {
         {
             if entry
                 .get_value()
-                .and_then(|e| e.as_number())
-                .is_some_and(|e| e.is_negative())
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+                .is_some_and(i64::is_negative)
             {
                 return Err(
                     ferron_core::config::validator::ConfigurationValidationError::from(

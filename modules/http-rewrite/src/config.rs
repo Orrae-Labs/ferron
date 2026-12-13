@@ -57,7 +57,15 @@ fn metadata_cache() -> &'static MetadataCache {
 
 /// A single URL rewrite rule parsed from configuration.
 #[derive(Debug, Clone)]
-pub struct RewriteRule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent on/off option of the `rewrite` block (`directory`, `file`, `last`, `allow_double_slashes`); they are not a hidden state machine"
+)]
+pub(crate) struct RewriteRule {
     /// Compiled regex for matching the request URL.
     pub regex: Arc<Regex>,
     /// Replacement string (may contain capture group references like `$1`).
@@ -87,7 +95,11 @@ impl RewriteRule {
 ///
 /// Each `rewrite <regex> <replacement> { ... }` becomes a `RewriteRule`.
 /// If no `rewrite` entries are present, returns an empty vec.
-pub fn parse_rewrite_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_rewrite_config(
     config: &LayeredConfiguration,
     engine: &RewriteEngine,
 ) -> Vec<RewriteRule> {
@@ -108,12 +120,12 @@ fn parse_rewrite_entry(
     entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     engine: &RewriteEngine,
 ) -> Option<RewriteRule> {
-    if entry.args.len() < 2 {
+    let [regex_str, replacement, ..] = entry.args.as_slice() else {
         return None;
-    }
+    };
 
-    let regex_str = entry.args[0].as_str()?;
-    let replacement = entry.args[1].as_str()?.to_string();
+    let regex_str = regex_str.as_str()?;
+    let replacement = replacement.as_str()?.to_string();
 
     // Cached regex for performance
     let regex = if let Some(cached) = engine.compiled_regexes.get(regex_str) {
@@ -131,17 +143,15 @@ fn parse_rewrite_entry(
         regex
     };
 
-    let (is_directory, is_file, last, allow_double_slashes) =
-        if let Some(children) = &entry.children {
-            parse_rewrite_options(children)
-        } else {
-            (
-                RewriteRule::DEFAULT_DIRECTORY,
-                RewriteRule::DEFAULT_FILE,
-                RewriteRule::DEFAULT_LAST,
-                RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES,
-            )
-        };
+    let (is_directory, is_file, last, allow_double_slashes) = entry.children.as_ref().map_or(
+        (
+            RewriteRule::DEFAULT_DIRECTORY,
+            RewriteRule::DEFAULT_FILE,
+            RewriteRule::DEFAULT_LAST,
+            RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES,
+        ),
+        parse_rewrite_options,
+    );
 
     // `name` must be a plain string (interpolated values are rejected by the
     // validator), so it is safe to reuse as a metric label.
@@ -169,43 +179,50 @@ fn parse_rewrite_options(block: &ServerConfigurationBlock) -> (bool, bool, bool,
         .directives
         .get("directory")
         .and_then(|e| e.last())
-        .map(|e| e.get_flag())
-        .unwrap_or(RewriteRule::DEFAULT_DIRECTORY);
+        .map_or(
+            RewriteRule::DEFAULT_DIRECTORY,
+            ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
+        );
 
-    let is_file = block
-        .directives
-        .get("file")
-        .and_then(|e| e.last())
-        .map(|e| e.get_flag())
-        .unwrap_or(RewriteRule::DEFAULT_FILE);
+    let is_file = block.directives.get("file").and_then(|e| e.last()).map_or(
+        RewriteRule::DEFAULT_FILE,
+        ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
+    );
 
-    let last = block
-        .directives
-        .get("last")
-        .and_then(|e| e.last())
-        .map(|e| e.get_flag())
-        .unwrap_or(RewriteRule::DEFAULT_LAST);
+    let last = block.directives.get("last").and_then(|e| e.last()).map_or(
+        RewriteRule::DEFAULT_LAST,
+        ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
+    );
 
     let allow_double_slashes = block
         .directives
         .get("allow_double_slashes")
         .and_then(|e| e.last())
-        .map(|e| e.get_flag())
-        .unwrap_or(RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES);
+        .map_or(
+            RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES,
+            ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
+        );
 
     (is_directory, is_file, last, allow_double_slashes)
 }
 
 /// Check whether `rewrite_log` is enabled in the layered configuration.
-pub fn is_rewrite_log_enabled(config: &LayeredConfiguration) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_rewrite_log_enabled(config: &LayeredConfiguration) -> bool {
     config
         .get_entry("rewrite_log", true)
-        .map(|e| e.get_flag())
-        .unwrap_or(false)
+        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
 }
 
 /// Resolve the filesystem path from a URL path and the configured root directory.
-/// Returns the joined path and (is_file, is_directory) metadata.
+/// Returns the joined path and (`is_file`, `is_directory`) metadata.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 async fn resolve_path_metadata(url_path: &str, root: &str) -> (PathBuf, Option<(bool, bool)>) {
     let mut relative = url_path.trim_start_matches('/');
     // Strip query string
@@ -231,7 +248,11 @@ async fn resolve_path_metadata(url_path: &str, root: &str) -> (PathBuf, Option<(
 
 /// One rewrite rule firing within a request: which rule ran and what it did.
 #[derive(Debug, PartialEq, Clone)]
-pub struct RewriteStep {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RewriteStep {
     /// 0-based position of the rule among the evaluated rules.
     pub rule_index: usize,
     /// URL before this rule ran.
@@ -242,7 +263,11 @@ pub struct RewriteStep {
 
 /// Result of applying rewrite rules.
 #[derive(Debug, PartialEq)]
-pub enum RewriteResult {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RewriteResult {
     /// No rules matched the URL.
     NoMatch,
     /// URL was successfully rewritten, with one step per rule that fired.
@@ -256,7 +281,15 @@ pub enum RewriteResult {
 }
 
 /// Apply rewrite rules to a URL, returning the result.
-pub async fn apply_rewrite_rules(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn apply_rewrite_rules(
     url: &str,
     rules: &[RewriteRule],
     root: Option<&str>,

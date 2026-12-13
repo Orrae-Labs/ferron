@@ -21,14 +21,17 @@ use typemap_rev::TypeMapKey;
 use crate::body_replacer::BodyReplacer;
 use crate::config::{ReplaceConfig, ReplaceRule};
 
-/// TypeMap key for passing replace configuration from run() to run_inverse().
+/// Metric unit for counters that count responses (a UCUM annotation, not a format argument).
+const RESPONSE_UNIT: &str = "{response}";
+
+/// `TypeMap` key for passing replace configuration from `run()` to `run_inverse()`.
 struct ReplaceStateKey;
 
 impl TypeMapKey for ReplaceStateKey {
     type Value = ReplaceState;
 }
 
-/// State passed between run() and run_inverse() for replacement.
+/// State passed between `run()` and `run_inverse()` for replacement.
 struct ReplaceState {
     config: ReplaceConfig,
 }
@@ -38,13 +41,14 @@ struct ReplaceState {
 pub struct HttpReplaceStage;
 
 impl HttpReplaceStage {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 
     /// Apply replacement rules to a response body.
     ///
-    /// Wraps the response body with a chain of BodyReplacer instances,
+    /// Wraps the response body with a chain of `BodyReplacer` instances,
     /// one for each configured replace rule.
     fn apply_replacement(
         response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
@@ -90,7 +94,7 @@ impl HttpReplaceStage {
 
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpReplaceStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "replace"
     }
 
@@ -163,7 +167,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
                 attributes: vec![],
                 ty: MetricType::Counter,
                 value: MetricValue::U64(1),
-                unit: Some("{response}"),
+                unit: Some(RESPONSE_UNIT),
                 description: Some("Responses skipped due to Content-Encoding header."),
                 trace_context: current_event_trace_context(ctx),
             }));
@@ -184,7 +188,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
                 attributes: vec![],
                 ty: MetricType::Counter,
                 value: MetricValue::U64(1),
-                unit: Some("{response}"),
+                unit: Some(RESPONSE_UNIT),
                 description: Some("Responses skipped due to MIME type mismatch."),
                 trace_context: current_event_trace_context(ctx),
             }));
@@ -215,7 +219,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
             attributes: vec![],
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
-            unit: Some("{response}"),
+            unit: Some(RESPONSE_UNIT),
             description: Some("Responses successfully modified."),
             trace_context: current_event_trace_context(ctx),
         }));
@@ -449,15 +453,6 @@ mod tests {
             "replace".to_string(),
             vec![ServerConfigurationDirectiveEntry {
                 args: vec![make_value_string("old"), make_value_string("new")],
-                children: None,
-                span: None,
-            }],
-        );
-        let mut child = FxHashMap::default();
-        child.insert(
-            "once".to_string(),
-            vec![ServerConfigurationDirectiveEntry {
-                args: vec![make_value_bool(false)],
                 children: None,
                 span: None,
             }],

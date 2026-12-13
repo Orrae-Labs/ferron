@@ -6,6 +6,8 @@
 //! Supported algorithms: gzip, brotli, deflate, zstd, and the RFC 9842
 //! dictionary encodings `dcz` and `dcb` against configured dictionaries.
 
+#![forbid(unsafe_code)]
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "the stage and validator modules share these items; rustc's unreachable_pub rejects `pub` here"
@@ -37,7 +39,7 @@ use validator::DynamicCompressionConfigurationValidator;
 /// Registers:
 /// - Per-protocol configuration validator for the `dynamic_compressed` and
 ///   `compression_dictionary` directives
-/// - Pipeline stage: DynamicCompressionStage
+/// - Pipeline stage: `DynamicCompressionStage`
 ///
 /// Note: This loader does not register any `Module` instances. All functionality
 /// is provided through pipeline stages. The loader owns the dictionary table:

@@ -9,6 +9,8 @@
 //! basic auth modules emit events through the shared trait -- they do not
 //! depend on this crate directly.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod loader;
 mod registry;

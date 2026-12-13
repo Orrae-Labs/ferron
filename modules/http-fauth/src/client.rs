@@ -26,16 +26,16 @@ impl SendRequestInner {
     #[inline]
     fn is_closed(&self) -> bool {
         match self {
-            SendRequestInner::Http1(s) => s.is_closed(),
-            SendRequestInner::Http2(s) => s.is_closed(),
+            Self::Http1(s) => s.is_closed(),
+            Self::Http2(s) => s.is_closed(),
         }
     }
 
     #[inline]
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), hyper::Error>> {
         match self {
-            SendRequestInner::Http1(s) => s.poll_ready(cx),
-            SendRequestInner::Http2(s) => s.poll_ready(cx),
+            Self::Http1(s) => s.poll_ready(cx),
+            Self::Http2(s) => s.poll_ready(cx),
         }
     }
 }
@@ -48,6 +48,7 @@ pub struct SendRequestWrapper {
 
 impl SendRequestWrapper {
     #[inline]
+    #[must_use]
     pub fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http1(inner)),
@@ -56,6 +57,7 @@ impl SendRequestWrapper {
     }
 
     #[inline]
+    #[must_use]
     pub fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http2(inner)),
@@ -65,11 +67,9 @@ impl SendRequestWrapper {
 
     /// Check if the connection is closed.
     #[inline]
+    #[must_use]
     pub fn is_closed(&self) -> bool {
-        match &self.inner {
-            Some(inner) => inner.is_closed(),
-            None => true,
-        }
+        self.inner.as_ref().is_none_or(SendRequestInner::is_closed)
     }
 
     /// Check readiness of the underlying connection.
@@ -114,7 +114,7 @@ impl SendRequestWrapper {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         std::future::poll_fn(|cx| match &mut self.inner {
             Some(i) => match i.poll_ready(cx) {
-                Poll::Ready(Ok(_)) => {
+                Poll::Ready(Ok(())) => {
                     if let Some(dl) = deadline {
                         if self.last_used.elapsed()
                             > dl - std::time::Instant::now() + self.last_used.elapsed()
@@ -141,6 +141,11 @@ impl SendRequestWrapper {
     }
 
     /// Send an HTTP request and receive the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the wrapper holds no connection or hyper fails to send the request
+    /// or receive the response head.
     #[inline]
     pub async fn send_request(
         &mut self,
@@ -165,7 +170,7 @@ impl SendRequestWrapper {
 
 /// HTTP/1.x handshake using zincio executor.
 #[inline]
-pub async fn http1_handshake<I>(
+async fn http1_handshake<I>(
     io: I,
 ) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
 where
@@ -173,14 +178,15 @@ where
 {
     let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
     zincio::spawn_detached(async move {
-        let _ = conn.await;
+        // A connection error ends the connection; the sender then reports it as closed.
+        let _connection_result = conn.await;
     });
     Ok(SendRequestWrapper::http1(sender))
 }
 
 /// HTTP/2 handshake using zincio executor.
 #[inline]
-pub async fn http2_handshake<I>(
+async fn http2_handshake<I>(
     io: I,
 ) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
 where
@@ -189,13 +195,35 @@ where
     let executor = zincio_hyper::ZincioExecutor;
     let (sender, conn) = hyper::client::conn::http2::handshake(executor, io).await?;
     zincio::spawn_detached(async move {
-        let _ = conn.await;
+        // A connection error ends the connection; the sender then reports it as closed.
+        let _connection_result = conn.await;
     });
     Ok(SendRequestWrapper::http2(sender))
 }
 
+/// TLS client config that accepts any server certificate, for `no_verification` backends.
+///
+/// # Errors
+///
+/// Returns an error when the crypto provider does not support the safe default protocol versions.
+fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
+    Ok(Arc::new(
+        ClientConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
+        .with_no_client_auth(),
+    ))
+}
+
 /// Establish a new connection to the authentication backend.
-pub async fn establish_connection(
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn establish_connection(
     url: &str,
     no_verification: bool,
     tls_config: Arc<ClientConfig>,
@@ -209,20 +237,11 @@ pub async fn establish_connection(
             .ok_or_else(|| anyhow::anyhow!("missing host"))?
             .to_owned();
         let port = uri.port_u16().unwrap_or(443);
-        let addr = format!("{}:{}", hostname, port);
+        let addr = format!("{hostname}:{port}");
         let stream = zincio::net::TcpStream::connect(addr).await?.into_poll()?;
 
         let tls_config = if no_verification {
-            Arc::new(
-                ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::aws_lc_rs::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .expect("failed to initialize Rustls client builder")
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-                .with_no_client_auth(),
-            )
+            no_verification_tls_config()?
         } else {
             // Use the default config with verification
             tls_config
@@ -246,7 +265,7 @@ pub async fn establish_connection(
         // For HTTP, connect directly
         let host = uri.host().ok_or("Missing host in URI")?;
         let port = uri.port_u16().unwrap_or(80);
-        let addr = format!("{}:{}", host, port);
+        let addr = format!("{host}:{port}");
         let stream = zincio::net::TcpStream::connect(addr).await?.into_poll()?;
 
         let wrapper = http1_handshake(ZincioIo::new(stream)).await?;
@@ -259,7 +278,11 @@ pub async fn establish_connection(
 }
 
 /// Shared state for the forwarded authentication client.
-pub struct ForwardedAuthClient {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ForwardedAuthClient {
     /// Connection pool
     pool: Arc<connpool::Pool<ConnpoolKey, ConnpoolItemInner>>,
     /// Global connection limit
@@ -274,7 +297,11 @@ pub struct ForwardedAuthClient {
 
 impl ForwardedAuthClient {
     /// Create a new forwarded authentication client.
-    pub fn new(global_limit: usize) -> Self {
+    #[expect(
+        clippy::expect_used,
+        reason = "the aws-lc-rs default provider supports TLS 1.2 and 1.3, so selecting the safe default protocol versions cannot fail"
+    )]
+    pub(crate) fn new(global_limit: usize) -> Self {
         let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let tls_config = Arc::new(
@@ -297,7 +324,11 @@ impl ForwardedAuthClient {
     }
 
     /// Establish a new connection to the authentication backend.
-    pub async fn establish_connection(
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn establish_connection(
         &self,
         key: &ConnpoolKey,
         no_verification: bool,
@@ -328,16 +359,7 @@ impl ForwardedAuthClient {
                         .ok_or_else(|| anyhow::anyhow!("missing host"))?
                         .to_owned();
                     let tls_config = if no_verification {
-                        Arc::new(
-                            ClientConfig::builder_with_provider(Arc::new(
-                                rustls::crypto::aws_lc_rs::default_provider(),
-                            ))
-                            .with_safe_default_protocol_versions()
-                            .expect("failed to initialize Rustls client builder")
-                            .dangerous()
-                            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-                            .with_no_client_auth(),
-                        )
+                        no_verification_tls_config()?
                     } else {
                         // Use the default config with verification
                         self.tls_config.clone()
@@ -373,7 +395,11 @@ impl ForwardedAuthClient {
     }
 
     /// Get or create a connection from the pool.
-    pub async fn get_connection(
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(crate) async fn get_connection(
         &self,
         key: &ConnpoolKey,
         no_verification: bool,
@@ -398,18 +424,13 @@ impl ForwardedAuthClient {
         Ok(item)
     }
 
-    /// Return a connection to the pool.
-    pub fn return_connection(&self, _key: ConnpoolKey, _item: ConnpoolItem) {
-        // Item is returned to the pool on drop.
-    }
-
     /// Update global connection limit.
-    pub fn update_global_limit(&mut self, new_limit: usize) {
+    pub(crate) const fn update_global_limit(&mut self, new_limit: usize) {
         self.global_limit = new_limit;
     }
 
     /// Set local connection limit for a specific upstream.
-    pub async fn set_local_limit(&self, upstream_url: &str, limit: usize) {
+    pub(crate) async fn set_local_limit(&self, upstream_url: &str, limit: usize) {
         if self.local_limits.read().await.contains_key(upstream_url) {
             // Fast path: limit is already set, no need to update
             return;
@@ -422,7 +443,7 @@ impl ForwardedAuthClient {
     }
 
     /// Get local connection limit for a specific upstream.
-    pub async fn get_local_limit(&self, upstream_url: &str) -> Option<usize> {
+    pub(crate) async fn get_local_limit(&self, upstream_url: &str) -> Option<usize> {
         let limits = self.local_limits.read().await;
         limits.get(upstream_url).copied()
     }
@@ -440,7 +461,7 @@ impl Clone for ForwardedAuthClient {
     }
 }
 
-/// A certificate verifier that doesn't verify anything (for no_verification mode).
+/// A certificate verifier that doesn't verify anything (for `no_verification` mode).
 #[derive(Debug)]
 struct NoServerVerifier;
 

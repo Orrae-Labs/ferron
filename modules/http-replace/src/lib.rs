@@ -9,6 +9,8 @@
 //! - `replace_last_modified true|false`: Whether to preserve the Last-Modified header
 //! - `replace_filter_types "mime/type" ...`: MIME types to process (default: text/html)
 
+#![forbid(unsafe_code)]
+
 mod body_replacer;
 mod config;
 mod stage;
@@ -29,7 +31,7 @@ use ferron_http::HttpContext;
 ///
 /// Registers:
 /// - Per-protocol configuration validator for replace directives
-/// - Pipeline stage: HttpReplaceStage
+/// - Pipeline stage: `HttpReplaceStage`
 ///
 /// Note: This loader does not register any `Module` instances. All functionality
 /// is provided through pipeline stages.

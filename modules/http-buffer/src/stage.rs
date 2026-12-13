@@ -18,14 +18,14 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 use typemap_rev::TypeMapKey;
 
-/// TypeMap key for passing buffer configuration from run() to run_inverse().
+/// `TypeMap` key for passing buffer configuration from `run()` to `run_inverse()`.
 struct BufferStateKey;
 
 impl TypeMapKey for BufferStateKey {
     type Value = BufferState;
 }
 
-/// State passed between run() and run_inverse() for response buffering.
+/// State passed between `run()` and `run_inverse()` for response buffering.
 struct BufferState {
     response_buffer_size: Option<usize>,
 }
@@ -35,11 +35,12 @@ struct BufferState {
 pub struct HttpBufferStage;
 
 impl HttpBufferStage {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 
-    /// Buffer the request body up to max_size bytes.
+    /// Buffer the request body up to `max_size` bytes.
     ///
     /// Collects frames from the request body until either:
     /// - The buffer limit is reached (remaining stream is preserved)
@@ -83,7 +84,7 @@ impl HttpBufferStage {
         Ok(())
     }
 
-    /// Buffer the response body up to max_size bytes.
+    /// Buffer the response body up to `max_size` bytes.
     ///
     /// Similar to request buffering but operates on the response.
     async fn buffer_response_body(
@@ -136,7 +137,7 @@ impl HttpBufferStage {
 
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpBufferStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "buffer"
     }
 
@@ -163,7 +164,7 @@ impl Stage<HttpContext> for HttpBufferStage {
         let request_buffer_size: Option<usize> = ctx
             .configuration
             .get_value("buffer_request", true)
-            .and_then(|v| v.as_number())
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
             .map(|n| {
                 n.try_into()
                     .map_err(|_| PipelineError::custom("Invalid `buffer_request` directive value"))
@@ -173,7 +174,7 @@ impl Stage<HttpContext> for HttpBufferStage {
         let response_buffer_size = ctx
             .configuration
             .get_value("buffer_response", true)
-            .and_then(|v| v.as_number())
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
             .map(|n| {
                 n.try_into()
                     .map_err(|_| PipelineError::custom("Invalid `buffer_response` directive value"))
@@ -185,7 +186,7 @@ impl Stage<HttpContext> for HttpBufferStage {
             .max(response_buffer_size.unwrap_or(0));
         ctx.get_span_attributes().insert(
             "ferron.buffer.capacity",
-            TraceAttributeValue::I64(capacity as i64),
+            TraceAttributeValue::I64(i64::try_from(capacity).unwrap_or(i64::MAX)),
         );
 
         if let Some(max_size) = request_buffer_size {
@@ -237,11 +238,11 @@ impl Stage<HttpContext> for HttpBufferStage {
             None => return Ok(()),
         };
 
-        if !Self::is_buffering_disabled(response.headers(), true) {
+        if Self::is_buffering_disabled(response.headers(), true) {
+            ctx.res = Some(HttpResponse::Custom(response));
+        } else {
             let buffered_response = Self::buffer_response_body(response, max_size).await?;
             ctx.res = Some(HttpResponse::Custom(buffered_response));
-        } else {
-            ctx.res = Some(HttpResponse::Custom(response));
         }
 
         Ok(())

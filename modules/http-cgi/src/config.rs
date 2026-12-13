@@ -11,20 +11,24 @@ use ferron_http::HttpContext;
   }
 */
 
-pub struct CgiConfiguration {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CgiConfiguration {
     pub additional_extensions: HashSet<String>,
     pub interpreters: HashMap<String, Option<Vec<String>>>,
     pub environment: HashMap<String, String>,
 }
 
 impl CgiConfiguration {
-    pub fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
+    pub(crate) fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
         let cgi_config = ctx.configuration.get_entry("cgi", false)?;
         if !cgi_config.get_flag() {
             return None;
         }
         let Some(cgi_children) = cgi_config.children.as_ref() else {
-            return Some(CgiConfiguration {
+            return Some(Self {
                 additional_extensions: HashSet::new(),
                 interpreters: HashMap::new(),
                 environment: HashMap::new(),
@@ -59,10 +63,10 @@ impl CgiConfiguration {
 
                     interpreters.insert(
                         extension.to_string(),
-                        if !interpeter_args.is_empty() {
-                            Some(interpeter_args)
-                        } else {
+                        if interpeter_args.is_empty() {
                             None
+                        } else {
+                            Some(interpeter_args)
                         },
                     );
                 }
@@ -84,7 +88,7 @@ impl CgiConfiguration {
             }
         }
 
-        Some(CgiConfiguration {
+        Some(Self {
             additional_extensions,
             interpreters,
             environment,

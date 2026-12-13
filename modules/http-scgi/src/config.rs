@@ -9,13 +9,17 @@ use ferron_http::HttpContext;
   }
 */
 
-pub struct ScgiConfiguration {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ScgiConfiguration {
     pub backend_server: String,
     pub environment: HashMap<String, String>,
 }
 
 impl ScgiConfiguration {
-    pub fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
+    pub(crate) fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
         let cgi_config = ctx.configuration.get_entry("scgi", false)?;
         let mut backend_server = cgi_config
             .get_value()
@@ -24,7 +28,7 @@ impl ScgiConfiguration {
             return None;
         }
         let Some(cgi_children) = cgi_config.children.as_ref() else {
-            return Some(ScgiConfiguration {
+            return Some(Self {
                 backend_server: backend_server?,
                 environment: HashMap::new(),
             });
@@ -51,7 +55,7 @@ impl ScgiConfiguration {
             }
         }
 
-        Some(ScgiConfiguration {
+        Some(Self {
             backend_server: backend_server?,
             environment,
         })

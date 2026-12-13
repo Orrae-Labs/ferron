@@ -31,6 +31,7 @@ pub struct ResponseEngine {
 }
 
 impl ResponseEngine {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             compiled_regexes: DashMap::with_hasher(FxBuildHasher),
@@ -50,11 +51,12 @@ pub struct HttpResponseStage {
 }
 
 impl HttpResponseStage {
-    pub fn new(engine: Arc<ResponseEngine>) -> Self {
+    #[must_use]
+    pub const fn new(engine: Arc<ResponseEngine>) -> Self {
         Self { engine }
     }
 
-    fn evaluate_abort(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    fn evaluate_abort(&self, ctx: &mut HttpContext) -> bool {
         let config = ResponseConfig::from_config(&ctx.configuration, &self.engine);
         if config.abort.abort {
             ctx.res = Some(HttpResponse::Abort);
@@ -75,15 +77,15 @@ impl HttpResponseStage {
                 "ferron.response.action".into(),
                 CustomAccessLogField::String("abort".into()),
             );
-            return Ok(false);
+            return false;
         }
-        Ok(true)
+        true
     }
 
-    fn evaluate_ip_access(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    fn evaluate_ip_access(&self, ctx: &mut HttpContext) -> bool {
         let config = ResponseConfig::from_config(&ctx.configuration, &self.engine);
         let Some(remote) = ctx.remote_address else {
-            return Ok(true);
+            return true;
         };
         if config.ip_access.is_blocked(remote.ip()) {
             ctx.res = Some(HttpResponse::BuiltinError(403, None));
@@ -108,9 +110,9 @@ impl HttpResponseStage {
                 "ferron.response.action".into(),
                 CustomAccessLogField::String("block".into()),
             );
-            return Ok(false);
+            return false;
         }
-        Ok(true)
+        true
     }
 
     fn evaluate_status_rules(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
@@ -124,8 +126,7 @@ impl HttpResponseStage {
             None => ctx
                 .req
                 .as_ref()
-                .map(|req| req.uri().path().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|req| req.uri().path().to_string()),
         };
 
         for (rule_index, rule) in config.status_rules.iter().enumerate() {
@@ -141,7 +142,7 @@ impl HttpResponseStage {
                 attributes: vec![
                     (
                         "http.response.status_code",
-                        MetricAttributeValue::I64(rule.status_code as i64),
+                        MetricAttributeValue::I64(i64::from(rule.status_code)),
                     ),
                     (
                         "ferron.rule_id",
@@ -161,7 +162,7 @@ impl HttpResponseStage {
             );
             ctx.get_span_attributes().insert(
                 "http.response.status_code",
-                TraceAttributeValue::I64(rule.status_code as i64),
+                TraceAttributeValue::I64(i64::from(rule.status_code)),
             );
             custom_access_log_fields(ctx).insert(
                 "ferron.response.action".into(),
@@ -216,7 +217,7 @@ impl HttpResponseStage {
         }
     }
 
-    /// Build an HttpResponse from a matched status rule.
+    /// Build an `HttpResponse` from a matched status rule.
     fn build_response(
         rule: &StatusRule,
         request_path: &str,
@@ -227,11 +228,10 @@ impl HttpResponseStage {
         // Handle redirects (3xx with location)
         if (300..400).contains(&rule.status_code) {
             if let Some(location) = &rule.location {
-                let location = if let Some(regex) = &rule.regex {
-                    regex.replace(request_path, location).to_string()
-                } else {
-                    location.clone()
-                };
+                let location = rule.regex.as_ref().map_or_else(
+                    || location.clone(),
+                    |regex| regex.replace(request_path, location).to_string(),
+                );
                 let mut headers = HeaderMap::new();
                 headers.insert(
                     LOCATION,
@@ -244,8 +244,7 @@ impl HttpResponseStage {
                     let content_length = body_bytes.len();
                     headers.insert(
                         http::header::CONTENT_LENGTH,
-                        HeaderValue::from_str(&content_length.to_string())
-                            .expect("content length header value should be valid"),
+                        HeaderValue::from(content_length),
                     );
 
                     let mut response = Response::builder()
@@ -259,19 +258,18 @@ impl HttpResponseStage {
                     *response.headers_mut() = headers;
 
                     return Ok(HttpResponse::Custom(response));
-                } else {
-                    let mut response = Response::builder()
-                        .status(status_code)
-                        .body(
-                            Empty::new()
-                                .map_err(|e: std::convert::Infallible| match e {})
-                                .boxed_unsync(),
-                        )
-                        .map_err(|e| PipelineError::custom(e.to_string()))?;
-                    *response.headers_mut() = headers;
-
-                    return Ok(HttpResponse::Custom(response));
                 }
+                let mut response = Response::builder()
+                    .status(status_code)
+                    .body(
+                        Empty::new()
+                            .map_err(|e: std::convert::Infallible| match e {})
+                            .boxed_unsync(),
+                    )
+                    .map_err(|e| PipelineError::custom(e.to_string()))?;
+                *response.headers_mut() = headers;
+
+                return Ok(HttpResponse::Custom(response));
             }
         }
 
@@ -282,8 +280,7 @@ impl HttpResponseStage {
             let mut headers = HeaderMap::new();
             headers.insert(
                 http::header::CONTENT_LENGTH,
-                HeaderValue::from_str(&content_length.to_string())
-                    .expect("content length header value should be valid"),
+                HeaderValue::from(content_length),
             );
 
             let response = Response::builder()
@@ -304,7 +301,7 @@ impl HttpResponseStage {
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for HttpResponseStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http_response"
     }
 
@@ -329,11 +326,11 @@ impl Stage<HttpContext> for HttpResponseStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        if !self.evaluate_abort(ctx)? {
+        if !self.evaluate_abort(ctx) {
             return Ok(false);
         }
 
-        if !self.evaluate_ip_access(ctx)? {
+        if !self.evaluate_ip_access(ctx) {
             return Ok(false);
         }
 
@@ -355,14 +352,15 @@ pub struct EarlyHintsStage {
 }
 
 impl EarlyHintsStage {
-    pub fn new(engine: Arc<ResponseEngine>) -> Self {
+    #[must_use]
+    pub const fn new(engine: Arc<ResponseEngine>) -> Self {
         Self { engine }
     }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for EarlyHintsStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "early_hints"
     }
 

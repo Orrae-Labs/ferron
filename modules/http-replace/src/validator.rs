@@ -16,21 +16,21 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
         // Validate `replace` directives manually (complex structure with children)
         if let Some(entries) = config.directives.get("replace") {
             for entry in entries {
-                if entry.args.len() < 2 {
-                    Err(ConfigurationValidationError::from(
+                let [searched, replacement, ..] = entry.args.as_slice() else {
+                    return Err(ConfigurationValidationError::from(
                         "The `replace` directive must have at least two arguments: the searched string and the replacement string",
                     )
-                    .with_span(entry_span(entry)))?;
-                }
+                    .with_span(entry_span(entry)));
+                };
 
-                if !matches!(&entry.args[0], ServerConfigurationValue::String(_, _)) {
+                if !matches!(searched, ServerConfigurationValue::String(_, _)) {
                     Err(ConfigurationValidationError::from(
                         "The searched string in `replace` must be a string",
                     )
                     .with_span(entry_span(entry)))?;
                 }
 
-                if !matches!(&entry.args[1], ServerConfigurationValue::String(_, _)) {
+                if !matches!(replacement, ServerConfigurationValue::String(_, _)) {
                     Err(ConfigurationValidationError::from(
                         "The replacement string in `replace` must be a string",
                     )
@@ -42,19 +42,16 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
                     if let Some(once_entries) = children.directives.get("once") {
                         sub.insert("once".to_string());
                         for once_entry in once_entries {
-                            if once_entry.args.is_empty() {
+                            let [once_value, other_args @ ..] = once_entry.args.as_slice() else {
                                 continue;
-                            }
-                            if once_entry.args.len() != 1 {
+                            };
+                            if !other_args.is_empty() {
                                 Err(ConfigurationValidationError::from(
                                     "The `once` option must have exactly one boolean argument",
                                 )
                                 .with_span(entry_span(once_entry)))?;
                             }
-                            if !matches!(
-                                &once_entry.args[0],
-                                ServerConfigurationValue::Boolean(_, _)
-                            ) {
+                            if !matches!(once_value, ServerConfigurationValue::Boolean(_, _)) {
                                 Err(ConfigurationValidationError::from(
                                     "The `once` option must have a boolean argument",
                                 )
@@ -75,16 +72,16 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
 
         if let Some(entries) = config.directives.get("replace_last_modified") {
             for entry in entries {
-                if entry.args.is_empty() {
+                let [value, other_args @ ..] = entry.args.as_slice() else {
                     continue;
-                }
-                if entry.args.len() != 1 {
+                };
+                if !other_args.is_empty() {
                     Err(ConfigurationValidationError::from(
                         "The `replace_last_modified` directive must have exactly one boolean argument",
                     )
                     .with_span(entry_span(entry)))?;
                 }
-                if !matches!(&entry.args[0], ServerConfigurationValue::Boolean(_, _)) {
+                if !matches!(value, ServerConfigurationValue::Boolean(_, _)) {
                     Err(ConfigurationValidationError::from(
                         "The `replace_last_modified` directive must have a boolean argument",
                     )

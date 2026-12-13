@@ -11,6 +11,8 @@
 //! - `status <code> { url|regex|body|location|name }`: Return a custom status code
 //! - `early_hints { link "..." }`: Send 103 Early Hints with Link headers
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod stage;
 mod validator;
@@ -30,8 +32,47 @@ pub struct HttpResponseModuleLoader;
 
 impl ModuleLoader for HttpResponseModuleLoader {
     fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
-        use ferron_core::directives::{Directive, DirectiveSubblock};
+        register_access_directives(registry);
+        register_status_directives(registry);
+    }
+
+    fn register_global_configuration_validators(
+        &mut self,
+        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+    ) {
+        registry.push(Box::new(HttpResponseValidator));
+    }
+
+    fn register_per_protocol_configuration_validators(
+        &mut self,
+        registry: &mut HashMap<
+            &'static str,
+            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        >,
+    ) {
         registry
+            .entry("http")
+            .or_default()
+            .push(Box::new(HttpResponseValidator));
+    }
+
+    fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
+        let engine = Arc::new(ResponseEngine::new());
+        let engine2 = engine.clone();
+        registry
+            .with_stage::<ferron_http::HttpContext, _>(move || {
+                Arc::new(HttpResponseStage::new(engine.clone()))
+            })
+            .with_stage::<ferron_http::HttpContext, _>(move || {
+                Arc::new(EarlyHintsStage::new(engine2.clone()))
+            })
+    }
+}
+
+/// Registers the connection access directives (`abort`, `block`, `allow`).
+fn register_access_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
             .register(
                 Directive {
                     name: "abort",
@@ -64,7 +105,13 @@ impl ModuleLoader for HttpResponseModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::default(),
-            )
+            );
+}
+
+/// Registers the `status` directive and the directives allowed in its block.
+fn register_status_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
             .register(
                 Directive {
                     name: "status",
@@ -131,37 +178,4 @@ impl ModuleLoader for HttpResponseModuleLoader {
                 },
                 DirectiveSubblock::custom("http_status"),
             );
-    }
-
-    fn register_global_configuration_validators(
-        &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    ) {
-        registry.push(Box::new(HttpResponseValidator));
-    }
-
-    fn register_per_protocol_configuration_validators(
-        &mut self,
-        registry: &mut HashMap<
-            &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-        >,
-    ) {
-        registry
-            .entry("http")
-            .or_default()
-            .push(Box::new(HttpResponseValidator));
-    }
-
-    fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        let engine = Arc::new(ResponseEngine::new());
-        let engine2 = engine.clone();
-        registry
-            .with_stage::<ferron_http::HttpContext, _>(move || {
-                Arc::new(HttpResponseStage::new(engine.clone()))
-            })
-            .with_stage::<ferron_http::HttpContext, _>(move || {
-                Arc::new(EarlyHintsStage::new(engine2.clone()))
-            })
-    }
 }

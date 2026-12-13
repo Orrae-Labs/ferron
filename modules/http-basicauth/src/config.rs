@@ -12,7 +12,11 @@ use crate::brute_force::BruteForceConfig;
 
 /// A single basic auth rule parsed from configuration.
 #[derive(Debug, Clone)]
-pub struct BasicAuthConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BasicAuthConfig {
     /// Authentication realm shown in the auth dialog.
     pub realm: String,
     /// Map of username -> hashed password (Argon2, PBKDF2, or scrypt).
@@ -23,14 +27,18 @@ pub struct BasicAuthConfig {
 
 impl BasicAuthConfig {
     /// Default realm name.
-    pub const DEFAULT_REALM: &str = "Restricted Access";
+    const DEFAULT_REALM: &str = "Restricted Access";
 }
 
 /// Parse all `basicauth` directives from the layered configuration.
 ///
 /// Returns `Some(config)` if at least one `basicauth` block is found,
 /// merging users from all blocks. Returns `None` if no `basicauth` is configured.
-pub fn parse_basicauth_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_basicauth_config(
     config: &LayeredConfiguration,
     vars: &impl Variables,
 ) -> Option<BasicAuthConfig> {
@@ -109,14 +117,14 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForc
     if let Some(max_attempts_val) = block.get_value("max_attempts") {
         if let Some(n) = max_attempts_val.as_number() {
             if n > 0 {
-                bfc.max_attempts = n as usize;
+                bfc.max_attempts = usize::try_from(n).unwrap_or(usize::MAX);
             }
         }
     }
 
     if let Some(secs) = block
         .get_value("lockout_duration")
-        .and_then(|d| d.as_duration())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
     {
         if secs > 0 {
@@ -126,7 +134,7 @@ fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForc
 
     if let Some(secs) = block
         .get_value("window")
-        .and_then(|d| d.as_duration())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
     {
         if secs > 0 {

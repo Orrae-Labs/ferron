@@ -48,17 +48,25 @@ pub fn try_get_secondary_runtime_handle() -> Option<tokio::runtime::Handle> {
 ///
 /// The handle is captured during `Module::start()` by spawning a task
 /// on the secondary runtime that calls `tokio::runtime::Handle::current()`.
-pub fn get_secondary_runtime_handle(runtime: &Runtime) -> tokio::runtime::Handle {
-    SECONDARY_RUNTIME_HANDLE
-        .get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            runtime.spawn_secondary_task(async move {
-                let _ = tx.send(tokio::runtime::Handle::current());
-            });
-            rx.recv()
-                .expect("failed to capture secondary runtime handle")
-        })
-        .clone()
+///
+/// # Errors
+///
+/// Returns an error when the capture task ends without sending the handle (for example, when the
+/// secondary runtime is shutting down).
+pub fn get_secondary_runtime_handle(
+    runtime: &Runtime,
+) -> Result<tokio::runtime::Handle, std::sync::mpsc::RecvError> {
+    if let Some(handle) = SECONDARY_RUNTIME_HANDLE.get() {
+        return Ok(handle.clone());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    runtime.spawn_secondary_task(async move {
+        // The receiver only goes away if the caller stopped waiting; nothing to report then.
+        let _receiver_gone = tx.send(tokio::runtime::Handle::current());
+    });
+    let handle = rx.recv()?;
+    // A concurrent caller may have stored a handle first; both point at the same runtime.
+    Ok(SECONDARY_RUNTIME_HANDLE.get_or_init(|| handle).clone())
 }
 
 /// Module loader for the HTTP forward proxy module.
@@ -176,7 +184,7 @@ impl ModuleLoader for ForwardProxyModuleLoader {
 struct ForwardProxyModule;
 
 impl Module for ForwardProxyModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-fproxy"
     }
 
@@ -186,8 +194,20 @@ impl Module for ForwardProxyModule {
 
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         // Capture the secondary runtime handle for DNS resolution
-        let _handle = get_secondary_runtime_handle(runtime);
+        get_secondary_runtime_handle(runtime)?;
         Ok(())
+    }
+}
+
+/// Records the status of a custom response on the span.
+fn record_response_status(ctx: &mut HttpContext) {
+    let status_code = ctx.res.as_ref().and_then(|r| match r {
+        HttpResponse::Custom(resp) => Some(i64::from(resp.status().as_u16())),
+        HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
+    });
+    if let Some(code) = status_code {
+        ctx.get_span_attributes()
+            .insert("http.response.status_code", TraceAttributeValue::I64(code));
     }
 }
 
@@ -196,7 +216,7 @@ struct ForwardProxyStage;
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for ForwardProxyStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "forward_proxy"
     }
 
@@ -245,14 +265,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
                     "ferron.fproxy.mode".into(),
                     CustomAccessLogField::String(mode.into()),
                 );
-                let status_code = ctx.res.as_ref().and_then(|r| match r {
-                    HttpResponse::Custom(ref resp) => Some(resp.status().as_u16() as i64),
-                    _ => None,
-                });
-                if let Some(code) = status_code {
-                    ctx.get_span_attributes()
-                        .insert("http.response.status_code", TraceAttributeValue::I64(code));
-                }
+                record_response_status(ctx);
                 Ok(false)
             }
             Ok(proxy::ForwardProxyResult::PassThrough) => Ok(true),
@@ -278,24 +291,15 @@ impl Stage<HttpContext> for ForwardProxyStage {
                         TraceAttributeValue::StaticStr("tunnel"),
                     );
                 }
-                let status_code = ctx.res.as_ref().and_then(|r| match r {
-                    HttpResponse::Custom(ref resp) => Some(resp.status().as_u16() as i64),
-                    _ => None,
-                });
-                if let Some(code) = status_code {
-                    ctx.get_span_attributes()
-                        .insert("http.response.status_code", TraceAttributeValue::I64(code));
-                }
+                record_response_status(ctx);
                 // If we have a response already set, stop; otherwise fail closed
                 // instead of passing the request through (a bare Err without a
                 // response would otherwise bypass ACL/DNS enforcement).
-                if ctx.res.is_some() {
-                    Ok(false)
-                } else {
+                if ctx.res.is_none() {
                     let status = e.http_status_hint().unwrap_or(502);
                     ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
-                    Ok(false)
                 }
+                Ok(false)
             }
         }
     }

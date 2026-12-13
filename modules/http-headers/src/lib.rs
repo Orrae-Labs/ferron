@@ -4,6 +4,8 @@
 //! - Response header manipulation (add/replace/remove with interpolation)
 //! - CORS preflight handling (OPTIONS) and response header injection
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod cors;
 mod validator;
@@ -31,14 +33,15 @@ pub struct HeadersStage {
 }
 
 impl HeadersStage {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self { _private: () }
     }
 }
 
 #[async_trait::async_trait(?Send)]
 impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "headers"
     }
 
@@ -101,7 +104,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                     name: "ferron.http.server.cors_preflights",
                     attributes: vec![(
                         "http.response.status_code",
-                        MetricAttributeValue::I64(status_code as i64),
+                        MetricAttributeValue::I64(i64::from(status_code)),
                     )],
                     ty: MetricType::Counter,
                     value: MetricValue::U64(1),
@@ -126,8 +129,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             method: ctx
                 .req
                 .as_ref()
-                .map(|r| r.method().as_str().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|r| r.method().as_str().to_string()),
             headers: ctx
                 .req
                 .as_ref()
@@ -167,38 +169,18 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             .collect();
 
         if ctx.res.is_none() {
-            ctx.res = Some(HttpResponse::BuiltinError(404, None))
+            ctx.res = Some(HttpResponse::BuiltinError(404, None));
         }
 
         if let Some(HttpResponse::Custom(ref mut response)) = ctx.res {
             let headers = response.headers_mut();
 
-            let mut resolved_iter = resolved_headers.iter().peekable();
-            for (i, action) in header_ctx.config.header_actions.iter().enumerate() {
-                match action {
-                    config::HeaderAction::Remove(name) => {
-                        if name == http::header::SERVER {
-                            // Server header is added inside HTTP server itself,
-                            // so mark hide_server as true
-                            ctx.hide_server = true;
-                        }
-                        headers.remove(name);
-                    }
-                    config::HeaderAction::Replace(name, _) => {
-                        if let Some((_, resolved)) = resolved_iter.next_if(|(idx, _)| *idx == i) {
-                            if let Ok(val) = http::HeaderValue::from_str(resolved) {
-                                headers.insert(name.clone(), val);
-                            }
-                        }
-                    }
-                    config::HeaderAction::Append(name, _) => {
-                        if let Some((_, resolved)) = resolved_iter.next_if(|(idx, _)| *idx == i) {
-                            if let Ok(val) = http::HeaderValue::from_str(resolved) {
-                                headers.append(name.clone(), val);
-                            }
-                        }
-                    }
-                }
+            if apply_header_actions(
+                headers,
+                &header_ctx.config.header_actions,
+                &resolved_headers,
+            ) {
+                ctx.hide_server = true;
             }
 
             if let Some(cors) = header_ctx.config.cors.as_ref() {
@@ -213,30 +195,12 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
         } else if let Some(HttpResponse::BuiltinError(_, ref mut maybe_headers)) = ctx.res {
             let headers = maybe_headers.get_or_insert_with(http::HeaderMap::new);
 
-            let mut resolved_iter = resolved_headers.iter().peekable();
-            for (i, action) in header_ctx.config.header_actions.iter().enumerate() {
-                match action {
-                    config::HeaderAction::Remove(name) => {
-                        if name == http::header::SERVER {
-                            ctx.hide_server = true;
-                        }
-                        headers.remove(name);
-                    }
-                    config::HeaderAction::Replace(name, _) => {
-                        if let Some((_, resolved)) = resolved_iter.next_if(|(idx, _)| *idx == i) {
-                            if let Ok(val) = http::HeaderValue::from_str(resolved) {
-                                headers.insert(name.clone(), val);
-                            }
-                        }
-                    }
-                    config::HeaderAction::Append(name, _) => {
-                        if let Some((_, resolved)) = resolved_iter.next_if(|(idx, _)| *idx == i) {
-                            if let Ok(val) = http::HeaderValue::from_str(resolved) {
-                                headers.append(name.clone(), val);
-                            }
-                        }
-                    }
-                }
+            if apply_header_actions(
+                headers,
+                &header_ctx.config.header_actions,
+                &resolved_headers,
+            ) {
+                ctx.hide_server = true;
             }
 
             if let Some(cors) = header_ctx.config.cors.as_ref() {
@@ -269,15 +233,57 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             .count();
         ctx.get_span_attributes().insert(
             "ferron.headers.set",
-            TraceAttributeValue::I64(set_count as i64),
+            TraceAttributeValue::I64(i64::try_from(set_count).unwrap_or(i64::MAX)),
         );
         ctx.get_span_attributes().insert(
             "ferron.headers.unset",
-            TraceAttributeValue::I64(unset_count as i64),
+            TraceAttributeValue::I64(i64::try_from(unset_count).unwrap_or(i64::MAX)),
         );
 
         Ok(())
     }
+}
+
+/// Applies `actions` to `headers`. `resolved_headers` holds the value of each `Append` and
+/// `Replace` action, keyed by the action's index. A value that is not a valid header value is
+/// skipped.
+///
+/// Returns `true` when an action removes the `Server` header. The HTTP server adds that header
+/// itself, so the caller must set `hide_server` instead.
+fn apply_header_actions(
+    headers: &mut http::HeaderMap,
+    actions: &[config::HeaderAction],
+    resolved_headers: &[(usize, String)],
+) -> bool {
+    let mut hide_server = false;
+    let mut resolved_iter = resolved_headers.iter().peekable();
+    for (i, action) in actions.iter().enumerate() {
+        match action {
+            config::HeaderAction::Remove(name) => {
+                if name == http::header::SERVER {
+                    hide_server = true;
+                }
+                headers.remove(name);
+            }
+            config::HeaderAction::Replace(name, _) => {
+                if let Some(header_value) = resolved_iter
+                    .next_if(|(idx, _)| *idx == i)
+                    .and_then(|(_, resolved)| http::HeaderValue::from_str(resolved).ok())
+                {
+                    headers.insert(name.clone(), header_value);
+                }
+            }
+            config::HeaderAction::Append(name, _) => {
+                if let Some(header_value) = resolved_iter
+                    .next_if(|(idx, _)| *idx == i)
+                    .and_then(|(_, resolved)| http::HeaderValue::from_str(resolved).ok())
+                {
+                    headers.append(name.clone(), header_value);
+                }
+            }
+        }
+    }
+    hide_server
 }
 
 /// Module loader for the HTTP headers module.
@@ -411,5 +417,5 @@ struct HeadersContext {
 }
 
 impl typemap_rev::TypeMapKey for HeadersContext {
-    type Value = HeadersContext;
+    type Value = Self;
 }

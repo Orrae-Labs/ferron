@@ -6,7 +6,11 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 const SET_VAR_BLOCK_DIRECTIVES: &[&str] = &["value", "case_insensitive", "negate"];
 
 #[derive(Default)]
-pub struct VariablesValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct VariablesValidator;
 
 impl ConfigurationValidator for VariablesValidator {
     fn validate_block(
@@ -17,14 +21,14 @@ impl ConfigurationValidator for VariablesValidator {
         if let Some(entries) = config.directives.get("set_var") {
             ctx.used_directives.insert("set_var".to_string());
             for entry in entries {
-                self.validate_set_var_entry(entry, ctx)?;
+                Self::validate_set_var_entry(entry, ctx)?;
             }
         }
 
         if let Some(entries) = config.directives.get("log_field") {
             ctx.used_directives.insert("log_field".to_string());
             for entry in entries {
-                self.validate_log_field_entry(entry, ctx)?;
+                Self::validate_log_field_entry(entry)?;
             }
         }
 
@@ -34,25 +38,18 @@ impl ConfigurationValidator for VariablesValidator {
 
 impl VariablesValidator {
     fn validate_set_var_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 3 {
+        let [source, regex, variable] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `set_var` — must have exactly three arguments (source, regex, variable), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
-        for (i, arg) in entry.args.iter().enumerate() {
-            let label = match i {
-                0 => "source",
-                1 => "regex",
-                2 => "variable",
-                _ => unreachable!(),
-            };
+        for (label, arg) in [("source", source), ("regex", regex), ("variable", variable)] {
             if !matches!(
                 arg,
                 ServerConfigurationValue::String(_, _)
@@ -65,7 +62,7 @@ impl VariablesValidator {
             }
         }
 
-        if let ServerConfigurationValue::String(pattern, span) = &entry.args[1] {
+        if let ServerConfigurationValue::String(pattern, span) = regex {
             if let Err(e) = regex::Regex::new(pattern) {
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `set_var` — failed to compile regular expression: {e}"
@@ -75,37 +72,38 @@ impl VariablesValidator {
         }
 
         if let Some(children) = &entry.children {
-            self.validate_set_var_block(children, ctx)?;
+            Self::validate_set_var_block(children, ctx)?;
         }
 
         Ok(())
     }
 
     fn validate_set_var_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
-            if !SET_VAR_BLOCK_DIRECTIVES.contains(&key.as_str()) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `set_var` — unknown sub-directive `{key}` inside set_var block (recognized: {})",
-                    SET_VAR_BLOCK_DIRECTIVES.join(", ")
-                ))
-                .with_span(entry_span(
-                    entries.first().expect("non-empty block directives"),
-                )));
-            }
-
-            sub.insert(key.clone());
-            for entry in entries {
-                match key.as_str() {
-                    "value" => self.validate_value_entry(entry)?,
-                    "case_insensitive" | "negate" => self.validate_boolean_entry(entry, key)?,
-                    _ => unreachable!(),
+            match key.as_str() {
+                "value" => {
+                    for entry in entries {
+                        Self::validate_value_entry(entry)?;
+                    }
+                }
+                "case_insensitive" | "negate" => {
+                    for entry in entries {
+                        Self::validate_boolean_entry(entry, key)?;
+                    }
+                }
+                _ => {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `set_var` — unknown sub-directive `{key}` inside set_var block (recognized: {})",
+                        SET_VAR_BLOCK_DIRECTIVES.join(", ")
+                    ))
+                    .with_span(entries.first().and_then(entry_span)));
                 }
             }
+            sub.insert(key.clone());
         }
         ferron_core::check_unused_subdirectives!(
             block,
@@ -117,19 +115,18 @@ impl VariablesValidator {
     }
 
     fn validate_value_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 1 {
+        let [value] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `value` inside set_var block — must have exactly one argument, got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            value,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -143,7 +140,6 @@ impl VariablesValidator {
     }
 
     fn validate_boolean_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
@@ -168,20 +164,18 @@ impl VariablesValidator {
     }
 
     fn validate_log_field_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        _ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        if entry.args.len() != 2 {
+        let [field_name, source] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `log_field` — must have exactly two arguments (field name and source), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            field_name,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -192,7 +186,7 @@ impl VariablesValidator {
         }
 
         if !matches!(
-            &entry.args[1],
+            source,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {

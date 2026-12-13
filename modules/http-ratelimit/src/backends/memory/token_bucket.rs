@@ -6,6 +6,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use ferron_core::cast::u64_to_f64;
+
 /// A single token bucket (not thread-safe).
 ///
 /// Uses floating-point tokens to support fractional refill rates.
@@ -27,10 +29,10 @@ impl TokenBucket {
     ///
     /// The bucket starts full (`tokens == capacity`).
     #[inline]
-    pub fn new(capacity: u64, refill_rate: f64) -> Self {
+    fn new(capacity: u64, refill_rate: f64) -> Self {
         Self {
             capacity,
-            tokens: capacity as f64,
+            tokens: u64_to_f64(capacity),
             refill_rate,
             last_refill: Instant::now(),
         }
@@ -41,9 +43,9 @@ impl TokenBucket {
     /// Refills the bucket first based on elapsed time, then attempts consumption.
     /// Returns `true` if tokens were consumed, `false` if the bucket is empty.
     #[inline]
-    pub fn try_consume(&mut self, n: u64) -> bool {
+    fn try_consume(&mut self, n: u64) -> bool {
         self.refill();
-        let needed = n as f64;
+        let needed = u64_to_f64(n);
         if self.tokens >= needed {
             self.tokens -= needed;
             true
@@ -59,25 +61,27 @@ impl TokenBucket {
         let elapsed = now.duration_since(self.last_refill).as_secs_f64();
         if elapsed > 0.0 {
             let new_tokens = elapsed * self.refill_rate;
-            self.tokens = (self.tokens + new_tokens).min(self.capacity as f64);
+            self.tokens = (self.tokens + new_tokens).min(u64_to_f64(self.capacity));
             self.last_refill = now;
         }
     }
 
     /// Get the current number of available tokens (after refill).
     #[inline]
-    pub fn available_tokens(&self) -> f64 {
+    fn available_tokens(&self) -> f64 {
         let elapsed = Instant::now()
             .duration_since(self.last_refill)
             .as_secs_f64();
-        (self.tokens + elapsed * self.refill_rate).min(self.capacity as f64)
+        elapsed
+            .mul_add(self.refill_rate, self.tokens)
+            .min(u64_to_f64(self.capacity))
     }
 
     /// Estimate seconds until `n` tokens are available.
     #[inline]
-    pub fn time_until_available(&self, n: u64) -> f64 {
+    fn time_until_available(&self, n: u64) -> f64 {
         let current = self.available_tokens();
-        let needed = (n as f64) - current;
+        let needed = u64_to_f64(n) - current;
         if needed <= 0.0 {
             0.0
         } else if self.refill_rate > 0.0 {
@@ -101,6 +105,7 @@ pub struct ConcurrentTokenBucket {
 impl ConcurrentTokenBucket {
     /// Create a new thread-safe token bucket.
     #[inline]
+    #[must_use]
     pub fn new(capacity: u64, refill_rate: f64) -> Self {
         Self {
             inner: Arc::new(tokio::sync::RwLock::new(TokenBucket::new(
@@ -118,6 +123,10 @@ impl ConcurrentTokenBucket {
 
     /// Consume `n` tokens, blocking until available. Return `true` if throttled.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+    )]
     pub async fn consume(&self, n: u64) -> bool {
         let mut throttled = false;
         loop {
@@ -143,6 +152,10 @@ impl ConcurrentTokenBucket {
 }
 
 /// Sleep that works on both primary (`zincio`) and secondary/tests (`tokio`).
+#[expect(
+    clippy::future_not_send,
+    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+)]
 async fn sleep_for_throttle(duration: std::time::Duration) {
     if tokio::runtime::Handle::try_current().is_ok() {
         tokio::time::sleep(duration).await;

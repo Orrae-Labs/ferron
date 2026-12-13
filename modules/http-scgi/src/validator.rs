@@ -1,6 +1,10 @@
 use ferron_core::config::ServerConfigurationValue;
 
-pub struct ScgiConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ScgiConfigurationValidator;
 
 impl ferron_core::config::validator::ConfigurationValidator for ScgiConfigurationValidator {
     fn validate_block(

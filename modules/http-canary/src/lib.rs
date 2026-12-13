@@ -11,11 +11,14 @@
 //! the requests whose nearest virtual node was added or removed. Existing
 //! assignments survive weight changes and configuration reloads.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod ring;
 mod validator;
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ferron_core::config::validator::ConfigurationValidator;
@@ -58,7 +61,7 @@ struct PendingCanaryCookie {
 }
 
 impl TypeMapKey for PendingCanaryCookie {
-    type Value = PendingCanaryCookie;
+    type Value = Self;
 }
 
 /// Resolved sticky key for a request.
@@ -145,73 +148,8 @@ impl ModuleLoader for HttpCanaryModuleLoader {
                     subblock_link: Some(DirectiveSubblock::custom("http_canary_cookie")),
                 },
                 DirectiveSubblock::custom("http_canary"),
-            )
-            .register(
-                Directive {
-                    name: "ttl",
-                    usage: "ttl <duration>",
-                    description: "This directive sets the lifetime of the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
-            )
-            .register(
-                Directive {
-                    name: "path",
-                    usage: "path <value>",
-                    description: "This directive sets the path of the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
-            )
-            .register(
-                Directive {
-                    name: "domain",
-                    usage: "domain <value>",
-                    description: "This directive sets the domain of the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
-            )
-            .register(
-                Directive {
-                    name: "secure",
-                    usage: "secure [bool]",
-                    description: "This directive sets the Secure flag on the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
-            )
-            .register(
-                Directive {
-                    name: "httponly",
-                    usage: "httponly [bool]",
-                    description: "This directive sets the HttpOnly flag on the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
-            )
-            .register(
-                Directive {
-                    name: "samesite",
-                    usage: "samesite <policy>",
-                    description: "This directive sets the SameSite policy of the canary affinity cookie.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_canary_cookie"),
             );
+        register_cookie_directives(registry);
     }
 
     fn register_per_protocol_configuration_validators(
@@ -256,7 +194,7 @@ struct CanaryStage {
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for CanaryStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "canary"
     }
 
@@ -365,7 +303,7 @@ impl Stage<HttpContext> for CanaryStage {
         );
         ctx.get_span_attributes().insert(
             "ferron.canary.weight",
-            TraceAttributeValue::I64(variant.weight as i64),
+            TraceAttributeValue::I64(i64::from(variant.weight)),
         );
 
         Ok(true)
@@ -380,11 +318,13 @@ impl Stage<HttpContext> for CanaryStage {
         let mut cookie_value = format!("{}={}; Path={}", pending.name, pending.value, cookie.path);
 
         if let Some(ttl) = cookie.ttl {
-            cookie_value.push_str(&format!("; Max-Age={}", ttl.as_secs()));
+            cookie_value.push_str("; Max-Age=");
+            cookie_value.push_str(&ttl.as_secs().to_string());
         }
 
         if let Some(ref domain) = cookie.domain {
-            cookie_value.push_str(&format!("; Domain={domain}"));
+            cookie_value.push_str("; Domain=");
+            cookie_value.push_str(domain);
         }
 
         if cookie.secure {
@@ -395,7 +335,8 @@ impl Stage<HttpContext> for CanaryStage {
             cookie_value.push_str("; HttpOnly");
         }
 
-        cookie_value.push_str(&format!("; SameSite={}", cookie.samesite.as_str()));
+        cookie_value.push_str("; SameSite=");
+        cookie_value.push_str(cookie.samesite.as_str());
 
         let Ok(header_value) = http::HeaderValue::from_str(&cookie_value) else {
             return Ok(());
@@ -479,10 +420,14 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) 
             // persist it in a Set-Cookie response header.
             let random_bytes: [u8; 16] = rand::random();
             AffinityKey {
-                value: random_bytes
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>(),
+                value: random_bytes.iter().fold(
+                    String::with_capacity(random_bytes.len() * 2),
+                    |mut hex, b| {
+                        // Writing to a `String` cannot fail.
+                        let _infallible = write!(hex, "{b:02x}");
+                        hex
+                    },
+                ),
                 source: "generated",
                 set_cookie: true,
             }
@@ -497,7 +442,7 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext, set_cookie: bool) 
 
 /// Plain-text source label for the span attribute.
 #[inline]
-fn affinity_source(affinity: &CanaryAffinity) -> &'static str {
+const fn affinity_source(affinity: &CanaryAffinity) -> &'static str {
     match affinity {
         CanaryAffinity::Ip => "ip",
         CanaryAffinity::Cookie(_) => "cookie",
@@ -512,8 +457,81 @@ fn affinity_source(affinity: &CanaryAffinity) -> &'static str {
 fn is_unresolved(_value: &str, affinity: &CanaryAffinity, ctx: &HttpContext) -> bool {
     match affinity {
         CanaryAffinity::Hash(variable) => !ctx.variables.contains_key(variable),
-        _ => false,
+        CanaryAffinity::Ip | CanaryAffinity::Cookie(_) | CanaryAffinity::Header(_) => false,
     }
+}
+
+/// Registers the directives inside a `cookie { ... }` block of `canary`.
+fn register_cookie_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "ttl",
+                usage: "ttl <duration>",
+                description: "This directive sets the lifetime of the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        )
+        .register(
+            Directive {
+                name: "path",
+                usage: "path <value>",
+                description: "This directive sets the path of the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        )
+        .register(
+            Directive {
+                name: "domain",
+                usage: "domain <value>",
+                description: "This directive sets the domain of the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        )
+        .register(
+            Directive {
+                name: "secure",
+                usage: "secure [bool]",
+                description: "This directive sets the Secure flag on the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        )
+        .register(
+            Directive {
+                name: "httponly",
+                usage: "httponly [bool]",
+                description: "This directive sets the HttpOnly flag on the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        )
+        .register(
+            Directive {
+                name: "samesite",
+                usage: "samesite <policy>",
+                description:
+                    "This directive sets the SameSite policy of the canary affinity cookie.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_canary_cookie"),
+        );
 }
 
 #[cfg(test)]
@@ -657,10 +675,10 @@ mod tests {
         let cookie_directives: StdHashMap<String, Vec<ServerConfigurationDirectiveEntry>> = cookie
             .into_iter()
             .map(|(name, value)| {
-                let entry = match value {
-                    Some(v) => make_entry(vec![make_value_string(v)], None),
-                    None => make_entry(vec![], None),
-                };
+                let entry = value.map_or_else(
+                    || make_entry(vec![], None),
+                    |v| make_entry(vec![make_value_string(v)], None),
+                );
                 (name.to_string(), vec![entry])
             })
             .collect();
@@ -892,7 +910,7 @@ mod tests {
                     .and_then(|map| map.get(http::header::SET_COOKIE))
                     .and_then(|h| h.to_str().ok())
                     .map(str::to_string),
-                _ => None,
+                HttpResponse::Abort => None,
             })
             .expect("Set-Cookie header expected");
         assert_eq!(
@@ -974,7 +992,7 @@ mod tests {
             .as_ref()
             .and_then(|res| match res {
                 HttpResponse::Custom(resp) => resp.headers().get(http::header::SET_COOKIE),
-                _ => None,
+                HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
             })
             .is_none());
     }
@@ -1053,7 +1071,7 @@ mod tests {
                     .and_then(|map| map.get(http::header::SET_COOKIE))
                     .and_then(|h| h.to_str().ok())
                     .map(str::to_string),
-                _ => None,
+                HttpResponse::Abort => None,
             })
             .expect("Set-Cookie header expected");
         assert_eq!(

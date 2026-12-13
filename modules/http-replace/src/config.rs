@@ -4,7 +4,11 @@ use ferron_core::config::layer::LayeredConfiguration;
 use ferron_http::HttpContext;
 
 /// A single replace rule for string replacement in response bodies.
-pub struct ReplaceRule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ReplaceRule {
     /// The byte sequence to search for.
     pub searched: Vec<u8>,
     /// The byte sequence to replace with.
@@ -14,7 +18,11 @@ pub struct ReplaceRule {
 }
 
 /// Parsed configuration for the http-replace module.
-pub struct ReplaceConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ReplaceConfig {
     /// List of replace rules to apply in order.
     pub rules: Vec<ReplaceRule>,
     /// Whether to preserve the Last-Modified header.
@@ -30,7 +38,7 @@ impl Default for ReplaceConfig {
 }
 
 impl ReplaceConfig {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             rules: Vec::new(),
             preserve_last_modified: false,
@@ -40,7 +48,7 @@ impl ReplaceConfig {
 
     /// Parse all http-replace directives from the layered configuration.
     #[cfg(test)]
-    pub fn from_config(config: &LayeredConfiguration) -> Self {
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let rules = parse_replace_rules(config);
         let preserve_last_modified = config.get_flag("replace_last_modified", true);
         let filter_types = parse_replace_filter_types(config);
@@ -52,7 +60,7 @@ impl ReplaceConfig {
         }
     }
 
-    pub fn from_http_context(ctx: &HttpContext) -> Self {
+    pub(crate) fn from_http_context(ctx: &HttpContext) -> Self {
         let config = &ctx.configuration;
         let rules = parse_replace_rules(config);
         let preserve_last_modified = config.get_flag("replace_last_modified", true);
@@ -87,11 +95,10 @@ fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
             None => continue,
         };
 
-        let once = if let Some(children) = &entry.children {
-            children.get_flag("once")
-        } else {
-            false
-        };
+        let once = entry
+            .children
+            .as_ref()
+            .is_some_and(|children| children.get_flag("once"));
 
         rules.push(ReplaceRule {
             searched,

@@ -23,22 +23,34 @@ use crate::config::parse_basicauth_config;
 
 /// A fake hash used to thwart user enumeration attacks.
 /// This hash is a valid, hard-coded PBKDF2 hash for a "fake" password.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) const FAKE_HASH: &str = "$pbkdf2-sha256$600000$\
     qeYaak0VoUEgPTiMip6vZw$n5YRg40xhu3Pl3FQ2lZ1GfhG9YSPVZM0b7iODMzWtM0";
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) static GLOBAL_CONCURRENCY_SEMAPHORE: LazyLock<
     tokio::sync::RwLock<Option<Arc<Semaphore>>>,
 > = LazyLock::new(|| tokio::sync::RwLock::new(None));
 
 /// Pipeline stage that enforces HTTP Basic Authentication.
-pub struct BasicAuthStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BasicAuthStage {
     /// A map of cached brute force engines
     engines: DashMap<BruteForceConfig, Arc<BruteForceEngine>, FxBuildHasher>,
 }
 
 impl BasicAuthStage {
     /// Create a new basic auth stage with the shared engine.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             engines: DashMap::with_hasher(FxBuildHasher),
         }
@@ -66,11 +78,16 @@ impl BasicAuthStage {
     }
 
     /// Verify a password against a stored hash.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio tasks belong to one thread-per-core runtime and never move between threads"
+    )]
     async fn verify_password(plain: &str, hash: &str) -> bool {
         let plain = plain.to_string();
         let hash = hash.to_string();
         let sem = GLOBAL_CONCURRENCY_SEMAPHORE.read().await.clone();
-        let _permit = if let Some(sem) = sem {
+        // Held until verification ends, to bound concurrent hash computations.
+        let permit = if let Some(sem) = sem {
             sem.acquire_owned().await.ok()
         } else {
             None
@@ -79,7 +96,7 @@ impl BasicAuthStage {
             zincio::spawn_blocking(move || crate::password_hash::verify_password(&plain, &hash))
                 .await
                 .unwrap_or(false);
-        drop(_permit);
+        drop(permit);
         result
     }
 
@@ -91,8 +108,7 @@ impl BasicAuthStage {
         let is_connect = ctx
             .req
             .as_ref()
-            .map(|r| r.method() == Method::CONNECT)
-            .unwrap_or(false);
+            .is_some_and(|r| r.method() == Method::CONNECT);
 
         let status = if is_connect { 407 } else { 401 };
         let header_name = if is_connect {
@@ -107,13 +123,10 @@ impl BasicAuthStage {
         // can make the challenge unusable as a header even though `ferron
         // validate` rejects an unusable configured value. Answer without a
         // challenge rather than failing the response.
-        match HeaderValue::from_str(&challenge) {
-            Ok(value) => {
-                headers.insert(header_name, value);
-            }
-            Err(_) => {
-                // The configured `realm` makes the authentication challenge invalid.
-            }
+        if let Ok(value) = HeaderValue::from_str(&challenge) {
+            headers.insert(header_name, value);
+        } else {
+            // The configured `realm` makes the authentication challenge invalid.
         }
 
         HttpResponse::BuiltinError(status, Some(headers))
@@ -126,18 +139,59 @@ impl BasicAuthStage {
         if let Some(duration) = retry_after {
             header_map.insert(
                 http::header::RETRY_AFTER,
-                HeaderValue::from_str(&duration.as_secs().to_string())
-                    .expect("retry-after value should be valid header value"),
+                HeaderValue::from(duration.as_secs()),
             );
         }
 
         HttpResponse::BuiltinError(429, Some(header_map))
     }
+
+    /// Handles a known user whose password did not match: records the failure for brute-force
+    /// protection and abuse tracking, logs it, and answers with an authentication challenge.
+    fn reject_wrong_password(
+        ctx: &mut HttpContext,
+        engine: &BruteForceEngine,
+        ip: Option<std::net::IpAddr>,
+        username: &str,
+        realm: &str,
+    ) {
+        let locked = ip.is_some_and(|ip| engine.record_failure(ip));
+        if let Some(ip) = ip {
+            record_brute_force_abuse(
+                ctx,
+                ip,
+                format!("Brute-force failure for user '{username}'"),
+            );
+        }
+        let client_ip_str = ip.map_or_default(|ip| ip.to_string());
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: format!(
+                "basicauth: authentication failed for user '{}'{}",
+                username,
+                if locked {
+                    format!(" (client {client_ip_str} now locked)")
+                } else {
+                    String::new()
+                }
+            ),
+            summary: "Basic auth failed".into(),
+            target: "ferron-http-basicauth",
+            attributes: vec![
+                ("user.name", LogAttributeValue::String(username.to_string())),
+                ("client.address", LogAttributeValue::String(client_ip_str)),
+                ("ferron.basicauth.locked", LogAttributeValue::Bool(locked)),
+            ],
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        ctx.res = Some(Self::make_auth_challenge_response(ctx, realm));
+        record_auth_result(ctx, AuthResult::Failure);
+    }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for BasicAuthStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "basicauth"
     }
 
@@ -158,22 +212,24 @@ impl Stage<HttpContext> for BasicAuthStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let config = match parse_basicauth_config(&ctx.configuration, ctx) {
-            Some(cfg) => cfg,
-            None => return Ok(true), // No basicauth configured: pass through
+        let Some(config) = parse_basicauth_config(&ctx.configuration, ctx) else {
+            return Ok(true);
         };
 
-        // Clone the engine out so no map shard guard is held across the awaits below.
-        let engine = if let Some(engine) = self.engines.get(&config.brute_force) {
-            Arc::clone(&engine)
-        } else {
-            Arc::clone(
-                &self
-                    .engines
-                    .entry(config.brute_force.clone())
-                    .or_insert_with(|| Arc::new(BruteForceEngine::new(config.brute_force.clone()))),
-            )
-        };
+        // Clone the `Arc` out so no `DashMap` shard guard is held across the `.await`s below.
+        let engine = self.engines.get(&config.brute_force).map_or_else(
+            || {
+                Arc::clone(
+                    &self
+                        .engines
+                        .entry(config.brute_force.clone())
+                        .or_insert_with(|| {
+                            Arc::new(BruteForceEngine::new(config.brute_force.clone()))
+                        }),
+                )
+            },
+            |engine| Arc::clone(&engine),
+        );
 
         let auth_header = ctx
             .req
@@ -181,40 +237,18 @@ impl Stage<HttpContext> for BasicAuthStage {
             .and_then(|req| req.headers().get(http::header::AUTHORIZATION))
             .and_then(|v| v.to_str().ok());
 
-        let auth_header = match auth_header {
-            Some(h) => h,
-            None => {
-                // No credentials provided
-                ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
-                ctx.get_span_attributes().insert(
-                    "ferron.basicauth.result",
-                    TraceAttributeValue::StaticStr("skip"),
-                );
-                custom_access_log_fields(ctx).insert(
-                    "ferron.basicauth.result".into(),
-                    CustomAccessLogField::String("skip".into()),
-                );
-                return Ok(false);
-            }
+        let Some(auth_header) = auth_header else {
+            // No credentials provided
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            record_auth_result(ctx, AuthResult::Skip);
+            return Ok(false);
         };
 
-        let (username, password) = match Self::parse_basic_auth_header(auth_header) {
-            Some(parts) => parts,
-            None => {
-                // Malformed credentials
-                ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
-                ctx.get_span_attributes().insert(
-                    "ferron.basicauth.result",
-                    TraceAttributeValue::StaticStr("failure"),
-                );
-                ctx.get_span_attributes()
-                    .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
-                custom_access_log_fields(ctx).insert(
-                    "ferron.basicauth.result".into(),
-                    CustomAccessLogField::String("failure".into()),
-                );
-                return Ok(false);
-            }
+        let Some((username, password)) = Self::parse_basic_auth_header(auth_header) else {
+            // Malformed credentials
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            record_auth_result(ctx, AuthResult::Failure);
+            return Ok(false);
         };
         let ip = ctx.remote_address.map(|a| a.ip().to_canonical());
 
@@ -231,133 +265,100 @@ impl Stage<HttpContext> for BasicAuthStage {
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
                 }));
                 ctx.res = Some(Self::make_lockout_response(ctx, &engine));
-                ctx.get_span_attributes().insert(
-                    "ferron.basicauth.result",
-                    TraceAttributeValue::StaticStr("failure"),
-                );
-                ctx.get_span_attributes()
-                    .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
-                custom_access_log_fields(ctx).insert(
-                    "ferron.basicauth.result".into(),
-                    CustomAccessLogField::String("failure".into()),
-                );
+                record_auth_result(ctx, AuthResult::Failure);
                 return Ok(false);
             }
         }
 
-        let stored_hash = match config.users.get(&username) {
-            Some(hash) => hash,
-            None => {
-                // Verify a fake hash to thwart user enumeration
-                let _ = Self::verify_password("test", FAKE_HASH).await;
+        let Some(stored_hash) = config.users.get(&username) else {
+            // Verify a fake hash to thwart user enumeration
+            let _fake_hash_matched = Self::verify_password("test", FAKE_HASH).await;
 
-                if let Some(ip) = ip {
-                    engine.record_failure(ip);
-                    if let Some(recorder) = get_global_abuse_recorder() {
-                        let abuse_event = AbuseEvent::new(
-                            AbuseEventType::BruteForceFailure,
-                            ip,
-                            format!("Brute-force failure for unknown user '{}'", username),
-                            60,
-                        );
-                        recorder.record_event(&abuse_event, ctx);
-                    }
-                }
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Warn,
-                    message: format!(
-                        "basicauth: authentication failed for unknown user '{}'",
-                        username
-                    ),
-                    summary: "Basic auth failed for unknown user".into(),
-                    target: "ferron-http-basicauth",
-                    attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
-                ctx.get_span_attributes().insert(
-                    "ferron.basicauth.result",
-                    TraceAttributeValue::StaticStr("failure"),
+            if let Some(ip) = ip {
+                engine.record_failure(ip);
+                record_brute_force_abuse(
+                    ctx,
+                    ip,
+                    format!("Brute-force failure for unknown user '{username}'"),
                 );
-                ctx.get_span_attributes()
-                    .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
-                custom_access_log_fields(ctx).insert(
-                    "ferron.basicauth.result".into(),
-                    CustomAccessLogField::String("failure".into()),
-                );
-                return Ok(false);
             }
+            ctx.events.emit(Event::Log(LogEvent {
+                level: LogLevel::Warn,
+                message: format!("basicauth: authentication failed for unknown user '{username}'"),
+                summary: "Basic auth failed for unknown user".into(),
+                target: "ferron-http-basicauth",
+                attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
+                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            }));
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
+            record_auth_result(ctx, AuthResult::Failure);
+            return Ok(false);
         };
 
         if Self::verify_password(&password, stored_hash).await {
             ctx.events.emit(Event::Log(LogEvent {
                 level: LogLevel::Debug,
-                message: format!("basicauth: user '{}' authenticated successfully", username),
+                message: format!("basicauth: user '{username}' authenticated successfully"),
                 summary: "Basic auth succeeded".into(),
                 target: "ferron-http-basicauth",
                 attributes: vec![("user.name", LogAttributeValue::String(username.clone()))],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
             }));
             ctx.auth_user = Some(username.clone());
-            ctx.get_span_attributes().insert(
-                "ferron.basicauth.result",
-                TraceAttributeValue::StaticStr("success"),
-            );
+            record_auth_result(ctx, AuthResult::Success);
             ctx.get_span_attributes()
                 .insert("user.name", TraceAttributeValue::String(username));
-            custom_access_log_fields(ctx).insert(
-                "ferron.basicauth.result".into(),
-                CustomAccessLogField::String("success".into()),
-            );
             Ok(true)
         } else {
-            // Authentication failed
-            let locked = ip.is_some_and(|ip| engine.record_failure(ip));
-            if let Some(ip) = ip {
-                if let Some(recorder) = get_global_abuse_recorder() {
-                    let abuse_event = AbuseEvent::new(
-                        AbuseEventType::BruteForceFailure,
-                        ip,
-                        format!("Brute-force failure for user '{}'", username),
-                        60,
-                    );
-                    recorder.record_event(&abuse_event, ctx);
-                }
-            }
-            let client_ip_str = ip.map(|ip| ip.to_string()).unwrap_or_default();
-            ctx.events.emit(Event::Log(LogEvent {
-                level: LogLevel::Warn,
-                message: format!(
-                    "basicauth: authentication failed for user '{}'{}",
-                    username,
-                    if locked {
-                        format!(" (client {client_ip_str} now locked)")
-                    } else {
-                        "".to_string()
-                    }
-                ),
-                summary: "Basic auth failed".into(),
-                target: "ferron-http-basicauth",
-                attributes: vec![
-                    ("user.name", LogAttributeValue::String(username.clone())),
-                    ("client.address", LogAttributeValue::String(client_ip_str)),
-                    ("ferron.basicauth.locked", LogAttributeValue::Bool(locked)),
-                ],
-                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-            }));
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
-            ctx.get_span_attributes().insert(
-                "ferron.basicauth.result",
-                TraceAttributeValue::StaticStr("failure"),
-            );
-            ctx.get_span_attributes()
-                .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
-            custom_access_log_fields(ctx).insert(
-                "ferron.basicauth.result".into(),
-                CustomAccessLogField::String("failure".into()),
-            );
+            Self::reject_wrong_password(ctx, &engine, ip, &username, &config.realm);
             Ok(false)
         }
+    }
+}
+
+/// Outcome of a basic authentication check, as recorded in traces and access logs.
+#[derive(Clone, Copy)]
+enum AuthResult {
+    /// No credentials were sent.
+    Skip,
+    /// Credentials were malformed or wrong, or the client is locked out.
+    Failure,
+    /// Credentials matched a configured user.
+    Success,
+}
+
+impl AuthResult {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Failure => "failure",
+            Self::Success => "success",
+        }
+    }
+}
+
+/// Records `result` in the span attributes and the access log. A failure also sets the
+/// `error.type` span attribute to `auth_failed`.
+fn record_auth_result(ctx: &mut HttpContext, result: AuthResult) {
+    ctx.get_span_attributes().insert(
+        "ferron.basicauth.result",
+        TraceAttributeValue::StaticStr(result.as_str()),
+    );
+    if matches!(result, AuthResult::Failure) {
+        ctx.get_span_attributes()
+            .insert("error.type", TraceAttributeValue::StaticStr("auth_failed"));
+    }
+    custom_access_log_fields(ctx).insert(
+        "ferron.basicauth.result".into(),
+        CustomAccessLogField::String(result.as_str().into()),
+    );
+}
+
+/// Reports a brute-force failure from `ip` to the global abuse recorder, if one is set.
+fn record_brute_force_abuse(ctx: &HttpContext, ip: std::net::IpAddr, description: String) {
+    if let Some(recorder) = get_global_abuse_recorder() {
+        let abuse_event = AbuseEvent::new(AbuseEventType::BruteForceFailure, ip, description, 60);
+        recorder.record_event(&abuse_event, ctx);
     }
 }
 

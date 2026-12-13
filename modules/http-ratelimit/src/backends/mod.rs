@@ -8,7 +8,7 @@
 //! stage. [`RateLimitBackendKind`] dispatches to the configured backend.
 
 pub mod memory;
-pub mod redis;
+mod redis;
 pub mod runtime;
 
 pub use memory::MemoryBackend;
@@ -24,7 +24,7 @@ pub struct RateLimitDecision {
 }
 
 /// Backend failure modes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
     /// In-memory registry at `max_buckets` capacity (backpressure).
     AtCapacity,
@@ -37,9 +37,9 @@ pub enum BackendError {
 impl std::fmt::Display for BackendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BackendError::AtCapacity => write!(f, "rate limit registry at capacity"),
-            BackendError::Unavailable(msg) => write!(f, "rate limit backend unavailable: {msg}"),
-            BackendError::Config(msg) => write!(f, "invalid rate limit backend config: {msg}"),
+            Self::AtCapacity => write!(f, "rate limit registry at capacity"),
+            Self::Unavailable(msg) => write!(f, "rate limit backend unavailable: {msg}"),
+            Self::Config(msg) => write!(f, "invalid rate limit backend config: {msg}"),
         }
     }
 }
@@ -73,7 +73,7 @@ pub trait RateLimitBackend: Send + Sync {
 /// Configured backend selected per request scope.
 #[derive(Clone)]
 pub enum RateLimitBackendKind {
-    /// Single-node DashMap backend.
+    /// Single-node `DashMap` backend.
     Memory(MemoryBackend),
     /// Distributed Redis/Valkey backend.
     Redis(RedisBackend),
@@ -89,19 +89,15 @@ impl RateLimitBackend for RateLimitBackendKind {
         ttl_secs: u64,
     ) -> Result<RateLimitDecision, BackendError> {
         match self {
-            RateLimitBackendKind::Memory(m) => {
-                m.try_consume(key, capacity, refill_rate, ttl_secs).await
-            }
-            RateLimitBackendKind::Redis(r) => {
-                r.try_consume(key, capacity, refill_rate, ttl_secs).await
-            }
+            Self::Memory(m) => m.try_consume(key, capacity, refill_rate, ttl_secs).await,
+            Self::Redis(r) => r.try_consume(key, capacity, refill_rate, ttl_secs).await,
         }
     }
 
     async fn consume_throttled(&self, key: &str) -> Result<bool, BackendError> {
         match self {
-            RateLimitBackendKind::Memory(m) => m.consume_throttled(key).await,
-            RateLimitBackendKind::Redis(r) => r.consume_throttled(key).await,
+            Self::Memory(m) => m.consume_throttled(key).await,
+            Self::Redis(r) => r.consume_throttled(key).await,
         }
     }
 }

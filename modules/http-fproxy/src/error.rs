@@ -63,35 +63,35 @@ pub enum ForwardErrorKind {
 impl fmt::Display for ForwardProxyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ForwardProxyError::ConnectDisabled => {
+            Self::ConnectDisabled => {
                 write!(f, "CONNECT method is disabled for forward proxy")
             }
-            ForwardProxyError::BadConnectRequest => {
+            Self::BadConnectRequest => {
                 write!(f, "CONNECT request missing authority")
             }
-            ForwardProxyError::PortDenied { port } => {
+            Self::PortDenied { port } => {
                 write!(f, "port {port} denied by ACL")
             }
-            ForwardProxyError::DomainDenied { domain } => {
+            Self::DomainDenied { domain } => {
                 write!(f, "domain '{domain}' denied by domain ACL")
             }
-            ForwardProxyError::UnsupportedScheme(scheme) => {
+            Self::UnsupportedScheme(scheme) => {
                 write!(f, "unsupported scheme '{scheme}'")
             }
-            ForwardProxyError::MissingHost => write!(f, "missing host in request URI"),
-            ForwardProxyError::DnsUnresolved(host) => {
+            Self::MissingHost => write!(f, "missing host in request URI"),
+            Self::DnsUnresolved(host) => {
                 write!(f, "can't resolve {host}")
             }
-            ForwardProxyError::DnsUnavailable(host) => {
+            Self::DnsUnavailable(host) => {
                 write!(
                     f,
                     "secondary runtime not available for DNS resolution of {host}"
                 )
             }
-            ForwardProxyError::DnsDeniedIp { host, ip } => {
+            Self::DnsDeniedIp { host, ip } => {
                 write!(f, "host '{host}' resolved to denied IP {ip}")
             }
-            ForwardProxyError::ConnectError { target, kind } => match kind {
+            Self::ConnectError { target, kind } => match kind {
                 ConnectErrorKind::UpgradeFailed { detail } => match detail {
                     Some(d) => write!(f, "CONNECT upgrade failed for {target}: {d}"),
                     None => write!(f, "no upgrade future for CONNECT {target}"),
@@ -103,7 +103,7 @@ impl fmt::Display for ForwardProxyError {
                     write!(f, "CONNECT tunnel error for {target}: {error}")
                 }
             },
-            ForwardProxyError::ForwardError { address, kind } => match kind {
+            Self::ForwardError { address, kind } => match kind {
                 ForwardErrorKind::ConnectFailed { error } => {
                     write!(f, "cannot connect to {address}: {error}")
                 }
@@ -123,23 +123,22 @@ impl std::error::Error for ForwardProxyError {}
 impl ForwardProxyError {
     /// Machine-friendly error type identifier.
     #[inline]
-    pub fn error_type(&self) -> &'static str {
+    #[must_use]
+    pub const fn error_type(&self) -> &'static str {
         match self {
-            ForwardProxyError::ConnectDisabled => "connect_disabled",
-            ForwardProxyError::BadConnectRequest => "bad_request",
-            ForwardProxyError::PortDenied { .. } => "acl_denied",
-            ForwardProxyError::DomainDenied { .. } => "acl_denied",
-            ForwardProxyError::UnsupportedScheme(_) => "unsupported_scheme",
-            ForwardProxyError::MissingHost => "bad_request",
-            ForwardProxyError::DnsUnresolved(_) => "dns_unresolved",
-            ForwardProxyError::DnsUnavailable(_) => "dns_unavailable",
-            ForwardProxyError::DnsDeniedIp { .. } => "dns_denied_ip",
-            ForwardProxyError::ConnectError { kind, .. } => match kind {
+            Self::ConnectDisabled => "connect_disabled",
+            Self::BadConnectRequest | Self::MissingHost => "bad_request",
+            Self::PortDenied { .. } | Self::DomainDenied { .. } => "acl_denied",
+            Self::UnsupportedScheme(_) => "unsupported_scheme",
+            Self::DnsUnresolved(_) => "dns_unresolved",
+            Self::DnsUnavailable(_) => "dns_unavailable",
+            Self::DnsDeniedIp { .. } => "dns_denied_ip",
+            Self::ConnectError { kind, .. } => match kind {
                 ConnectErrorKind::UpgradeFailed { .. } => "upgrade_failed",
                 ConnectErrorKind::ConnectFailed { .. } => "backend_connect_error",
                 ConnectErrorKind::CopyFailed { .. } => "tunnel_error",
             },
-            ForwardProxyError::ForwardError { kind, .. } => match kind {
+            Self::ForwardError { kind, .. } => match kind {
                 ForwardErrorKind::ConnectFailed { .. } => "backend_connect_error",
                 ForwardErrorKind::HandshakeFailed { .. } => "handshake_failed",
                 ForwardErrorKind::SendRequestFailed { .. } => "send_request_failed",
@@ -149,25 +148,26 @@ impl ForwardProxyError {
 
     /// Short human-readable summary suitable for `LogEvent::summary`.
     #[inline]
-    pub fn summary(&self) -> &'static str {
+    #[must_use]
+    pub const fn summary(&self) -> &'static str {
         match self {
-            ForwardProxyError::ConnectDisabled => "Forward proxy: CONNECT disabled",
-            ForwardProxyError::BadConnectRequest => "Forward proxy: bad CONNECT request",
-            ForwardProxyError::PortDenied { .. } => "Forward proxy: port denied by ACL",
-            ForwardProxyError::DomainDenied { .. } => "Forward proxy: domain denied by ACL",
-            ForwardProxyError::UnsupportedScheme(_) => "Forward proxy: unsupported scheme",
-            ForwardProxyError::MissingHost => "Forward proxy: missing host",
-            ForwardProxyError::DnsUnresolved(_) => "Forward proxy: DNS resolution failed",
-            ForwardProxyError::DnsUnavailable(_) => "Forward proxy: DNS runtime unavailable",
-            ForwardProxyError::DnsDeniedIp { .. } => "Forward proxy: resolved IP denied",
-            ForwardProxyError::ConnectError { kind, .. } => match kind {
+            Self::ConnectDisabled => "Forward proxy: CONNECT disabled",
+            Self::BadConnectRequest => "Forward proxy: bad CONNECT request",
+            Self::PortDenied { .. } => "Forward proxy: port denied by ACL",
+            Self::DomainDenied { .. } => "Forward proxy: domain denied by ACL",
+            Self::UnsupportedScheme(_) => "Forward proxy: unsupported scheme",
+            Self::MissingHost => "Forward proxy: missing host",
+            Self::DnsUnresolved(_) => "Forward proxy: DNS resolution failed",
+            Self::DnsUnavailable(_) => "Forward proxy: DNS runtime unavailable",
+            Self::DnsDeniedIp { .. } => "Forward proxy: resolved IP denied",
+            Self::ConnectError { kind, .. } => match kind {
                 ConnectErrorKind::UpgradeFailed { .. } => "Forward proxy: CONNECT upgrade failed",
                 ConnectErrorKind::ConnectFailed { .. } => {
                     "Forward proxy: connection to target failed"
                 }
                 ConnectErrorKind::CopyFailed { .. } => "Forward proxy: CONNECT tunnel error",
             },
-            ForwardProxyError::ForwardError { kind, .. } => match kind {
+            Self::ForwardError { kind, .. } => match kind {
                 ForwardErrorKind::ConnectFailed { .. } => "Forward proxy: upstream connect failed",
                 ForwardErrorKind::HandshakeFailed { .. } => {
                     "Forward proxy: HTTP/1 handshake failed"
@@ -181,26 +181,25 @@ impl ForwardProxyError {
 
     /// HTTP status code hint for mapping errors to builtin responses.
     #[inline]
-    pub fn http_status_hint(&self) -> Option<u16> {
+    #[must_use]
+    pub const fn http_status_hint(&self) -> Option<u16> {
         match self {
-            ForwardProxyError::ConnectDisabled
-            | ForwardProxyError::DomainDenied { .. }
-            | ForwardProxyError::PortDenied { .. }
-            | ForwardProxyError::DnsUnresolved(_)
-            | ForwardProxyError::DnsDeniedIp { .. } => Some(403),
-            ForwardProxyError::BadConnectRequest
-            | ForwardProxyError::UnsupportedScheme(_)
-            | ForwardProxyError::MissingHost => Some(400),
-            ForwardProxyError::DnsUnavailable(_) => Some(503),
-            ForwardProxyError::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed { .. } => Some(502),
-                ConnectErrorKind::ConnectFailed { .. } => Some(502),
-                ConnectErrorKind::CopyFailed { .. } => Some(502),
+            Self::ConnectDisabled
+            | Self::DomainDenied { .. }
+            | Self::PortDenied { .. }
+            | Self::DnsUnresolved(_)
+            | Self::DnsDeniedIp { .. } => Some(403),
+            Self::BadConnectRequest | Self::UnsupportedScheme(_) | Self::MissingHost => Some(400),
+            Self::DnsUnavailable(_) => Some(503),
+            Self::ConnectError { kind, .. } => match kind {
+                ConnectErrorKind::UpgradeFailed { .. }
+                | ConnectErrorKind::ConnectFailed { .. }
+                | ConnectErrorKind::CopyFailed { .. } => Some(502),
             },
-            ForwardProxyError::ForwardError { kind, .. } => match kind {
+            Self::ForwardError { kind, .. } => match kind {
                 ForwardErrorKind::ConnectFailed { .. } => None, // determined by io error kind
-                ForwardErrorKind::HandshakeFailed { .. } => Some(502),
-                ForwardErrorKind::SendRequestFailed { .. } => Some(502),
+                ForwardErrorKind::HandshakeFailed { .. }
+                | ForwardErrorKind::SendRequestFailed { .. } => Some(502),
             },
         }
     }
@@ -208,7 +207,7 @@ impl ForwardProxyError {
 
 impl From<InvalidUri> for ForwardProxyError {
     fn from(e: InvalidUri) -> Self {
-        ForwardProxyError::ForwardError {
+        Self::ForwardError {
             address: String::new(),
             kind: ForwardErrorKind::HandshakeFailed {
                 error: e.to_string(),
@@ -219,7 +218,7 @@ impl From<InvalidUri> for ForwardProxyError {
 
 impl From<InvalidHeaderValue> for ForwardProxyError {
     fn from(e: InvalidHeaderValue) -> Self {
-        ForwardProxyError::ForwardError {
+        Self::ForwardError {
             address: String::new(),
             kind: ForwardErrorKind::HandshakeFailed {
                 error: e.to_string(),

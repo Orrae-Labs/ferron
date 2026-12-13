@@ -1,36 +1,34 @@
 use std::sync::Arc;
-use std::time::Instant;
 
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use ferron_core::pipeline::{PipelineError, Stage};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
-use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{HttpContext, HttpResponse};
-use ferron_observability::{
-    Event, LogAttributeValue, LogEvent, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
-    TraceAttributeValue,
-};
-use http::Response;
-use http_body_util::BodyExt;
+use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
-use tokio::io::AsyncReadExt;
 
-use crate::client::{ClientError, FcgiClient};
+use super::common::{base_environment, execute, finish_environment, Backend};
+use crate::client::FcgiClient;
 use crate::config::FcgiConfiguration;
-use crate::util::{SendWrapBody, TrackedBody};
 
-pub struct FcgiPassStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FcgiPassStage {
     client: Arc<FcgiClient>,
 }
 
 impl FcgiPassStage {
-    pub fn new(client: Arc<FcgiClient>) -> Self {
+    pub(crate) const fn new(client: Arc<FcgiClient>) -> Self {
         Self { client }
     }
 
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     async fn run_once(
         &self,
         ctx: &mut HttpContext,
@@ -94,238 +92,26 @@ impl FcgiPassStage {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
-        let original_request_uri = ctx.original_uri.as_ref().unwrap_or(request.uri());
-        let mut env_builder = cegla_fcgi::client::CgiBuilder::new();
-
-        if let Some(auth_user) = ctx.auth_user.as_deref() {
-            let authorization_type = if let Some(authorization_value) = request
-                .headers()
-                .get(http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-            {
-                let mut authorization_value_split = authorization_value.split_whitespace();
-                authorization_value_split
-                    .next()
-                    .map(|authorization_type| authorization_type.to_string())
-            } else {
-                None
-            };
-            env_builder = env_builder.auth(authorization_type, auth_user.to_string());
-        }
-
-        if let Some(server_administrator_email) = ctx
-            .configuration
-            .get_value("admin_email", true)
-            .and_then(|v| v.as_string_with_interpolations(ctx))
-        {
-            env_builder = env_builder.server_admin(server_administrator_email);
-        }
-
-        if ctx.encrypted {
-            env_builder = env_builder.https();
-        }
-
-        env_builder = env_builder
+        let original_request_uri = ctx.original_uri.as_ref().unwrap_or_else(|| request.uri());
+        let env_builder = base_environment(ctx, &request)
             .server("Ferron".to_string())
             .request_uri(original_request_uri);
-
-        if let Some(addr) = ctx.local_address {
-            env_builder = env_builder.server_address(std::net::SocketAddr::new(
-                addr.ip().to_canonical(),
-                addr.port(),
-            ));
-        }
-        if let Some(addr) = ctx.remote_address {
-            env_builder = env_builder.client_address(std::net::SocketAddr::new(
-                addr.ip().to_canonical(),
-                addr.port(),
-            ));
-        }
-
-        if let Some(hostname) = ctx.hostname.clone() {
-            env_builder = env_builder.server(hostname);
-        }
-
-        for (env_var_key, env_var_value) in config.environment {
-            env_builder = env_builder.var(env_var_key, env_var_value);
-        }
+        let env_builder = finish_environment(env_builder, ctx, config.environment);
 
         // -- execute FastCGI --
-        let scgi_to_fixed = if let Some(stripped) = config.backend_server.strip_prefix("unix:///") {
-            // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
-            &format!("unix://ignore/{stripped}")
-        } else {
-            &config.backend_server
+        let backend = Backend {
+            server: &config.backend_server,
+            keepalive: config.keepalive,
+            local_limit: config.local_limit,
+            script_filename: None,
         };
-
-        if let Some(limit) = config.local_limit {
-            self.client.set_local_limit(scgi_to_fixed, limit).await;
-        }
-        let local_limit = self.client.get_local_limit(scgi_to_fixed).await;
-
-        // -- execute FastCGI --
-        let request_start = Instant::now();
-
-        let mut conn_item = match self
-            .client
-            .get_connection(scgi_to_fixed, config.keepalive, local_limit)
-            .await
-        {
-            Ok(conn) => conn,
-            Err(ClientError::ServiceUnavailable(err)) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: ferron_observability::LogLevel::Error,
-                    message: format!("Service unavailable: {err}"),
-                    summary: "FastCGI service unavailable".into(),
-                    target: "ferron-http-scgi",
-                    attributes: vec![(
-                        "upstream.address",
-                        LogAttributeValue::String(scgi_to_fixed.to_string()),
-                    )],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.events.emit(Event::Metric(MetricEvent {
-                    name: "ferron.fcgi.failures",
-                    attributes: vec![
-                        (
-                            "error.type",
-                            MetricAttributeValue::StaticStr("service_unavailable"),
-                        ),
-                        (
-                            "ferron.fcgi.backend_url",
-                            MetricAttributeValue::String(scgi_to_fixed.to_string()),
-                        ),
-                    ],
-                    ty: MetricType::Counter,
-                    value: MetricValue::U64(1),
-                    unit: Some("{request}"),
-                    description: Some(
-                        "Number of FastCGI requests that failed before a backend response was returned.",
-                    ),
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(HttpResponse::BuiltinError(503, None));
-                ctx.get_span_attributes().insert(
-                    "error.type",
-                    TraceAttributeValue::StaticStr("service_unavailable"),
-                );
-                ctx.get_span_attributes()
-                    .insert("http.response.status_code", TraceAttributeValue::I64(503));
-                ctx.get_span_attributes().insert(
-                    "ferron.fcgi.backend_url",
-                    TraceAttributeValue::String(scgi_to_fixed.to_string()),
-                );
-                custom_access_log_fields(ctx).insert(
-                    "ferron.fcgi.backend_url".into(),
-                    CustomAccessLogField::String(scgi_to_fixed.to_string()),
-                );
-                return Ok(false);
-            }
-            Err(ClientError::Other(err)) => {
-                return Err(PipelineError::custom(err.to_string()));
-            }
-        };
-
-        let conn = conn_item.inner().as_ref().ok_or_else(|| {
-            // This would be a rare edge case (see `client.rs`)...
-            PipelineError::custom("FastCGI connection is not available")
-        })?;
-        let (response, mut stderr) = conn
-            .send_request(request, env_builder)
-            .await
-            .map_err(|e| PipelineError::custom(e.to_string()))?;
-
-        let events = ctx.events.clone();
-        zincio::spawn_detached(async move {
-            let mut stderr_string = String::new();
-            stderr
-                .read_to_string(&mut stderr_string)
-                .await
-                .unwrap_or_default();
-            let stderr_string_trimmed = stderr_string.trim();
-            if !stderr_string_trimmed.is_empty() {
-                events.emit(Event::Log(LogEvent {
-                    level: ferron_observability::LogLevel::Warn,
-                    message: format!("There were FastCGI errors: {stderr_string_trimmed}"),
-                    summary: "FastCGI errors on stderr".into(),
-                    target: "ferron-http-fcgi",
-                    attributes: vec![(
-                        "error.message",
-                        LogAttributeValue::String(stderr_string_trimmed.to_string()),
-                    )],
-                    trace_context: None,
-                }));
-                events.emit(Event::Metric(MetricEvent {
-                    name: "ferron.fcgi.stderr_errors",
-                    attributes: vec![],
-                    ty: MetricType::Counter,
-                    value: MetricValue::U64(1),
-                    unit: Some("{error}"),
-                    description: Some(
-                        "Number of FastCGI requests that produced non-empty stderr output.",
-                    ),
-                    trace_context: None,
-                }));
-            }
-        });
-
-        if !config.keepalive {
-            conn_item.inner_mut().take();
-        }
-
-        let (parts, body) = response.into_parts();
-        let response = Response::from_parts(
-            parts,
-            TrackedBody::new(SendWrapBody::new(body), conn_item).boxed_unsync(),
-        );
-
-        // FastCGI response
-        let status_code = response.status().as_u16();
-        ctx.res = Some(HttpResponse::Custom(response));
-
-        let upstream_duration = request_start.elapsed().as_secs_f64();
-        ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.fcgi.upstream.duration",
-            attributes: vec![(
-                "ferron.fcgi.backend_url",
-                MetricAttributeValue::String(scgi_to_fixed.to_string()),
-            )],
-            ty: MetricType::Histogram(None),
-            value: MetricValue::F64(upstream_duration),
-            unit: Some("s"),
-            description: Some("Duration of FastCGI upstream request processing."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-        }));
-        ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.fcgi.requests",
-            attributes: vec![],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
-            unit: Some("{request}"),
-            description: Some("Number of FastCGI requests processed."),
-            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-        }));
-
-        ctx.get_span_attributes().insert(
-            "http.response.status_code",
-            TraceAttributeValue::I64(status_code as i64),
-        );
-        ctx.get_span_attributes().insert(
-            "ferron.fcgi.backend_url",
-            TraceAttributeValue::String(scgi_to_fixed.to_string()),
-        );
-        custom_access_log_fields(ctx).insert(
-            "ferron.fcgi.backend_url".into(),
-            CustomAccessLogField::String(scgi_to_fixed.to_string()),
-        );
-
-        Ok(false)
+        execute(&self.client, ctx, request, env_builder, backend).await
     }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for FcgiPassStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "fcgi_pass"
     }
 
@@ -347,7 +133,7 @@ impl Stage<HttpContext> for FcgiPassStage {
         let configs = FcgiConfiguration::from_http_ctx(ctx);
         if configs.is_empty() {
             return Ok(true);
-        };
+        }
         for config in configs {
             if !self.run_once(ctx, config).await? {
                 return Ok(false);

@@ -12,7 +12,11 @@ use ferron_http::HttpContext;
   }
 */
 
-pub struct FcgiConfiguration {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FcgiConfiguration {
     pub extensions: HashSet<String>,
     pub backend_server: String,
     pub environment: HashMap<String, String>,
@@ -34,7 +38,7 @@ impl FcgiConfiguration {
             return None;
         }
         let Some(cgi_children) = cgi_config.children.as_ref() else {
-            return Some(FcgiConfiguration {
+            return Some(Self {
                 extensions: if is_fcgi_php {
                     HashSet::from([".php".into()])
                 } else {
@@ -57,9 +61,10 @@ impl FcgiConfiguration {
         let mut local_limit = None;
         if let Some(limit_entries) = cgi_children.directives.get("limit") {
             if let Some(entry) = limit_entries.first() {
-                if entry.args.len() == 1 {
-                    if let Some(limit) = entry.args[0].as_number() {
-                        local_limit = Some(limit as usize);
+                if let [limit_arg] = entry.args.as_slice() {
+                    if let Some(limit) = limit_arg.as_number() {
+                        // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+                        local_limit = Some(usize::try_from(limit).unwrap_or(usize::MAX));
                     }
                 }
             }
@@ -100,11 +105,11 @@ impl FcgiConfiguration {
                 .directives
                 .get("pass")
                 .and_then(|e| e.first())
-                .is_none_or(|e| e.get_flag())
+                .is_none_or(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
         };
         let keepalive = cgi_children.get_flag("keepalive");
 
-        Some(FcgiConfiguration {
+        Some(Self {
             extensions,
             backend_server: backend_server?,
             environment,
@@ -114,7 +119,7 @@ impl FcgiConfiguration {
         })
     }
 
-    pub fn from_http_ctx(ctx: &HttpContext) -> Vec<Self> {
+    pub(crate) fn from_http_ctx(ctx: &HttpContext) -> Vec<Self> {
         let mut result = Vec::new();
         for entry in ctx.configuration.get_entries("fcgi_php", false) {
             if let Some(config) = Self::from_config_entry(entry, true, ctx) {

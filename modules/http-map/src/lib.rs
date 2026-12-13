@@ -3,6 +3,8 @@
 //! Provides the `map` directive for creating variables whose values depend
 //! on values of other variables.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod validator;
 
@@ -77,7 +79,7 @@ struct MapStage;
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for MapStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "map"
     }
 

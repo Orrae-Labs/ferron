@@ -142,35 +142,35 @@ enum Compression {
 
 impl Compression {
     #[inline]
-    fn header_value(self) -> Option<&'static str> {
+    const fn header_value(self) -> Option<&'static str> {
         match self {
-            Compression::Gzip => Some("gzip"),
-            Compression::Brotli => Some("br"),
-            Compression::Deflate => Some("deflate"),
-            Compression::Zstd => Some("zstd"),
-            Compression::Identity => None,
+            Self::Gzip => Some("gzip"),
+            Self::Brotli => Some("br"),
+            Self::Deflate => Some("deflate"),
+            Self::Zstd => Some("zstd"),
+            Self::Identity => None,
         }
     }
 
     #[inline]
-    fn etag_suffix(self) -> Option<&'static str> {
+    const fn etag_suffix(self) -> Option<&'static str> {
         match self {
-            Compression::Gzip => Some("-dynamic-gzip"),
-            Compression::Brotli => Some("-dynamic-br"),
-            Compression::Deflate => Some("-dynamic-deflate"),
-            Compression::Zstd => Some("-dynamic-zstd"),
-            Compression::Identity => None,
+            Self::Gzip => Some("-dynamic-gzip"),
+            Self::Brotli => Some("-dynamic-br"),
+            Self::Deflate => Some("-dynamic-deflate"),
+            Self::Zstd => Some("-dynamic-zstd"),
+            Self::Identity => None,
         }
     }
 
     #[inline]
     fn from_header_value(value: &str) -> Option<Self> {
         match value {
-            "br" => Some(Compression::Brotli),
-            "zstd" => Some(Compression::Zstd),
-            "gzip" => Some(Compression::Gzip),
-            "deflate" => Some(Compression::Deflate),
-            "identity" => Some(Compression::Identity),
+            "br" => Some(Self::Brotli),
+            "zstd" => Some(Self::Zstd),
+            "gzip" => Some(Self::Gzip),
+            "deflate" => Some(Self::Deflate),
+            "identity" => Some(Self::Identity),
             _ => None,
         }
     }
@@ -192,7 +192,7 @@ struct RevalidatedTag {
 }
 
 /// State captured during `run()` and used in `run_inverse()`.
-pub(crate) struct CapturedState {
+struct CapturedState {
     pub(crate) accept_encoding: Option<String>,
     pub(crate) user_agent: Option<String>,
     /// The tags `run()` mapped back in `If-None-Match`, so a 304 can carry
@@ -211,8 +211,12 @@ impl typemap_rev::TypeMapKey for CapturedStateKey {
 ///
 /// This stage compresses response bodies on-the-fly based on the client's
 /// `Accept-Encoding` header. It runs after response-generating stages
-/// (static_file, reverse_proxy) and before header application stages.
-pub struct DynamicCompressionStage {
+/// (`static_file`, `reverse_proxy`) and before header application stages.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DynamicCompressionStage {
     /// Dictionaries from the current configuration (`compression_dictionary`).
     dictionaries: SharedDictionaries,
 }
@@ -223,9 +227,69 @@ impl DynamicCompressionStage {
     }
 }
 
+/// Restores the compressed entity tag on a 304, so the client keeps the
+/// representation it cached.
+fn not_modified_response<B>(
+    mut response: http::Response<B>,
+    state: CapturedState,
+) -> http::Response<B> {
+    let negotiated_on = if state.dictionaries.is_some() {
+        NegotiatedOn::Dictionary
+    } else {
+        NegotiatedOn::AcceptEncoding
+    };
+    // The suffix a 200 would have had. A 304 without
+    // `Access-Control-Allow-Origin` fails the RFC 9842 section
+    // 9.3.3 check of a cross-origin cors request, as a 200 would.
+    let delta_suffix = state.dictionaries.and_then(|dictionaries| {
+        match dictionaries.delta(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN)) {
+            DeltaDecision::Delta(delta) => Some(delta_etag_suffix(&delta)),
+            DeltaDecision::NoOffer | DeltaDecision::Skip(_) => None,
+        }
+    });
+    let preferred = delta_suffix
+        .as_deref()
+        .or_else(|| determine_compression(state.accept_encoding.as_deref()).etag_suffix());
+    restore_revalidated_tag(
+        response.headers_mut(),
+        &state.revalidated,
+        preferred,
+        negotiated_on,
+    );
+    response
+}
+
+/// Responses that must go out without a content coding.
+fn leaves_unencoded<B>(response: &http::Response<B>, user_agent: Option<&str>) -> bool {
+    // A 206 body is a byte range of the unencoded representation, and its
+    // `Content-Range` counts those bytes. Encoding it would leave offsets
+    // that match no representation the client can combine.
+    if response.status() == http::StatusCode::PARTIAL_CONTENT {
+        return true;
+    }
+
+    // RFC 9111 section 5.2.2.6: an intermediary must not transform the
+    // content of a response marked `no-transform`, and adding a content
+    // coding is such a transformation (RFC 9110 section 7.7). That covers
+    // both the dictionary delta and the plain codings.
+    if has_no_transform(response.headers()) {
+        return true;
+    }
+
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split_once(';').map_or(v, |s| s.0).trim());
+
+    let is_compressible = content_type.is_none_or(|t| !NON_COMPRESSIBLE_MIME_TYPES.contains(t));
+
+    !is_compressible || has_broken_compression(user_agent.unwrap_or(""), content_type)
+}
+
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for DynamicCompressionStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "dynamic_compression"
     }
 
@@ -300,100 +364,34 @@ impl Stage<HttpContext> for DynamicCompressionStage {
 
     #[inline]
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        let state = match ctx.extensions.remove::<CapturedStateKey>() {
-            Some(s) => s,
-            None => return Ok(()),
-        };
-
-        let response = match ctx.res {
-            Some(HttpResponse::Custom(_)) => {
-                // Take the response out temporarily
-                let response = ctx.res.take();
-                match response {
-                    Some(HttpResponse::Custom(resp)) => resp,
-                    _ => unreachable!(),
-                }
-            }
-            _ => return Ok(()),
-        };
-
-        // Check if response is already encoded
-        if response.headers().contains_key(header::CONTENT_ENCODING) {
-            ctx.res = Some(HttpResponse::Custom(response));
+        let Some(state) = ctx.extensions.remove::<CapturedStateKey>() else {
             return Ok(());
-        }
+        };
 
-        // 101 Switching Protocols mean HTTP upgrade
-        // (for example, WebSocket) and should not be compressed
-        if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+        // Take the response out temporarily; anything but a custom response is left alone.
+        let response = match ctx.res.take() {
+            Some(HttpResponse::Custom(resp)) => resp,
+            other => {
+                ctx.res = other;
+                return Ok(());
+            }
+        };
+
+        // Already encoded, or an HTTP upgrade (101, e.g. WebSocket): leave as is.
+        if response.headers().contains_key(header::CONTENT_ENCODING)
+            || response.status() == http::StatusCode::SWITCHING_PROTOCOLS
+        {
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
         }
 
         // 304 means HTTP response is cached, and should not be compressed either
         if response.status() == http::StatusCode::NOT_MODIFIED {
-            let mut response = response;
-            let negotiated_on = if state.dictionaries.is_some() {
-                NegotiatedOn::Dictionary
-            } else {
-                NegotiatedOn::AcceptEncoding
-            };
-            // The suffix a 200 would have had. A 304 without
-            // `Access-Control-Allow-Origin` fails the RFC 9842 section
-            // 9.3.3 check of a cross-origin cors request, as a 200 would.
-            let delta_suffix = state.dictionaries.and_then(|dictionaries| {
-                match dictionaries
-                    .delta(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN))
-                {
-                    DeltaDecision::Delta(delta) => Some(delta_etag_suffix(&delta)),
-                    DeltaDecision::NoOffer | DeltaDecision::Skip(_) => None,
-                }
-            });
-            let preferred = delta_suffix
-                .as_deref()
-                .or_else(|| determine_compression(state.accept_encoding.as_deref()).etag_suffix());
-            restore_revalidated_tag(
-                response.headers_mut(),
-                &state.revalidated,
-                preferred,
-                negotiated_on,
-            );
-            ctx.res = Some(HttpResponse::Custom(response));
+            ctx.res = Some(HttpResponse::Custom(not_modified_response(response, state)));
             return Ok(());
         }
 
-        // A 206 body is a byte range of the unencoded representation, and its
-        // `Content-Range` counts those bytes. Encoding it would leave offsets
-        // that match no representation the client can combine.
-        if response.status() == http::StatusCode::PARTIAL_CONTENT {
-            ctx.res = Some(HttpResponse::Custom(response));
-            return Ok(());
-        }
-
-        // RFC 9111 section 5.2.2.6: an intermediary must not transform the
-        // content of a response marked `no-transform`, and adding a content
-        // coding is such a transformation (RFC 9110 section 7.7). That covers
-        // both the dictionary delta and the plain codings.
-        if has_no_transform(response.headers()) {
-            ctx.res = Some(HttpResponse::Custom(response));
-            return Ok(());
-        }
-
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.split_once(';').map_or(v, |s| s.0).trim());
-
-        let is_compressible = content_type.is_none_or(|t| !NON_COMPRESSIBLE_MIME_TYPES.contains(t));
-
-        if !is_compressible {
-            ctx.res = Some(HttpResponse::Custom(response));
-            return Ok(());
-        }
-
-        let user_agent = state.user_agent.as_deref().unwrap_or("");
-        if has_broken_compression(user_agent, content_type) {
+        if leaves_unencoded(&response, state.user_agent.as_deref()) {
             ctx.res = Some(HttpResponse::Custom(response));
             return Ok(());
         }
@@ -772,7 +770,7 @@ fn has_broken_compression(user_agent: &str, content_type: Option<&str>) -> bool 
         let first_char = stripped.chars().next();
         if matches!(first_char, Some('0')) {
             let second_char = stripped.chars().nth(1);
-            let is_broken = matches!(second_char, Some('6') | Some('7') | Some('8'));
+            let is_broken = matches!(second_char, Some('6' | '7' | '8'));
             if is_broken {
                 return true;
             }
@@ -865,7 +863,7 @@ fn compress_body(
 
 macro_rules! compress {
     ($fn_name:ident, $compression:expr) => {
-        pub fn $fn_name(
+        fn $fn_name(
             body: UnsyncBoxBody<Bytes, std::io::Error>,
         ) -> UnsyncBoxBody<Bytes, std::io::Error> {
             let stream = BodyStream::new(body);

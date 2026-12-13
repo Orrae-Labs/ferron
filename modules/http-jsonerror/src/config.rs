@@ -4,7 +4,11 @@ use ferron_core::config::layer::LayeredConfiguration;
 
 /// Output format for JSON error responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum JsonErrorFormat {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum JsonErrorFormat {
     /// RFC 9457 `application/problem+json` with `type`, `title`, `status`, `detail` fields.
     #[default]
     Problem,
@@ -13,7 +17,11 @@ pub enum JsonErrorFormat {
 }
 
 /// Parsed configuration for the `json_errors` directive.
-pub struct JsonErrorConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct JsonErrorConfig {
     /// Whether JSON error responses are enabled.
     pub enabled: bool,
     /// Output format (RFC 9457 problem details or simple JSON).
@@ -38,7 +46,7 @@ impl Default for JsonErrorConfig {
 
 impl JsonErrorConfig {
     /// Parse `json_errors` configuration from the layered configuration.
-    pub fn from_config(config: &LayeredConfiguration) -> Self {
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let mut result = Self::default();
 
         let entries = config.get_entries("json_errors", true);
@@ -47,22 +55,23 @@ impl JsonErrorConfig {
             result.enabled = entry.get_flag();
 
             if let Some(children) = &entry.children {
-                if let Some(val) = children.get_value("format").and_then(|v| v.as_str()) {
-                    match val {
+                if let Some(format) = children.get_value("format").and_then(|v| v.as_str()) {
+                    match format {
                         "problem" => result.format = JsonErrorFormat::Problem,
                         "simple" => result.format = JsonErrorFormat::Simple,
                         _ => {}
                     }
                 }
 
-                if let Some(val) = children.get_value("type_uri").and_then(|v| v.as_str()) {
-                    result.type_uri = val.to_string();
+                if let Some(type_uri) = children.get_value("type_uri").and_then(|v| v.as_str()) {
+                    result.type_uri = type_uri.to_string();
                 }
 
-                if let Some(val) = children.get_value("trace_id") {
-                    if let Some(b) = val.as_boolean() {
-                        result.trace_id = b;
-                    }
+                if let Some(trace_id) = children
+                    .get_value("trace_id")
+                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
+                {
+                    result.trace_id = trace_id;
                 }
             }
         }

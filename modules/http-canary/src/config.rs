@@ -5,9 +5,13 @@ use std::time::Duration;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::ServerConfigurationDirectiveEntry;
 
-/// SameSite attribute mode for the canary affinity cookie.
+/// `SameSite` attribute mode for the canary affinity cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SameSiteMode {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum SameSiteMode {
     Strict,
     #[default]
     Lax,
@@ -17,11 +21,11 @@ pub enum SameSiteMode {
 impl SameSiteMode {
     /// Return the string representation for the `Set-Cookie` header.
     #[inline]
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            SameSiteMode::Strict => "Strict",
-            SameSiteMode::Lax => "Lax",
-            SameSiteMode::None => "None",
+            Self::Strict => "Strict",
+            Self::Lax => "Lax",
+            Self::None => "None",
         }
     }
 }
@@ -33,7 +37,11 @@ impl SameSiteMode {
 /// a browser restart. Every attribute can be overridden through the `cookie`
 /// block inside a `canary` directive.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CookieConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CookieConfig {
     /// Cookie TTL (`None` = browser-session cookie).
     pub ttl: Option<Duration>,
     /// Cookie path.
@@ -44,7 +52,7 @@ pub struct CookieConfig {
     pub secure: bool,
     /// Whether to set the `HttpOnly` flag.
     pub httponly: bool,
-    /// SameSite attribute.
+    /// `SameSite` attribute.
     pub samesite: SameSiteMode,
 }
 
@@ -52,7 +60,7 @@ impl Default for CookieConfig {
     #[inline]
     fn default() -> Self {
         Self {
-            ttl: Some(Duration::from_secs(7 * 24 * 3600)),
+            ttl: Some(Duration::from_hours(168)),
             path: "/".to_string(),
             domain: None,
             secure: false,
@@ -64,7 +72,11 @@ impl Default for CookieConfig {
 
 /// Affinity source for canary variant selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CanaryAffinity {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum CanaryAffinity {
     /// Hash the client IP address.
     Ip,
     /// Hash the value of the named request cookie.
@@ -77,14 +89,22 @@ pub enum CanaryAffinity {
 
 /// A canary variant with its configured weight.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CanaryVariant {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CanaryVariant {
     pub name: String,
     pub weight: u32,
 }
 
 /// Parsed `canary` directive.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CanaryConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CanaryConfig {
     /// The canary name (e.g. `ab_test`).
     pub name: String,
     /// Where the sticky key comes from.
@@ -102,7 +122,7 @@ pub struct CanaryConfig {
 ///
 /// Returns `None` when the entry is malformed; the configuration validator
 /// reports such configurations at load time.
-pub fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<CanaryConfig> {
+fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<CanaryConfig> {
     let name = entry.args.first()?.as_str()?.to_string();
     let block = entry.children.as_ref()?;
 
@@ -110,8 +130,8 @@ pub fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<C
     if let Some(affinity_entries) = block.directives.get("affinity") {
         if let Some(affinity_entry) = affinity_entries.first() {
             if let Some(keyword) = affinity_entry.args.first().and_then(|a| a.as_str()) {
+                // `ip` is the default affinity; unknown keywords keep it too.
                 match keyword {
-                    "ip" => {}
                     "cookie" | "header" | "hash" => {
                         if let Some(value) = affinity_entry.args.get(1).and_then(|a| a.as_str()) {
                             affinity = match keyword {
@@ -133,7 +153,11 @@ pub fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<C
             let Some(variant_name) = variant_entry.args.first().and_then(|a| a.as_str()) else {
                 continue;
             };
-            let Some(weight) = variant_entry.args.get(1).and_then(|a| a.as_number()) else {
+            let Some(weight) = variant_entry
+                .args
+                .get(1)
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            else {
                 continue;
             };
             if weight < 1 {
@@ -141,7 +165,8 @@ pub fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<C
             }
             variants.push(CanaryVariant {
                 name: variant_name.to_string(),
-                weight: weight as u32,
+                // Weights above `u32::MAX` saturate.
+                weight: u32::try_from(weight).unwrap_or(u32::MAX),
             });
         }
     }
@@ -150,8 +175,7 @@ pub fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<C
         .directives
         .get("set_cookie")
         .and_then(|entries| entries.first())
-        .map(|entry| entry.get_flag())
-        .unwrap_or(false);
+        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
     let cookie = parse_cookie_config(block);
 
@@ -186,18 +210,22 @@ fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) ->
             };
             match key.as_str() {
                 "ttl" => {
-                    if let Some(val) = entry.args.first().and_then(|v| v.as_duration()) {
-                        cookie.ttl = Some(val);
+                    if let Some(ttl) = entry
+                        .args
+                        .first()
+                        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+                    {
+                        cookie.ttl = Some(ttl);
                     }
                 }
                 "path" => {
-                    if let Some(val) = entry.args.first().and_then(|v| v.as_str()) {
-                        cookie.path = val.to_string();
+                    if let Some(path) = entry.args.first().and_then(|v| v.as_str()) {
+                        cookie.path = path.to_string();
                     }
                 }
                 "domain" => {
-                    if let Some(val) = entry.args.first().and_then(|v| v.as_str()) {
-                        cookie.domain = Some(val.to_string());
+                    if let Some(domain) = entry.args.first().and_then(|v| v.as_str()) {
+                        cookie.domain = Some(domain.to_string());
                     }
                 }
                 "secure" => {
@@ -207,11 +235,11 @@ fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) ->
                     cookie.httponly = entry.get_flag();
                 }
                 "samesite" => {
-                    if let Some(val) = entry.args.first().and_then(|v| v.as_str()) {
-                        cookie.samesite = match val.to_lowercase().as_str() {
+                    if let Some(samesite) = entry.args.first().and_then(|v| v.as_str()) {
+                        cookie.samesite = match samesite.to_lowercase().as_str() {
                             "strict" => SameSiteMode::Strict,
-                            "lax" => SameSiteMode::Lax,
                             "none" => SameSiteMode::None,
+                            // `lax` and unknown values
                             _ => SameSiteMode::Lax,
                         };
                     }
@@ -225,7 +253,11 @@ fn parse_cookie_config(block: &ferron_core::config::ServerConfigurationBlock) ->
 }
 
 /// Parse all `canary` directives from the layered configuration.
-pub fn parse_canary_config(config: &LayeredConfiguration) -> Vec<CanaryConfig> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_canary_config(config: &LayeredConfiguration) -> Vec<CanaryConfig> {
     config
         .get_entries("canary", true)
         .into_iter()

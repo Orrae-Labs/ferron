@@ -11,7 +11,11 @@ use rustc_hash::FxBuildHasher;
 
 /// Configuration for brute-force protection.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub struct BruteForceConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BruteForceConfig {
     /// Whether brute-force protection is enabled.
     pub enabled: bool,
     /// Maximum failed attempts allowed within the window before lockout.
@@ -23,9 +27,9 @@ pub struct BruteForceConfig {
 }
 
 impl BruteForceConfig {
-    pub const DEFAULT_MAX_ATTEMPTS: usize = 5;
-    pub const DEFAULT_LOCKOUT_DURATION_SECS: u64 = 900; // 15 minutes
-    pub const DEFAULT_WINDOW_SECS: u64 = 300; // 5 minutes
+    const DEFAULT_MAX_ATTEMPTS: usize = 5;
+    const DEFAULT_LOCKOUT_DURATION_SECS: u64 = 900; // 15 minutes
+    const DEFAULT_WINDOW_SECS: u64 = 300; // 5 minutes
 }
 
 impl Default for BruteForceConfig {
@@ -49,7 +53,7 @@ struct AttemptTracker {
 }
 
 impl AttemptTracker {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             attempts: Vec::new(),
             locked_until: None,
@@ -58,17 +62,16 @@ impl AttemptTracker {
 
     /// Prune attempts outside the current window.
     fn prune_attempts(&mut self, window: Duration) {
-        let cutoff = Instant::now().checked_sub(window).unwrap_or(Instant::now());
+        let cutoff = Instant::now()
+            .checked_sub(window)
+            .unwrap_or_else(Instant::now);
         self.attempts.retain(|&t| t >= cutoff);
     }
 
     /// Check if the IP is currently locked out.
     fn is_locked(&self) -> bool {
-        if let Some(until) = self.locked_until {
-            Instant::now() < until
-        } else {
-            false
-        }
+        self.locked_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Returns the duration to wait before retrying, if the IP is locked.
@@ -99,7 +102,9 @@ impl AttemptTracker {
     /// given time window. Used to decide whether the entry is still needed
     /// during eviction.
     fn has_recent_attempt(&self, window: Duration) -> bool {
-        let cutoff = Instant::now().checked_sub(window).unwrap_or(Instant::now());
+        let cutoff = Instant::now()
+            .checked_sub(window)
+            .unwrap_or_else(Instant::now);
         // Optimization: instead of iterating, check the last attempt directly.
         // since the last attempt is the most recent anyway
         self.attempts.last().is_some_and(|&t| t >= cutoff)
@@ -110,7 +115,11 @@ impl AttemptTracker {
 ///
 /// Manages per-username attempt tracking with automatic lockout and TTL-based
 /// eviction to prevent unbounded memory growth.
-pub struct BruteForceEngine {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BruteForceEngine {
     /// Per-username attempt trackers.
     trackers: DashMap<IpAddr, AttemptTracker, FxBuildHasher>,
     /// Configuration for this engine.
@@ -119,7 +128,7 @@ pub struct BruteForceEngine {
 
 impl BruteForceEngine {
     /// Create a new brute-force engine with the given configuration.
-    pub fn new(config: BruteForceConfig) -> Self {
+    pub(crate) fn new(config: BruteForceConfig) -> Self {
         Self {
             trackers: DashMap::with_hasher(FxBuildHasher),
             config,
@@ -130,40 +139,36 @@ impl BruteForceEngine {
     ///
     /// Returns `None` if brute-force protection is not enabled, the IP is not locked
     /// or the lockout has been expired.
-    pub fn retry_after(&self, ip: IpAddr) -> Option<Duration> {
+    pub(crate) fn retry_after(&self, ip: IpAddr) -> Option<Duration> {
         if !self.config.enabled {
             return None;
         }
 
         let ip = ip.to_canonical();
-        let tracker = if let Some(tracker) = self.trackers.get(&ip) {
-            tracker
-        } else {
+        let tracker = self.trackers.get(&ip).unwrap_or_else(|| {
             self.trackers
                 .entry(ip)
                 .or_insert_with(AttemptTracker::new)
                 .downgrade()
-        };
+        });
         tracker.retry_after()
     }
 
     /// Check if an IP address is currently locked out.
     ///
     /// Returns `true` if the IP address is locked and should be rejected immediately.
-    pub fn is_locked(&self, ip: IpAddr) -> bool {
+    pub(crate) fn is_locked(&self, ip: IpAddr) -> bool {
         if !self.config.enabled {
             return false;
         }
 
         let ip = ip.to_canonical();
-        let tracker = if let Some(tracker) = self.trackers.get(&ip) {
-            tracker
-        } else {
+        let tracker = self.trackers.get(&ip).unwrap_or_else(|| {
             self.trackers
                 .entry(ip)
                 .or_insert_with(AttemptTracker::new)
                 .downgrade()
-        };
+        });
         if tracker.is_locked() {
             return true;
         }
@@ -181,7 +186,7 @@ impl BruteForceEngine {
     /// Record a failed authentication attempt for an IP.
     ///
     /// Returns `true` if the IP is now locked out.
-    pub fn record_failure(&self, ip: IpAddr) -> bool {
+    pub(crate) fn record_failure(&self, ip: IpAddr) -> bool {
         if !self.config.enabled {
             return false;
         }

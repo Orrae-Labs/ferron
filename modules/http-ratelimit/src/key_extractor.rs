@@ -25,21 +25,18 @@ impl KeyExtractor {
     /// - `"remote_address"` -> `RemoteAddress`
     /// - `"uri"` -> `Uri`
     /// - `"request.header.X-Api-Key"` -> `Header("X-Api-Key")`
-    pub fn from_str(s: &str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "remote_address" => Some(Self::RemoteAddress),
             "uri" => Some(Self::Uri),
-            _ => {
-                if let Some(header_name) = s.strip_prefix("request.header.") {
-                    if header_name.is_empty() {
-                        None
-                    } else {
-                        Some(Self::Header(header_name.to_string()))
-                    }
-                } else {
+            _ => s.strip_prefix("request.header.").and_then(|header_name| {
+                if header_name.is_empty() {
                     None
+                } else {
+                    Some(Self::Header(header_name.to_string()))
                 }
-            }
+            }),
         }
     }
 
@@ -48,16 +45,16 @@ impl KeyExtractor {
     /// Returns `None` if the key cannot be extracted (e.g., header not present).
     pub fn extract(&self, ctx: &HttpContext) -> Option<String> {
         match self {
-            KeyExtractor::RemoteAddress => ctx.remote_address.map(|a| a.ip().to_string()),
-            KeyExtractor::Uri => match &ctx.routing_uri {
-                Some(uri) => Some(uri.path().to_string()),
-                None => ctx.req.as_ref().map(|r| r.uri().path().to_string()),
-            },
-            KeyExtractor::Header(name) => ctx.req.as_ref().and_then(|r| {
+            Self::RemoteAddress => ctx.remote_address.map(|a| a.ip().to_string()),
+            Self::Uri => ctx.routing_uri.as_ref().map_or_else(
+                || ctx.req.as_ref().map(|r| r.uri().path().to_string()),
+                |uri| Some(uri.path().to_string()),
+            ),
+            Self::Header(name) => ctx.req.as_ref().and_then(|r| {
                 r.headers()
                     .get(name.as_str())
                     .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
             }),
         }
     }

@@ -33,7 +33,8 @@ pub enum BackendType {
 
 impl BackendType {
     /// Parse from a `type` directive value.
-    pub fn from_str(s: &str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "memory" => Some(Self::Memory),
             "redis" | "valkey" => Some(Self::Redis),
@@ -42,10 +43,11 @@ impl BackendType {
     }
 
     /// Stable label for metrics and fingerprints.
-    pub fn label(&self) -> &'static str {
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
         match self {
-            BackendType::Memory => "memory",
-            BackendType::Redis => "redis",
+            Self::Memory => "memory",
+            Self::Redis => "redis",
         }
     }
 }
@@ -55,7 +57,7 @@ impl BackendType {
 /// The block is a sibling of `rate_limit` (not nested inside it) and is
 /// inherited like other directives: a host/location without its own
 /// `rate_limit_backend` block inherits the global one. Absent entirely means memory.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendConfig {
     /// Selected backend type.
     pub backend_type: BackendType,
@@ -83,11 +85,12 @@ impl Default for BackendConfig {
 
 impl BackendConfig {
     /// Default Redis key prefix.
-    pub const DEFAULT_KEY_PREFIX: &'static str = "ferron:rl:";
+    const DEFAULT_KEY_PREFIX: &'static str = "ferron:rl:";
     /// Default Redis timeout in milliseconds.
-    pub const DEFAULT_TIMEOUT_MS: u64 = 200;
+    const DEFAULT_TIMEOUT_MS: u64 = 200;
 
     /// Stable fingerprint for engine cache keys.
+    #[must_use]
     pub fn fingerprint(&self) -> String {
         match self.backend_type {
             BackendType::Memory => "backend:memory".to_string(),
@@ -106,6 +109,7 @@ impl BackendConfig {
 ///
 /// Uses the highest-priority `rate_limit_backend` entry (host/location overrides
 /// global). Returns the default memory config when no block exists.
+#[must_use]
 pub fn parse_backend_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> BackendConfig {
@@ -123,7 +127,7 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
     let backend_type = block
         .get_value("type")
         .and_then(|v| v.as_str())
-        .and_then(BackendType::from_str)
+        .and_then(BackendType::parse)
         .unwrap_or_default();
 
     let url = block
@@ -170,10 +174,10 @@ fn parse_timeout_value(
     value: &ferron_core::config::ServerConfigurationValue,
 ) -> Option<std::time::Duration> {
     if let Some(millis) = value.as_number() {
-        if millis < 0 {
-            return None;
-        }
-        return Some(std::time::Duration::from_millis(millis as u64));
+        // A negative number of milliseconds is invalid.
+        return u64::try_from(millis)
+            .ok()
+            .map(std::time::Duration::from_millis);
     }
     // Floats and duration strings fall through to the shared parser
     // (float = seconds, string = e.g. "2s").
@@ -206,27 +210,29 @@ pub struct RateLimitConfig {
 
 impl RateLimitZoneId {
     /// Return a stable string label for use in metric attributes.
-    pub fn label(&self) -> &str {
+    #[must_use]
+    pub const fn label(&self) -> &str {
         match self {
-            RateLimitZoneId::Global => "global",
-            RateLimitZoneId::Named(name) => name.as_str(),
-            RateLimitZoneId::Host(host) => host.as_str(),
+            Self::Global => "global",
+            Self::Named(name) => name.as_str(),
+            Self::Host(host) => host.as_str(),
         }
     }
 }
 
 impl RateLimitConfig {
     /// Default values for rate limit configuration.
-    pub const DEFAULT_BURST: u64 = 0;
-    pub const DEFAULT_DENY_STATUS: u16 = 429;
-    pub const DEFAULT_BUCKET_TTL_SECS: u64 = 600; // 10 minutes
-    pub const DEFAULT_MAX_BUCKETS: usize = 100_000;
+    const DEFAULT_BURST: u64 = 0;
+    const DEFAULT_DENY_STATUS: u16 = 429;
+    const DEFAULT_BUCKET_TTL_SECS: u64 = 600; // 10 minutes
+    const DEFAULT_MAX_BUCKETS: usize = 100_000;
 }
 
 /// Parse all `rate_limit` directives from the layered configuration.
 ///
 /// Each `rate_limit { ... }` block becomes a `RateLimitConfig`.
 /// If no `rate_limit` blocks are present, returns an empty vec.
+#[must_use]
 pub fn parse_rate_limit_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> Vec<RateLimitConfig> {
@@ -253,38 +259,41 @@ fn parse_rate_limit_block(block: &ServerConfigurationBlock) -> Option<RateLimitC
     // `rate` is required
     let rate = block
         .get_value("rate")
-        .and_then(|v| v.as_number())
-        .filter(|&n| n > 0)? as u64;
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .filter(|&n| n > 0)
+        .and_then(|n| u64::try_from(n).ok())?;
 
     let burst = block
         .get_value("burst")
-        .and_then(|v| v.as_number())
-        .filter(|&n| n >= 0)
-        .unwrap_or(RateLimitConfig::DEFAULT_BURST as i64) as u64;
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(RateLimitConfig::DEFAULT_BURST);
 
     let key_str = block
         .get_value("key")
         .and_then(|v| v.as_str())
         .unwrap_or("remote_address");
 
-    let key = KeyExtractor::from_str(key_str).unwrap_or(KeyExtractor::RemoteAddress);
+    let key = KeyExtractor::parse(key_str).unwrap_or(KeyExtractor::RemoteAddress);
 
     let deny_status = block
         .get_value("deny_status")
-        .and_then(|v| v.as_number())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| (100..=599).contains(&n))
-        .unwrap_or(RateLimitConfig::DEFAULT_DENY_STATUS as i64) as u16;
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or(RateLimitConfig::DEFAULT_DENY_STATUS);
 
     let bucket_ttl_secs = block
         .get_value("bucket_ttl")
-        .and_then(|v| v.as_duration())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map_or(RateLimitConfig::DEFAULT_BUCKET_TTL_SECS, |d| d.as_secs());
 
     let max_buckets = block
         .get_value("max_buckets")
-        .and_then(|v| v.as_number())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
-        .unwrap_or(RateLimitConfig::DEFAULT_MAX_BUCKETS as i64) as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(RateLimitConfig::DEFAULT_MAX_BUCKETS);
 
     let throttle = block.get_flag("throttle");
 
@@ -305,11 +314,11 @@ fn parse_rate_limit_block(block: &ServerConfigurationBlock) -> Option<RateLimitC
 /// Parse the `zone` directive from a host-level `rate_limit` block.
 ///
 /// Returns `Some(name)` if the block contains `zone "name"`, or `None` otherwise.
-pub fn parse_zone_name(block: &ServerConfigurationBlock) -> Option<String> {
+fn parse_zone_name(block: &ServerConfigurationBlock) -> Option<String> {
     block
         .get_value("zone")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
 }
 
 /// Check if a global `rate_limit` block exists without zone definitions.
@@ -317,7 +326,7 @@ pub fn parse_zone_name(block: &ServerConfigurationBlock) -> Option<String> {
 /// Returns `true` if the global (first) layer has a `rate_limit` block
 /// that does NOT contain any `zone` directives, meaning all hosts share
 /// a global zone by default.
-pub fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfiguration) -> bool {
+fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfiguration) -> bool {
     // Only check the global layer (first layer), not host layers
     if let Some(global_layer) = configuration.layers.first() {
         if let Some(entries) = global_layer.directives.get("rate_limit") {
@@ -337,7 +346,7 @@ pub fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfig
 ///
 /// Returns `true` if the host-level configuration has a `rate_limit` block
 /// without a `zone` directive, meaning the host opts out of the global zone.
-pub fn has_own_rate_limit_block(
+fn has_own_rate_limit_block(
     configuration: &ferron_core::config::layer::LayeredConfiguration,
 ) -> bool {
     // get_entries with inherit=false returns entries from the most recent layer
@@ -368,6 +377,7 @@ pub fn has_own_rate_limit_block(
 /// 2. Host has its own `rate_limit` block (without zone) -> `Host(hostname)` (opt-out)
 /// 3. Global `rate_limit` block without zone definitions -> `Global`
 /// 4. Fallback -> `Host(hostname)`
+#[must_use]
 pub fn resolve_zone_id(
     configuration: &ferron_core::config::layer::LayeredConfiguration,
     hostname: &Option<String>,

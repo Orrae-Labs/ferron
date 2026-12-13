@@ -1,4 +1,4 @@
-//! HTTP client and connection pooling for FastCGI.
+//! HTTP client and connection pooling for `FastCGI`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use tokio::sync::RwLock;
 use crate::util::ConnectedSocket;
 use crate::{ConnpoolItem, ProxyBody};
 
-/// FastCGI handshake using zincio executor.
-pub async fn fcgi_handshake<I>(
+/// `FastCGI` handshake using zincio executor.
+async fn fcgi_handshake<I>(
     io: I,
     keepalive: bool,
 ) -> Result<
@@ -24,13 +24,18 @@ where
 {
     let (sender, conn) = cegla_fcgi::client::handshake(io, keepalive).await?;
     zincio::spawn_detached(async move {
-        let _ = conn.await;
+        // The connection's own error ends it; the request side sees the closed sender.
+        let _connection_result = conn.await;
     });
     Ok(sender)
 }
 
 #[derive(Debug)]
-pub enum ClientError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ClientError {
     ServiceUnavailable(Box<dyn std::error::Error + Send + Sync>),
     Other(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -39,14 +44,18 @@ impl std::error::Error for ClientError {}
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClientError::ServiceUnavailable(err) => write!(f, "Service unavailable: {err}"),
-            ClientError::Other(err) => write!(f, "{err}"),
+            Self::ServiceUnavailable(err) => write!(f, "Service unavailable: {err}"),
+            Self::Other(err) => write!(f, "{err}"),
         }
     }
 }
 
-/// Establish a new connection to the FastCGI backend.
-pub async fn establish_connection(
+/// Establish a new connection to the `FastCGI` backend.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn establish_connection(
     url: &str,
     keepalive: bool,
 ) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, ClientError> {
@@ -55,55 +64,29 @@ pub async fn establish_connection(
         .map_err(|e| ClientError::Other(Box::new(e)))?;
     let scheme_str = scgi_to_url.scheme_str();
 
-    let connected_socket = match scheme_str {
+    let connect_result = match scheme_str {
         Some("tcp") => {
-            let host = match scgi_to_url.host() {
-                Some(host) => host,
-                None => {
-                    return Err(ClientError::Other(
-                        anyhow::anyhow!("The FastCGI URL doesn't include the port")
-                            .into_boxed_dyn_error(),
-                    ));
-                }
+            let Some(host) = scgi_to_url.host() else {
+                return Err(ClientError::Other(
+                    anyhow::anyhow!("The FastCGI URL doesn't include the port")
+                        .into_boxed_dyn_error(),
+                ));
             };
 
-            let port = match scgi_to_url.port_u16() {
-                Some(port) => port,
-                None => {
-                    return Err(ClientError::Other(
-                        anyhow::anyhow!("The FastCGI URL doesn't include the port")
-                            .into_boxed_dyn_error(),
-                    ));
-                }
+            let Some(port) = scgi_to_url.port_u16() else {
+                return Err(ClientError::Other(
+                    anyhow::anyhow!("The FastCGI URL doesn't include the port")
+                        .into_boxed_dyn_error(),
+                ));
             };
 
             let addr = format!("{host}:{port}");
 
-            match ConnectedSocket::connect_tcp(&addr).await {
-                Ok(data) => data,
-                Err(err) => match err.kind() {
-                    std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::NotFound
-                    | std::io::ErrorKind::HostUnreachable => {
-                        return Err(ClientError::ServiceUnavailable(Box::new(err)));
-                    }
-                    _ => return Err(ClientError::Other(Box::new(err))),
-                },
-            }
+            ConnectedSocket::connect_tcp(&addr).await
         }
         Some("unix") => {
             let path = scgi_to_url.path();
-            match ConnectedSocket::connect_unix(path).await {
-                Ok(data) => data,
-                Err(err) => match err.kind() {
-                    std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::NotFound
-                    | std::io::ErrorKind::HostUnreachable => {
-                        return Err(ClientError::ServiceUnavailable(Box::new(err)));
-                    }
-                    _ => return Err(ClientError::Other(Box::new(err))),
-                },
-            }
+            ConnectedSocket::connect_unix(path).await
         }
         _ => {
             return Err(ClientError::Other(
@@ -113,13 +96,35 @@ pub async fn establish_connection(
         }
     };
 
+    let connected_socket = match connect_result {
+        Ok(socket) => socket,
+        Err(err) if is_service_unavailable(&err) => {
+            return Err(ClientError::ServiceUnavailable(Box::new(err)));
+        }
+        Err(err) => return Err(ClientError::Other(Box::new(err))),
+    };
+
     fcgi_handshake(connected_socket, keepalive)
         .await
         .map_err(ClientError::Other)
 }
 
-/// Shared state for the FastCGI client.
-pub struct FcgiClient {
+/// Returns whether a connect error means the backend is down, which is answered with a 503.
+fn is_service_unavailable(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::HostUnreachable
+    )
+}
+
+/// Shared state for the `FastCGI` client.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FcgiClient {
     /// Connection pool
     pool: Arc<connpool::Pool<String, SendRequest<ProxyBody>>>,
     /// Global connection limit
@@ -129,8 +134,8 @@ pub struct FcgiClient {
 }
 
 impl FcgiClient {
-    /// Create a new FastCGI client.
-    pub fn new(global_limit: usize) -> Self {
+    /// Create a new `FastCGI` client.
+    pub(crate) fn new(global_limit: usize) -> Self {
         Self {
             pool: Arc::new(connpool::Pool::new(global_limit)),
             global_limit,
@@ -138,8 +143,12 @@ impl FcgiClient {
         }
     }
 
-    /// Establish a new connection to the FastCGI backend.
-    pub async fn establish_connection(
+    /// Establish a new connection to the `FastCGI` backend.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn establish_connection(
         &self,
         url: &str,
         keep_alive: bool,
@@ -148,7 +157,11 @@ impl FcgiClient {
     }
 
     /// Get or create a connection from the pool.
-    pub async fn get_connection(
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(crate) async fn get_connection(
         &self,
         url: &str,
         keep_alive: bool,
@@ -176,12 +189,12 @@ impl FcgiClient {
     }
 
     /// Update global connection limit.
-    pub fn update_global_limit(&mut self, new_limit: usize) {
+    pub(crate) const fn update_global_limit(&mut self, new_limit: usize) {
         self.global_limit = new_limit;
     }
 
     /// Set local connection limit for a specific upstream.
-    pub async fn set_local_limit(&self, url: &str, limit: usize) {
+    pub(crate) async fn set_local_limit(&self, url: &str, limit: usize) {
         let mut limits = self.local_limits.write().await;
         if let std::collections::hash_map::Entry::Vacant(e) = limits.entry(url.to_string()) {
             e.insert(self.pool.set_local_limit(limit));
@@ -189,7 +202,7 @@ impl FcgiClient {
     }
 
     /// Get local connection limit for a specific upstream.
-    pub async fn get_local_limit(&self, url: &str) -> Option<usize> {
+    pub(crate) async fn get_local_limit(&self, url: &str) -> Option<usize> {
         let limits = self.local_limits.read().await;
         limits.get(url).copied()
     }

@@ -3,7 +3,15 @@ use std::path::PathBuf;
 use zincio::fs;
 
 #[cfg(unix)]
-pub async fn get_executable(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn get_executable(
     execute_pathbuf: &PathBuf,
 ) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
     use std::os::unix::fs::PermissionsExt;
@@ -13,7 +21,7 @@ pub async fn get_executable(
     let is_executable = permissions.mode() & 0o111 != 0;
 
     if !is_executable {
-        Err(anyhow::anyhow!("The CGI program is not executable"))?
+        Err(anyhow::anyhow!("The CGI program is not executable"))?;
     }
 
     let executable_params_vector = vec![execute_pathbuf.to_string_lossy().to_string()];
@@ -21,14 +29,22 @@ pub async fn get_executable(
 }
 
 #[cfg(not(unix))]
-pub async fn get_executable(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn get_executable(
     execute_pathbuf: &PathBuf,
 ) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
     let magic_signature_buffer = vec![0u8; 2].into_boxed_slice();
     let open_file = fs::File::open(&execute_pathbuf).await?;
     let open_file_result = open_file.read_exact_at(magic_signature_buffer, 0).await;
     if open_file_result.0.is_err() {
-        Err(anyhow::anyhow!("Failed to read the CGI program signature"))?
+        Err(anyhow::anyhow!("Failed to read the CGI program signature"))?;
     }
 
     match bytes::Bytes::from_owner(open_file_result.1).as_ref() {
@@ -52,23 +68,24 @@ pub async fn get_executable(
                 }
 
                 shebang_bytes_read += read as u64;
-                if let Some(index) = memchr::memchr(b'\n', &buf) {
-                    shebang_line_bytes.extend_from_slice(&buf[..index + 1]);
+                let line_end = memchr::memchr(b'\n', &buf).or_else(|| memchr::memchr(b'\r', &buf));
+                if let Some(line) = line_end.and_then(|index| buf.get(..=index)) {
+                    shebang_line_bytes.extend_from_slice(line);
                     break;
-                } else if let Some(index) = memchr::memchr(b'\r', &buf) {
-                    shebang_line_bytes.extend_from_slice(&buf[..index + 1]);
-                    break;
-                } else {
-                    shebang_line_bytes.extend_from_slice(&buf);
                 }
+                shebang_line_bytes.extend_from_slice(&buf);
             }
             let shebang_line = String::from_utf8_lossy(&shebang_line_bytes);
 
-            let shebang_command = shebang_line[2..].trim_end_matches(|c| c == '\r' || c == '\n');
+            // The buffer starts with `#!`, so the command follows it.
+            let shebang_command = shebang_line
+                .strip_prefix("#!")
+                .unwrap_or(&shebang_line)
+                .trim_end_matches(['\r', '\n']);
             let mut command_begin = shlex::split(shebang_command)
                 .ok_or_else(|| anyhow::anyhow!("The CGI program shebang line is malformed"))?;
             if command_begin.is_empty() {
-                Err(anyhow::anyhow!("The CGI program shebang line is empty"))?
+                Err(anyhow::anyhow!("The CGI program shebang line is empty"))?;
             }
             command_begin.push(execute_pathbuf.to_string_lossy().to_string());
             Ok(command_begin)
@@ -80,13 +97,17 @@ pub async fn get_executable(
     }
 }
 
-pub struct SendWrapBody<B> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SendWrapBody<B> {
     inner: send_wrapper::SendWrapper<std::pin::Pin<Box<B>>>,
 }
 
 impl<B> SendWrapBody<B> {
     #[inline]
-    pub fn new(inner: B) -> Self {
+    pub(crate) fn new(inner: B) -> Self {
         Self {
             inner: send_wrapper::SendWrapper::new(Box::pin(inner)),
         }

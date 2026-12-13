@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
@@ -76,128 +78,8 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::default(),
-            )
-            .register(
-                Directive {
-                    name: "url",
-                    usage: "url <url>",
-                    description: "This directive sets the forwarded authentication backend URL.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "unix",
-                    usage: "unix <path>",
-                    description: "This directive sets the Unix socket path for the auth backend.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "limit",
-                    usage: "limit <count>",
-                    description: "This directive sets the per-backend connection limit for auth.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "idle_timeout",
-                    usage: "idle_timeout <duration>",
-                    description: "This directive sets the idle timeout for auth backend connections.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "no_verification",
-                    usage: "no_verification [bool]",
-                    description: "This directive disables TLS certificate verification for the auth backend.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "copy",
-                    usage: "copy <header>...",
-                    description: "This directive copies headers from the auth response to the original request.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "request_header",
-                    usage: "request_header +Name <value> | request_header -Name | request_header Name <value>",
-                    description: "This directive adds, removes, or replaces a header on the request sent to the auth backend.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "last",
-                    usage: "last [bool]",
-                    description: "This directive stops processing further auth_to entries on match.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "intercept_errors",
-                    usage: "intercept_errors [bool]",
-                    description: "This directive enables interception of upstream error responses for custom handling.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "append_uri",
-                    usage: "append_uri [bool]",
-                    description: "This directive enables appending the URI to the backend URL.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
-            )
-            .register(
-                Directive {
-                    name: "method",
-                    usage: "method <method>",
-                    description: "This directive sets the HTTP method used for forwarded authentication. Default: GET",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_auth_to"),
             );
+        register_subblock_directives(registry);
     }
 
     fn register_global_configuration_validators(
@@ -236,7 +118,7 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
         _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(val) = config
+        if let Some(limit) = config
             .global_config
             .directives
             .get("auth_to_concurrent_conns")
@@ -244,8 +126,8 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
             .and_then(|e| e.args.first())
             .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
         {
-            if val > 0 {
-                let new_limit = val as usize;
+            if limit > 0 {
+                let new_limit = usize::try_from(limit).unwrap_or(usize::MAX);
                 let old_limit =
                     GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
                 GLOBAL_CONCURRENT_CONNECTIONS
@@ -259,4 +141,139 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
 
         Ok(())
     }
+}
+
+/// Registers the connection directives inside an `auth_to { ... }` block.
+fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "url",
+                usage: "url <url>",
+                description: "This directive sets the forwarded authentication backend URL.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "unix",
+                usage: "unix <path>",
+                description: "This directive sets the Unix socket path for the auth backend.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "limit",
+                usage: "limit <count>",
+                description: "This directive sets the per-backend connection limit for auth.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "idle_timeout",
+                usage: "idle_timeout <duration>",
+                description: "This directive sets the idle timeout for auth backend connections.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "no_verification",
+                usage: "no_verification [bool]",
+                description:
+                    "This directive disables TLS certificate verification for the auth backend.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        );
+    register_request_directives(registry);
+}
+
+/// Registers the request and response handling directives inside an `auth_to { ... }` block.
+fn register_request_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "copy",
+                usage: "copy <header>...",
+                description: "This directive copies headers from the auth response to the original request.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "request_header",
+                usage: "request_header +Name <value> | request_header -Name | request_header Name <value>",
+                description: "This directive adds, removes, or replaces a header on the request sent to the auth backend.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "last",
+                usage: "last [bool]",
+                description: "This directive stops processing further auth_to entries on match.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "intercept_errors",
+                usage: "intercept_errors [bool]",
+                description: "This directive enables interception of upstream error responses for custom handling.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "append_uri",
+                usage: "append_uri [bool]",
+                description: "This directive enables appending the URI to the backend URL.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        )
+        .register(
+            Directive {
+                name: "method",
+                usage: "method <method>",
+                description: "This directive sets the HTTP method used for forwarded authentication. Default: GET",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_auth_to"),
+        );
 }

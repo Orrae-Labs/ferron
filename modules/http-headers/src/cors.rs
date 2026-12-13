@@ -11,14 +11,22 @@ use http_body_util::Full;
 use crate::config::CorsConfig;
 
 /// Check if the request is a CORS preflight request.
-pub fn is_preflight(method: &Method, headers: &HeaderMap) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_preflight(method: &Method, headers: &HeaderMap) -> bool {
     *method == Method::OPTIONS
         && headers.contains_key("origin")
         && headers.contains_key("access-control-request-method")
 }
 
 /// Build a CORS preflight response (204 No Content).
-pub fn build_preflight_response(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn build_preflight_response(
     cors: &CorsConfig,
     origin: &str,
     request_method: &str,
@@ -39,7 +47,11 @@ pub fn build_preflight_response(
 }
 
 /// Apply CORS headers to an existing response.
-pub fn apply_cors_headers(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn apply_cors_headers(
     headers: &mut HeaderMap,
     cors: &CorsConfig,
     origin: &str,
@@ -58,8 +70,8 @@ pub fn apply_cors_headers(
                 let mut varying = o
                     .iter()
                     .filter_map(|v| str::from_utf8(v.as_bytes()).ok())
-                    .flat_map(|v| v.split(",")) // header names in "Vary" are separated by commas
-                    .map(|v| v.trim()) // They might (or not) have spaces after splitting; trim
+                    .flat_map(|v| v.split(',')) // header names in "Vary" are separated by commas
+                    .map(str::trim) // They might (or not) have spaces after splitting; trim
                     .filter(|v| !v.is_empty()) // Empty header names would be of no use
                     .collect::<Vec<_>>();
                 if !varying.iter().any(|v| v.eq_ignore_ascii_case("Origin")) {
@@ -82,8 +94,8 @@ pub fn apply_cors_headers(
         return; // Origin not allowed, don't add CORS headers
     };
 
-    if let Ok(val) = HeaderValue::from_str(allow_origin) {
-        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    if let Ok(header_value) = HeaderValue::from_str(allow_origin) {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, header_value);
     }
     if cors.credentials && allow_origin != "*" {
         headers.insert(
@@ -93,25 +105,25 @@ pub fn apply_cors_headers(
     }
     if !cors.methods.is_empty() {
         let methods = cors.methods.join(", ");
-        if let Ok(val) = HeaderValue::from_str(&methods) {
-            headers.insert(ACCESS_CONTROL_ALLOW_METHODS, val);
+        if let Ok(header_value) = HeaderValue::from_str(&methods) {
+            headers.insert(ACCESS_CONTROL_ALLOW_METHODS, header_value);
         }
     }
     if !cors.headers.is_empty() {
         let allowed = cors.headers.join(", ");
-        if let Ok(val) = HeaderValue::from_str(&allowed) {
-            headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, val);
+        if let Ok(header_value) = HeaderValue::from_str(&allowed) {
+            headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, header_value);
         }
     }
     if let Some(max_age) = cors.max_age {
-        if let Ok(val) = HeaderValue::from_str(&max_age.to_string()) {
-            headers.insert(ACCESS_CONTROL_MAX_AGE, val);
+        if let Ok(header_value) = HeaderValue::from_str(&max_age.to_string()) {
+            headers.insert(ACCESS_CONTROL_MAX_AGE, header_value);
         }
     }
     if !cors.expose_headers.is_empty() {
         let exposed = cors.expose_headers.join(", ");
-        if let Ok(val) = HeaderValue::from_str(&exposed) {
-            headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, val);
+        if let Ok(header_value) = HeaderValue::from_str(&exposed) {
+            headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, header_value);
         }
     }
 }

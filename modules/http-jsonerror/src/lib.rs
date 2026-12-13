@@ -4,6 +4,8 @@
 //! that generates structured JSON error responses (RFC 9457 Problem Details
 //! or simple JSON) instead of HTML error pages.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod stage;
 mod validator;

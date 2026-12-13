@@ -4,6 +4,8 @@
 //! on request conditions, and the `log_field` directive for mapping variables
 //! to custom access log fields after the response is generated.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod validator;
 
@@ -109,7 +111,7 @@ struct VariablesStage;
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for VariablesStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "variables"
     }
 
@@ -140,7 +142,7 @@ impl Stage<HttpContext> for VariablesStage {
         }
         ctx.get_span_attributes().insert(
             "ferron.variables.set",
-            TraceAttributeValue::I64(set_count as i64),
+            TraceAttributeValue::I64(i64::try_from(set_count).unwrap_or(i64::MAX)),
         );
         Ok(true)
     }

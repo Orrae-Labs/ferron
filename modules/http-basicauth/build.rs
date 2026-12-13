@@ -1,17 +1,23 @@
-#![allow(clippy::unwrap_used)]
-
+use std::error::Error;
 use std::path::PathBuf;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     let fips = std::env::var_os("CARGO_FEATURE_FIPS").is_some();
     // Don't build Argon2 C library, as Argon2 isn't FIPS-approved
     if !fips {
-        build_argon2();
+        build_argon2()?;
     }
+    Ok(())
 }
 
-fn build_argon2() {
-    let crate_root_dir: PathBuf = std::env::var("CARGO_MANIFEST_DIR").unwrap().into();
+/// Compiles the Argon2 C reference implementation and generates its Rust bindings.
+///
+/// # Errors
+///
+/// Returns an error when a Cargo build variable is missing, the `phc-winner-argon2` submodule
+/// cannot be fetched, or the bindings cannot be generated or written.
+fn build_argon2() -> Result<(), Box<dyn Error>> {
+    let crate_root_dir: PathBuf = std::env::var("CARGO_MANIFEST_DIR")?.into();
     let argon2_dir = crate_root_dir.join("phc-winner-argon2");
 
     if !argon2_dir.join("src").exists() {
@@ -25,18 +31,19 @@ fn build_argon2() {
                 .arg("phc-winner-argon2")
                 .current_dir(&crate_root_dir)
                 .status()
-                .expect("failed to update the phc-winner-argon2 submodule");
+                .map_err(|e| format!("failed to update the phc-winner-argon2 submodule: {e}"))?;
         }
     }
 
     if !argon2_dir.join("src").exists() {
-        panic!(
+        return Err(
             "failed to obtain the phc-winner-argon2 Git repository, perhaps you need \
             to run `git submodule update --init --recursive`?"
+                .into(),
         );
     }
 
-    let target = std::env::var("TARGET").unwrap();
+    let target = std::env::var("TARGET")?;
     let target_features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
 
     // SIMD-optimized version of Argon2 C reference impl is tied to x86.
@@ -46,7 +53,7 @@ fn build_argon2() {
     let enable_simd = (target.starts_with("x86_64-")
         || target.starts_with("i686-")
         || target.starts_with("i586-"))
-        && target_features.split(",").any(|f| f == "sse2");
+        && target_features.split(',').any(|f| f == "sse2");
 
     // Sourced from phc-winner-argon2 Makefile
     // Don't include -march=native to ensure portability
@@ -86,10 +93,11 @@ fn build_argon2() {
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .opaque_type("max_align_t")
         .generate()
-        .expect("unable to generate bindings to argon2");
+        .map_err(|e| format!("unable to generate bindings to argon2: {e}"))?;
 
-    let out_path = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let out_path = PathBuf::from(std::env::var("OUT_DIR")?);
     bindings
         .write_to_file(out_path.join("argon2_bindings.rs"))
-        .expect("couldn't write bindings to argon2");
+        .map_err(|e| format!("couldn't write bindings to argon2: {e}"))?;
+    Ok(())
 }

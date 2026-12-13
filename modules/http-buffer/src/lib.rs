@@ -5,6 +5,8 @@
 //! as protection against Slowloris-style attacks and help control memory
 //! usage for large request/response bodies.
 
+#![forbid(unsafe_code)]
+
 mod stage;
 mod validator;
 

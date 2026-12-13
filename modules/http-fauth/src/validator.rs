@@ -11,7 +11,11 @@ use std::str::FromStr;
 
 use http::header::HeaderName;
 
-pub struct ForwardedAuthenticationConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ForwardedAuthenticationConfigurationValidator;
 
 impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
     fn validate_block(
@@ -31,7 +35,7 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                 {
                     used_directives.insert(stringify!(auth_to_concurrent_conns).to_string());
                     for directive in directives {
-                        if directive.args.len() != 1 {
+                        let [arg] = directive.args.as_slice() else {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid directive '{}': expected {} argument(s), got {}",
                                 stringify!(auth_to_concurrent_conns),
@@ -39,28 +43,23 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                                 directive.args.len()
                             ))
                             .with_span(entry_span(directive)));
-                        }
+                        };
                         if !matches!(
-                            directive.args[0],
-                            ServerConfigurationValue::Number(n, _) if n > 0
-                        ) && !matches!(
-                            directive.args[0],
-                            ServerConfigurationValue::Boolean(false, _)
-                        ) {
+                            arg,
+                            ServerConfigurationValue::Number(n, _) if *n > 0
+                        ) && !matches!(arg, ServerConfigurationValue::Boolean(false, _))
+                        {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid directive '{}': invalid type",
                                 stringify!(auth_to_concurrent_conns)
                             ))
                             .with_span(entry_span(directive)));
                         }
-                        if matches!(
-                            directive.args[0],
-                            ServerConfigurationValue::Boolean(false, _)
-                        ) {
+                        if matches!(arg, ServerConfigurationValue::Boolean(false, _)) {
                             concurrent_conns_warn = entry_span(directive);
                         }
                     }
-                };
+                }
             }
 
             validate_directive!(config, used_directives, auth_to, optional args(1) => [ServerConfigurationValue::Boolean(_, _) | ServerConfigurationValue::InterpolatedString(_, _) | ServerConfigurationValue::String(_, _)], {
@@ -116,13 +115,13 @@ fn validate_request_header(
 ) -> Result<(), ConfigurationValidationError> {
     if let Some(entries) = block.directives.get("request_header") {
         for entry in entries {
-            if entry.args.is_empty() {
+            let Some(first) = entry.args.first() else {
                 return Err(ConfigurationValidationError::from(
                     "request_header requires at least one argument",
                 )
                 .with_span(entry_span(entry)));
-            }
-            let first = entry.args[0].as_str().ok_or_else(|| {
+            };
+            let first = first.as_str().ok_or_else(|| {
                 ConfigurationValidationError::from("The header name must be a string")
                     .with_span(entry_span(entry))
             })?;

@@ -86,19 +86,21 @@ impl Default for ForwardProxyConfig {
 /// Parse forward proxy configuration from an `HttpContext`.
 ///
 /// Returns `Some(config)` if `forward_proxy` is enabled, `None` otherwise.
-pub fn parse_forward_proxy_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_forward_proxy_config(
     ctx: &ferron_http::HttpContext,
 ) -> Result<Option<ForwardProxyConfig>, Box<dyn Error + Send + Sync>> {
     let entries = ctx.configuration.get_entries("forward_proxy", false);
-    if entries.is_empty() {
+    let Some(entry) = entries.first() else {
         return Ok(None);
-    }
-
-    let entry = &entries[0];
+    };
 
     // Check if explicitly disabled
     if let Some(first_arg) = entry.args.first() {
-        if let Some(false) = first_arg.as_boolean() {
+        if first_arg.as_boolean() == Some(false) {
             return Ok(None);
         }
     }
@@ -139,8 +141,9 @@ fn parse_forward_proxy_block(
                 for entry in entries {
                     for arg in &entry.args {
                         if let Some(port) = arg.as_number() {
-                            if port > 0 && port <= 65535 {
-                                cfg.allow_ports.push(port as u16);
+                            // Port 0 and values outside `u16` are skipped.
+                            if let Ok(port @ 1..) = u16::try_from(port) {
+                                cfg.allow_ports.push(port);
                             }
                         }
                     }
@@ -167,26 +170,26 @@ fn parse_forward_proxy_block(
                 }
             }
             "connect_method" => {
-                if let Some(val) = entries
+                if let Some(connect_method) = entries
                     .first()
                     .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_boolean())
+                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
                 {
-                    cfg.connect_method = val;
+                    cfg.connect_method = connect_method;
                 }
             }
             "http_version" => {
-                if let Some(val) = entries
+                if let Some(http_version) = entries
                     .first()
                     .and_then(|e| e.args.first())
                     .and_then(|v| v.as_str())
                 {
-                    cfg.http_version = match val {
+                    cfg.http_version = match http_version {
                         "1.0" => 10,
                         "1.1" => 11,
                         _ => {
                             return Err(format!(
-                                "Invalid `http_version`: {val}. Expected 1.0 or 1.1"
+                                "Invalid `http_version`: {http_version}. Expected 1.0 or 1.1"
                             )
                             .into())
                         }
@@ -206,7 +209,11 @@ fn parse_forward_proxy_block(
 
 /// Check if a domain matches any of the allowed domain patterns.
 #[inline]
-pub fn domain_matches(allow_domains: &[Domain], domain: &str) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn domain_matches(allow_domains: &[Domain], domain: &str) -> bool {
     if allow_domains.is_empty() {
         return false; // deny-by-default
     }
@@ -215,7 +222,11 @@ pub fn domain_matches(allow_domains: &[Domain], domain: &str) -> bool {
 
 /// Check if a port is in the allowed ports list.
 #[inline]
-pub fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
     if allow_ports.is_empty() {
         return false;
     }
@@ -224,7 +235,11 @@ pub fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
 
 /// Check if an IP is in the denied IP list.
 #[inline]
-pub fn ip_denied(deny_ips: &[IpNet], ip: IpAddr) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn ip_denied(deny_ips: &[IpNet], ip: IpAddr) -> bool {
     deny_ips.iter().any(|net| net.contains(&ip.to_canonical()))
 }
 

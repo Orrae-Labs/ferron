@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
@@ -19,7 +21,7 @@ const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
-/// Body type used for FastCGI requests.
+/// Body type used for `FastCGI` requests.
 pub type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
 
 /// Connection pool item containing the HTTP client.
@@ -73,8 +75,76 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::default(),
-            )
-            .register(
+            );
+        register_subblock_directives(registry);
+    }
+    fn register_global_configuration_validators(
+        &mut self,
+        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+    ) {
+        registry.push(Box::new(validator::FcgiConfigurationValidator));
+    }
+
+    fn register_per_protocol_configuration_validators(
+        &mut self,
+        registry: &mut std::collections::HashMap<
+            &'static str,
+            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
+        >,
+    ) {
+        registry
+            .entry("http")
+            .or_default()
+            .push(Box::new(validator::FcgiConfigurationValidator));
+    }
+
+    fn register_stages(
+        &mut self,
+        registry: ferron_core::registry::RegistryBuilder,
+    ) -> ferron_core::registry::RegistryBuilder {
+        let client = Arc::new(self.client.read().clone());
+        let client2 = client.clone();
+        registry
+            .with_stage::<HttpContext, _>(move || Arc::new(FcgiPassStage::new(client.clone())))
+            .with_stage::<HttpFileContext, _>(move || Arc::new(FcgiFileStage::new(client2.clone())))
+    }
+
+    fn register_modules(
+        &mut self,
+        _registry: Arc<ferron_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
+        config: Arc<ferron_core::config::ServerConfiguration>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(limit) = config
+            .global_config
+            .directives
+            .get("fcgi_concurrent_conns")
+            .and_then(|entries| entries.first())
+            .and_then(|e| e.args.first())
+            .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
+        {
+            if limit > 0 {
+                let new_limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                let old_limit =
+                    GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+                GLOBAL_CONCURRENT_CONNECTIONS
+                    .store(new_limit, std::sync::atomic::Ordering::Relaxed);
+
+                if old_limit != new_limit {
+                    self.client.write().update_global_limit(new_limit);
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Registers the directives inside an `fcgi { ... }` block.
+fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
                 Directive {
                     name: "backend",
                     usage: "backend <url>",
@@ -140,66 +210,4 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
                 },
                 DirectiveSubblock::custom("http_fcgi"),
             );
-    }
-
-    fn register_global_configuration_validators(
-        &mut self,
-        registry: &mut Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-    ) {
-        registry.push(Box::new(validator::FcgiConfigurationValidator));
-    }
-
-    fn register_per_protocol_configuration_validators(
-        &mut self,
-        registry: &mut std::collections::HashMap<
-            &'static str,
-            Vec<Box<dyn ferron_core::config::validator::ConfigurationValidator>>,
-        >,
-    ) {
-        registry
-            .entry("http")
-            .or_default()
-            .push(Box::new(validator::FcgiConfigurationValidator));
-    }
-
-    fn register_stages(
-        &mut self,
-        registry: ferron_core::registry::RegistryBuilder,
-    ) -> ferron_core::registry::RegistryBuilder {
-        let client = Arc::new(self.client.read().clone());
-        let client2 = client.clone();
-        registry
-            .with_stage::<HttpContext, _>(move || Arc::new(FcgiPassStage::new(client.clone())))
-            .with_stage::<HttpFileContext, _>(move || Arc::new(FcgiFileStage::new(client2.clone())))
-    }
-
-    fn register_modules(
-        &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(val) = config
-            .global_config
-            .directives
-            .get("fcgi_concurrent_conns")
-            .and_then(|entries| entries.first())
-            .and_then(|e| e.args.first())
-            .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
-        {
-            if val > 0 {
-                let new_limit = val as usize;
-                let old_limit =
-                    GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-                GLOBAL_CONCURRENT_CONNECTIONS
-                    .store(new_limit, std::sync::atomic::Ordering::Relaxed);
-
-                if old_limit != new_limit {
-                    self.client.write().update_global_limit(new_limit);
-                }
-            }
-        }
-
-        Ok(())
-    }
 }

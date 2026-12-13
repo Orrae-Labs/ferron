@@ -18,7 +18,7 @@ pub struct HttpRateLimitModule;
 
 impl ferron_core::Module for HttpRateLimitModule {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "http-ratelimit"
     }
 
@@ -161,7 +161,16 @@ fn register_rate_limit_directives(registry: &mut ferron_core::directives::Direct
                 subblock_link: None,
             },
             DirectiveSubblock::custom("http_rate_limit"),
-        )
+        );
+    register_rate_limit_behaviour_directives(registry);
+}
+
+/// Register the `rate_limit` subdirectives that control throttling, logging and zones.
+fn register_rate_limit_behaviour_directives(
+    registry: &mut ferron_core::directives::DirectiveRegistry,
+) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
             .register(
                 Directive {
                     name: "throttle",

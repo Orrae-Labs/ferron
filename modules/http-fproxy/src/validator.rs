@@ -1,5 +1,4 @@
-use std::net::IpAddr;
-use std::str::FromStr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ferron_core::config::validator::{
     entry_span, ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
@@ -91,8 +90,8 @@ fn validate_forward_proxy_block(
                 .with_span(entry_span(e)));
             }
             for arg in &e.args {
-                if let Some(val) = arg.as_number() {
-                    if val <= 0 || val > 65535 {
+                if let Some(port) = arg.as_number() {
+                    if port <= 0 || port > 65535 {
                         return Err(ConfigurationValidationError::from(
                             "Invalid `allow_ports` — must be between 1 and 65535",
                         )
@@ -111,8 +110,8 @@ fn validate_forward_proxy_block(
     if let Some(entries) = block.directives.get("http_version") {
         sub.insert("http_version".to_string());
         for e in entries {
-            if let Some(val) = e.args.first().and_then(|v| v.as_str()) {
-                if val != "1.0" && val != "1.1" {
+            if let Some(http_version) = e.args.first().and_then(|v| v.as_str()) {
+                if http_version != "1.0" && http_version != "1.1" {
                     return Err(ConfigurationValidationError::from(
                         "Invalid `http_version` — expected 1.0 or 1.1",
                     )
@@ -165,13 +164,14 @@ fn deny_entries_contain_ip(entries: &[ServerConfigurationDirectiveEntry], ip: Ip
             let Some(value) = arg.as_str() else {
                 return false;
             };
-            if let Ok(net) = value.parse::<IpNet>() {
-                net.contains(&ip)
-            } else {
-                value
-                    .parse::<IpAddr>()
-                    .is_ok_and(|candidate| candidate == ip)
-            }
+            value.parse::<IpNet>().map_or_else(
+                |_| {
+                    value
+                        .parse::<IpAddr>()
+                        .is_ok_and(|candidate| candidate == ip)
+                },
+                |net| net.contains(&ip),
+            )
         })
     })
 }
@@ -180,9 +180,9 @@ fn add_deny_ips_best_practice_diagnostics(
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    let loopback_v4 = IpAddr::from_str("127.0.0.1").expect("valid IP");
-    let loopback_v6 = IpAddr::from_str("::1").expect("valid IP");
-    let metadata = IpAddr::from_str("169.254.169.254").expect("valid IP");
+    let loopback_v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let loopback_v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let metadata = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
 
     if !deny_entries_contain_ip(entries, loopback_v4)
         || !deny_entries_contain_ip(entries, loopback_v6)

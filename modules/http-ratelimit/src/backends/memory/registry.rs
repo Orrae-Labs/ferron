@@ -68,6 +68,7 @@ pub struct TokenBucketRegistry {
 
 impl TokenBucketRegistry {
     /// Create a new registry with the given parameters.
+    #[must_use]
     pub fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
             buckets: Arc::new(DashMap::with_hasher(FxBuildHasher)),
@@ -82,6 +83,7 @@ impl TokenBucketRegistry {
     ///
     /// If the registry is full, evicts stale entries first. If still full
     /// after eviction, returns `None` (backpressure).
+    #[must_use]
     pub fn get_or_create(&self, key: &str) -> Option<ConcurrentTokenBucket> {
         // Fast path: bucket exists
         if let Some(entry) = self.buckets.get(key) {
@@ -120,19 +122,21 @@ impl TokenBucketRegistry {
     }
 
     /// Evict stale buckets that haven't been accessed within the TTL window.
-    pub fn evict_stale(&self) {
+    fn evict_stale(&self) {
         self.buckets
             .retain(|_, entry| !entry.is_stale(self.ttl_secs));
     }
 
     /// Get the current number of active buckets.
     #[cfg(test)]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.buckets.len()
     }
 
     /// Check if the registry is empty.
     #[cfg(test)]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buckets.is_empty()
     }
@@ -178,7 +182,7 @@ mod tests {
     fn evicts_stale_buckets() {
         // Use a very short TTL (1 second)
         let registry = TokenBucketRegistry::new(10, 1.0, 1, 100);
-        registry.get_or_create("stale_key");
+        assert!(registry.get_or_create("stale_key").is_some());
         assert_eq!(registry.len(), 1);
 
         // Wait for TTL to expire
@@ -223,7 +227,7 @@ mod tests {
         for i in 0..10 {
             let r = registry.clone();
             handles.push(thread::spawn(move || {
-                let key = format!("key-{}", i);
+                let key = format!("key-{i}");
                 let bucket = r.get_or_create(&key).unwrap();
                 futures_executor::block_on(bucket.try_consume(1));
             }));

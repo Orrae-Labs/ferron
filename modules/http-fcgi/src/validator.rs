@@ -1,7 +1,11 @@
 use ferron_core::config::validator::{entry_span, ConfigurationValidationError};
 use ferron_core::config::ServerConfigurationValue;
 
-pub struct FcgiConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct FcgiConfigurationValidator;
 
 impl ferron_core::config::validator::ConfigurationValidator for FcgiConfigurationValidator {
     fn validate_block(
@@ -15,7 +19,7 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
             if let Some(directives) = config.directives.get(stringify!(fcgi_concurrent_conns)) {
                 used_directives.insert(stringify!(fcgi_concurrent_conns).to_string());
                 for directive in directives {
-                    if directive.args.len() != 1 {
+                    let [arg] = directive.args.as_slice() else {
                         return Err(ConfigurationValidationError::from(format!(
                             "Invalid directive '{}': expected {} argument(s), got {}",
                             stringify!(fcgi_concurrent_conns),
@@ -23,12 +27,9 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
                             directive.args.len()
                         ))
                         .with_span(entry_span(directive)));
-                    }
-                    if !matches!(directive.args[0], ServerConfigurationValue::Number(n,_) if n > 0)
-                        && !matches!(
-                            directive.args[0],
-                            ServerConfigurationValue::Boolean(false, _)
-                        )
+                    };
+                    if !matches!(arg, ServerConfigurationValue::Number(n,_) if *n > 0)
+                        && !matches!(arg, ServerConfigurationValue::Boolean(false, _))
                     {
                         return Err(ConfigurationValidationError::from(format!(
                             "Invalid directive '{}': invalid type",
@@ -37,7 +38,7 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
                         .with_span(entry_span(directive)));
                     }
                 }
-            };
+            }
         }
 
         ferron_core::validate_directive!(config, used_directives, fcgi, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(_, _)], {

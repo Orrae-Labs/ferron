@@ -15,7 +15,7 @@ use super::{BackendError, RateLimitBackend, RateLimitDecision};
 ///
 /// `KEYS[1]` = bucket hash key, `ARGV` = `capacity, refill_per_sec, now_ms, ttl_ms`.
 /// Stored hash fields: `tokens` (float), `ts` (ms). Returns `{allowed, retry_after_ms}`.
-const TOKEN_BUCKET_LUA: &str = r#"
+const TOKEN_BUCKET_LUA: &str = r"
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
@@ -51,7 +51,7 @@ end
 redis.call('HSET', key, 'tokens', tokens, 'ts', ts)
 redis.call('PEXPIRE', key, ttl_ms)
 return {allowed, retry_after_ms}
-"#;
+";
 
 /// Distributed backend backed by Redis or Valkey (RESP-compatible).
 #[derive(Clone)]
@@ -76,6 +76,10 @@ impl RedisBackend {
     /// The URL is parsed with `redis::Client::open` and supports
     /// `redis://`, `rediss://` and `valkey://` schemes. No connection is
     /// opened until the first request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Config`] when the URL cannot be parsed.
     pub fn new(url: &str, key_prefix: String, timeout: Duration) -> Result<Self, BackendError> {
         let client = redis::Client::open(url).map_err(|e| BackendError::Config(e.to_string()))?;
         Ok(Self {
@@ -87,18 +91,17 @@ impl RedisBackend {
     }
 
     async fn execute(
-        backend: RedisBackend,
+        backend: Self,
         namespaced_key: String,
         capacity: u64,
         refill_rate: f64,
         ttl_secs: u64,
     ) -> Result<RateLimitDecision, BackendError> {
         let redis_key = format!("{}{}", backend.key_prefix, namespaced_key);
-        let ttl_ms = ttl_secs.saturating_mul(1000).max(1000) as i64;
+        let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1000).max(1000)).unwrap_or(i64::MAX);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
 
         let op = async move {
             let mutex = backend
@@ -112,20 +115,22 @@ impl RedisBackend {
                     Ok::<_, BackendError>(tokio::sync::Mutex::new(manager))
                 })
                 .await?;
-            let mut guard = mutex.lock().await;
             let script = redis::Script::new(TOKEN_BUCKET_LUA);
-            let (allowed, retry_after_ms): (i32, i64) = script
+            let mut guard = mutex.lock().await;
+            let invoke_result: Result<(i32, i64), _> = script
                 .key(redis_key)
-                .arg(capacity as i64)
+                .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
                 .arg(now_ms)
                 .arg(ttl_ms)
                 .invoke_async(&mut *guard)
-                .await
-                .map_err(|e| BackendError::Unavailable(e.to_string()))?;
+                .await;
+            drop(guard);
+            let (allowed, retry_after_ms) =
+                invoke_result.map_err(|e| BackendError::Unavailable(e.to_string()))?;
             Ok(RateLimitDecision {
                 allowed: allowed == 1,
-                retry_after_secs: (retry_after_ms.max(0) as f64) / 1000.0,
+                retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
             })
         };
 
@@ -292,8 +297,7 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         format!("{}-{}", std::process::id(), nanos)
     }
 }

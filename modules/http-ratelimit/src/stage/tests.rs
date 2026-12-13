@@ -82,7 +82,6 @@ fn make_backend_block(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn make_config_with_backend(
     rate: u64,
     burst: u64,
@@ -104,7 +103,10 @@ fn make_config_with_backend_and_log_rejections(
     inner_directives.insert(
         "rate".to_string(),
         vec![ServerConfigurationDirectiveEntry {
-            args: vec![ServerConfigurationValue::Number(rate as i64, None)],
+            args: vec![ServerConfigurationValue::Number(
+                i64::try_from(rate).unwrap_or(i64::MAX),
+                None,
+            )],
             children: None,
             span: None,
         }],
@@ -112,7 +114,10 @@ fn make_config_with_backend_and_log_rejections(
     inner_directives.insert(
         "burst".to_string(),
         vec![ServerConfigurationDirectiveEntry {
-            args: vec![ServerConfigurationValue::Number(burst as i64, None)],
+            args: vec![ServerConfigurationValue::Number(
+                i64::try_from(burst).unwrap_or(i64::MAX),
+                None,
+            )],
             children: None,
             span: None,
         }],
@@ -176,8 +181,7 @@ fn unique_prefix(tag: &str) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     format!("test:rl:{tag}:{}-{nanos}:", std::process::id())
 }
 
@@ -214,7 +218,7 @@ async fn rejects_when_bucket_exhausted() {
 
     // First 5 requests should pass
     for i in 0..5 {
-        let mut ctx = make_test_context(&format!("192.0.2.1:1234{}", i), Some(config.clone()));
+        let mut ctx = make_test_context(&format!("192.0.2.1:1234{i}"), Some(config.clone()));
         let result = stage.run(&mut ctx).await.unwrap();
         assert!(result);
         assert!(ctx.res.is_none());
@@ -390,12 +394,12 @@ fn rejection_log_suppression_allows_first_then_silences() {
 /// Test sink that records every event for assertions.
 #[derive(Default)]
 struct RecordingSink {
-    events: std::sync::Mutex<Vec<ferron_observability::Event>>,
+    events: parking_lot::Mutex<Vec<ferron_observability::Event>>,
 }
 
 impl ferron_observability::EventSink for RecordingSink {
     fn emit(&self, event: ferron_observability::Event) {
-        self.events.lock().unwrap().push(event);
+        self.events.lock().push(event);
     }
 }
 
@@ -403,11 +407,12 @@ fn log_summaries(recorder: &RecordingSink) -> Vec<String> {
     recorder
         .events
         .lock()
-        .unwrap()
         .iter()
         .filter_map(|event| match event {
             ferron_observability::Event::Log(log) => Some(log.summary.to_string()),
-            _ => None,
+            ferron_observability::Event::Access(_)
+            | ferron_observability::Event::Metric(_)
+            | ferron_observability::Event::Trace(_) => None,
         })
         .collect()
 }

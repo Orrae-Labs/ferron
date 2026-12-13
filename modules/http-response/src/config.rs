@@ -13,7 +13,11 @@ use regex::Regex;
 use crate::ResponseEngine;
 
 /// A rule for returning a custom status code.
-pub struct StatusRule {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StatusRule {
     /// The HTTP status code to return.
     pub status_code: u16,
     /// Optional operator-chosen identifier, surfaced as `ferron.rule_id`.
@@ -31,13 +35,21 @@ pub struct StatusRule {
 
 /// Configuration for the `abort` directive.
 #[derive(Default)]
-pub struct AbortConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbortConfig {
     /// Whether to abort the connection without sending a response.
     pub abort: bool,
 }
 
 /// Configuration for IP-based access control (`block` and `allow`).
-pub struct IpAccessConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct IpAccessConfig {
     /// IPs/CIDRs that are always denied.
     pub block_list: Vec<IpCidr>,
     /// IPs/CIDRs that are always allowed (bypasses block list).
@@ -51,7 +63,7 @@ impl Default for IpAccessConfig {
 }
 
 impl IpAccessConfig {
-    pub fn new() -> Self {
+    const fn new() -> Self {
         Self {
             block_list: Vec::new(),
             allow_list: Vec::new(),
@@ -64,7 +76,7 @@ impl IpAccessConfig {
     /// - If `allow_list` is non-empty and the IP is not in it, block.
     /// - If `block_list` is non-empty and the IP is in it, block.
     /// - Otherwise, allow.
-    pub fn is_blocked(&self, ip: IpAddr) -> bool {
+    pub(crate) fn is_blocked(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
 
         // If an allowlist exists and the IP isn't in it, block
@@ -82,7 +94,11 @@ impl IpAccessConfig {
 }
 
 /// Parsed configuration for the `early_hints` directive.
-pub struct EarlyHintsConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct EarlyHintsConfig {
     /// Raw `Link` header values to send in a 103 Early Hints response.
     pub links: Vec<String>,
 }
@@ -94,13 +110,17 @@ impl Default for EarlyHintsConfig {
 }
 
 impl EarlyHintsConfig {
-    pub fn new() -> Self {
+    const fn new() -> Self {
         Self { links: Vec::new() }
     }
 }
 
 /// Parsed configuration for the http-response module.
-pub struct ResponseConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ResponseConfig {
     pub abort: AbortConfig,
     pub ip_access: IpAccessConfig,
     pub status_rules: Vec<StatusRule>,
@@ -109,7 +129,7 @@ pub struct ResponseConfig {
 
 impl ResponseConfig {
     /// Parse all http-response directives from the layered configuration.
-    pub fn from_config(config: &LayeredConfiguration, engine: &ResponseEngine) -> Self {
+    pub(crate) fn from_config(config: &LayeredConfiguration, engine: &ResponseEngine) -> Self {
         let abort = parse_abort_config(config);
         let ip_access = parse_ip_access_config(config);
         let status_rules = parse_status_rules(config, None, engine);
@@ -123,7 +143,7 @@ impl ResponseConfig {
         }
     }
 
-    pub fn from_http_context(ctx: &HttpContext, engine: &ResponseEngine) -> Self {
+    pub(crate) fn from_http_context(ctx: &HttpContext, engine: &ResponseEngine) -> Self {
         let config = &ctx.configuration;
         let abort = parse_abort_config(config);
         let ip_access = parse_ip_access_config(config);
@@ -199,18 +219,13 @@ fn parse_status_rules(
 
     for entry in &status_entries {
         // The status code is the first argument
-        let status_code = match entry.args.first() {
-            Some(val) => {
-                if let Some(n) = val.as_number() {
-                    match n.try_into() {
-                        Ok(code) => code,
-                        Err(_) => continue,
-                    }
-                } else {
-                    continue;
-                }
-            }
-            None => continue,
+        let Some(status_code) = entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_number)
+            .and_then(|n| n.try_into().ok())
+        else {
+            continue;
         };
 
         let mut url = None;
@@ -227,25 +242,22 @@ fn parse_status_rules(
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             url = children.get_value("url").and_then(|v| {
-                if let Some(ctx) = ctx {
-                    v.as_string_with_interpolations(ctx)
-                } else {
-                    v.as_string_with_interpolations(&HashMap::new())
-                }
+                ctx.map_or_else(
+                    || v.as_string_with_interpolations(&HashMap::new()),
+                    |ctx| v.as_string_with_interpolations(ctx),
+                )
             });
             location = children.get_value("location").and_then(|v| {
-                if let Some(ctx) = ctx {
-                    v.as_string_with_interpolations(ctx)
-                } else {
-                    v.as_string_with_interpolations(&HashMap::new())
-                }
+                ctx.map_or_else(
+                    || v.as_string_with_interpolations(&HashMap::new()),
+                    |ctx| v.as_string_with_interpolations(ctx),
+                )
             });
             body = children.get_value("body").and_then(|v| {
-                if let Some(ctx) = ctx {
-                    v.as_string_with_interpolations(ctx)
-                } else {
-                    v.as_string_with_interpolations(&HashMap::new())
-                }
+                ctx.map_or_else(
+                    || v.as_string_with_interpolations(&HashMap::new()),
+                    |ctx| v.as_string_with_interpolations(ctx),
+                )
             });
 
             if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {

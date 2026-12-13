@@ -13,7 +13,11 @@ use memchr::memmem::Finder;
 use pin_project_lite::pin_project;
 
 /// A struct that can wrap a `Body` to replace contents.
-pub struct BodyReplacer {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct BodyReplacer {
     searched: Arc<Vec<u8>>,
     replacement: Arc<Vec<u8>>,
     once: bool,
@@ -21,7 +25,7 @@ pub struct BodyReplacer {
 
 impl BodyReplacer {
     /// Creates a new body replacer.
-    pub fn new(searched: &[u8], replacement: &[u8], once: bool) -> Self {
+    pub(crate) fn new(searched: &[u8], replacement: &[u8], once: bool) -> Self {
         Self {
             searched: Arc::new(searched.to_vec()),
             replacement: Arc::new(replacement.to_vec()),
@@ -30,7 +34,7 @@ impl BodyReplacer {
     }
 
     /// Wraps a `Body` to replace contents.
-    pub fn wrap<B>(&self, body: B) -> ReplaceBody<B>
+    pub(crate) fn wrap<B>(&self, body: B) -> ReplaceBody<B>
     where
         B: Body,
     {
@@ -81,73 +85,70 @@ where
                 // Flush any remaining buffer
                 if let Some(buffer) = this.buffer.take() {
                     return Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))));
-                } else {
-                    return Poll::Ready(None);
                 }
+                return Poll::Ready(None);
             }
             Poll::Pending => return Poll::Pending,
         };
 
-        let data_result = frame_raw.into_data();
-        if let Ok(mut data) = data_result {
-            let data_len = data.remaining();
-            let data_bytes = data.copy_to_bytes(data_len);
-
-            // If we've already replaced once and once=true, pass through
-            if (*this.replaced && *this.once) || this.searched.is_empty() {
-                return Poll::Ready(Some(Ok(Frame::data(data_bytes))));
+        let mut data = match frame_raw.into_data() {
+            Ok(data) => data,
+            Err(frame) => {
+                // Trailers (and any other non-data frame) pass through unchanged.
+                return Poll::Ready(Some(Ok(
+                    frame.map_data(|mut data| data.copy_to_bytes(data.remaining()))
+                )));
             }
+        };
+        let data_len = data.remaining();
+        let data_bytes = data.copy_to_bytes(data_len);
 
-            let mut replaced = Vec::with_capacity(data_len);
-            let finder = Finder::new(this.searched.as_slice());
-
-            // Combine buffer with current data
-            let combined_bytes = if let Some(buffer) = this.buffer.take() {
-                let mut combined_bytes = BytesMut::with_capacity(buffer.len() + data_len);
-                combined_bytes.put_slice(&buffer);
-                combined_bytes.put_slice(&data_bytes);
-                combined_bytes.freeze()
-            } else {
-                data_bytes
-            };
-
-            // Find and replace all occurrences
-            let mut last_beg_index = 0;
-            while let Some(index) = finder.find(&combined_bytes[last_beg_index..]) {
-                replaced.extend_from_slice(&combined_bytes[last_beg_index..last_beg_index + index]);
-                replaced.extend_from_slice(this.replacement.as_slice());
-
-                last_beg_index += index + this.searched.len();
-                *this.replaced = true;
-                if *this.once {
-                    break;
-                }
-            }
-
-            if combined_bytes.len() - last_beg_index < this.searched.len() {
-                // Keep in buffer - might be partial match
-                *this.buffer = Some(combined_bytes[last_beg_index..].to_vec());
-            } else {
-                // Add all but the last (searched.len() - 1) bytes to output
-                replaced.extend_from_slice(
-                    &combined_bytes[last_beg_index..combined_bytes.len() - this.searched.len()],
-                );
-                // Keep the tail in buffer for next frame
-                *this.buffer =
-                    Some(combined_bytes[combined_bytes.len() - this.searched.len()..].to_vec());
-            }
-
-            Poll::Ready(Some(Ok(Frame::data(Bytes::from(replaced)))))
-        } else if let Err(frame_raw) = data_result {
-            let trailers_result = frame_raw.into_trailers();
-            if let Ok(trailers) = trailers_result {
-                Poll::Ready(Some(Ok(Frame::trailers(trailers))))
-            } else {
-                unreachable!()
-            }
-        } else {
-            unreachable!()
+        // If we've already replaced once and once=true, pass through
+        if (*this.replaced && *this.once) || this.searched.is_empty() {
+            return Poll::Ready(Some(Ok(Frame::data(data_bytes))));
         }
+
+        let mut replaced = Vec::with_capacity(data_len);
+        let finder = Finder::new(this.searched.as_slice());
+
+        // Combine buffer with current data
+        let combined_bytes = if let Some(buffer) = this.buffer.take() {
+            let mut combined_bytes = BytesMut::with_capacity(buffer.len() + data_len);
+            combined_bytes.put_slice(&buffer);
+            combined_bytes.put_slice(&data_bytes);
+            combined_bytes.freeze()
+        } else {
+            data_bytes
+        };
+
+        // Find and replace all occurrences. `remaining` is the part of the input after the last
+        // replaced match.
+        let mut remaining: &[u8] = &combined_bytes;
+        while let Some(index) = finder.find(remaining) {
+            let Some((before_match, match_and_after)) = remaining.split_at_checked(index) else {
+                break;
+            };
+            replaced.extend_from_slice(before_match);
+            replaced.extend_from_slice(this.replacement.as_slice());
+
+            remaining = match_and_after
+                .get(this.searched.len()..)
+                .unwrap_or_default();
+            *this.replaced = true;
+            if *this.once {
+                break;
+            }
+        }
+
+        // Output everything except the last `searched.len()` bytes, which are kept in the buffer
+        // because they may be the start of a match that continues in the next frame. When fewer
+        // bytes remain, all of them are kept.
+        let keep_from = remaining.len().saturating_sub(this.searched.len());
+        let (output, tail) = remaining.split_at(keep_from);
+        replaced.extend_from_slice(output);
+        *this.buffer = Some(tail.to_vec());
+
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(replaced)))))
     }
 }
 

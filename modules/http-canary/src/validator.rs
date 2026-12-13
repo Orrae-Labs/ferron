@@ -15,7 +15,11 @@ const AFFINITY_KEYWORDS: &[&str] = &["ip", "cookie", "header", "hash"];
 
 /// Validator for `canary` configuration.
 #[derive(Default)]
-pub struct CanaryValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CanaryValidator;
 
 impl ConfigurationValidator for CanaryValidator {
     fn validate_block(
@@ -26,7 +30,7 @@ impl ConfigurationValidator for CanaryValidator {
         if let Some(entries) = config.directives.get("canary") {
             ctx.used_directives.insert("canary".to_string());
             for entry in entries {
-                self.validate_canary_entry(entry, ctx)?;
+                Self::validate_canary_entry(entry, ctx)?;
             }
         }
 
@@ -46,22 +50,45 @@ fn has_cookie_affinity(block: &ServerConfigurationBlock) -> bool {
         == Some("cookie")
 }
 
+/// Error for an unknown sub-directive inside a `canary { ... }` block.
+fn unknown_canary_directive(
+    key: &str,
+    entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(format!(
+        "Invalid `canary` — unknown sub-directive `{key}` inside canary block (recognized: {})",
+        CANARY_BLOCK_DIRECTIVES.join(", ")
+    ))
+    .with_span(entries.first().and_then(entry_span))
+}
+
+/// Error for an unknown sub-directive inside a `cookie { ... }` block.
+fn unknown_cookie_directive(
+    key: &str,
+    entries: &[ferron_core::config::ServerConfigurationDirectiveEntry],
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(format!(
+        "Invalid `cookie` — unknown sub-directive `{key}` inside cookie block (recognized: {})",
+        COOKIE_BLOCK_DIRECTIVES.join(", ")
+    ))
+    .with_span(entries.first().and_then(entry_span))
+}
+
 impl CanaryValidator {
     fn validate_canary_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
-        if entry.args.len() != 1 {
+        let [name] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `canary` — must have exactly one argument (the canary name), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
         if !matches!(
-            &entry.args[0],
+            name,
             ServerConfigurationValue::String(_, _)
                 | ServerConfigurationValue::InterpolatedString(_, _)
         ) {
@@ -78,11 +105,10 @@ impl CanaryValidator {
             .with_span(entry_span(entry)));
         };
 
-        self.validate_canary_block(children, ctx)
+        Self::validate_canary_block(children, ctx)
     }
 
     fn validate_canary_block(
-        &self,
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
@@ -92,22 +118,16 @@ impl CanaryValidator {
 
         for (key, entries) in block.directives.iter() {
             if !CANARY_BLOCK_DIRECTIVES.contains(&key.as_str()) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `canary` — unknown sub-directive `{key}` inside canary block (recognized: {})",
-                    CANARY_BLOCK_DIRECTIVES.join(", ")
-                ))
-                .with_span(entry_span(
-                    entries.first().expect("non-empty block directives"),
-                )));
+                return Err(unknown_canary_directive(key, entries));
             }
 
             sub.insert(key.clone());
             for entry in entries {
                 match key.as_str() {
-                    "affinity" => self.validate_affinity_entry(entry)?,
+                    "affinity" => Self::validate_affinity_entry(entry)?,
                     "variant" => {
                         variant_count += 1;
-                        if let Some(name) = self.validate_variant_entry(entry)? {
+                        if let Some(name) = Self::validate_variant_entry(entry)? {
                             if !variant_names.insert(name.clone()) {
                                 return Err(ConfigurationValidationError::from(format!(
                                     "Invalid `variant` — duplicate variant name `{name}` inside canary block"
@@ -116,9 +136,10 @@ impl CanaryValidator {
                             }
                         }
                     }
-                    "set_cookie" => self.validate_set_cookie_entry(entry)?,
-                    "cookie" => self.validate_cookie_entry(entry, ctx)?,
-                    _ => unreachable!(),
+                    "set_cookie" => Self::validate_set_cookie_entry(entry)?,
+                    "cookie" => Self::validate_cookie_entry(entry, ctx)?,
+                    // Checked against `CANARY_BLOCK_DIRECTIVES` above; kept as an error so a list/match mismatch cannot panic.
+                    _ => return Err(unknown_canary_directive(key, entries)),
                 }
             }
         }
@@ -147,7 +168,6 @@ impl CanaryValidator {
     }
 
     fn validate_set_cookie_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         if entry.args.len() > 1 {
@@ -162,7 +182,6 @@ impl CanaryValidator {
     }
 
     fn validate_cookie_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
         _ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ConfigurationValidationError> {
@@ -172,24 +191,20 @@ impl CanaryValidator {
 
         for (key, entries) in children.directives.iter() {
             if !COOKIE_BLOCK_DIRECTIVES.contains(&key.as_str()) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `cookie` — unknown sub-directive `{key}` inside cookie block (recognized: {})",
-                    COOKIE_BLOCK_DIRECTIVES.join(", ")
-                ))
-                .with_span(entry_span(entries.first().expect("non-empty block directives"))));
+                return Err(unknown_cookie_directive(key, entries));
             }
 
             for entry in entries {
                 match key.as_str() {
                     "ttl" => {
-                        if entry.args.len() != 1 {
+                        let [ttl] = entry.args.as_slice() else {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid `ttl` — requires exactly one duration argument, got {}",
                                 entry.args.len()
                             ))
                             .with_span(entry_span(entry)));
-                        }
-                        if entry.args[0].as_duration().is_none() {
+                        };
+                        if ttl.as_duration().is_none() {
                             return Err(ConfigurationValidationError::from(
                                 "Invalid `ttl` — the value must be a duration",
                             )
@@ -197,22 +212,22 @@ impl CanaryValidator {
                         }
                     }
                     "path" | "domain" | "samesite" => {
-                        if entry.args.len() != 1 {
+                        let [arg] = entry.args.as_slice() else {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid `{key}` — requires exactly one argument, got {}",
                                 entry.args.len()
                             ))
                             .with_span(entry_span(entry)));
-                        }
-                        if entry.args[0].as_str().is_none() {
+                        };
+                        let Some(value) = arg.as_str() else {
                             return Err(ConfigurationValidationError::from(format!(
                                 "Invalid `{key}` — the value must be a string"
                             ))
                             .with_span(entry_span(entry)));
-                        }
+                        };
                         if key.as_str() == "samesite" {
-                            let val = entry.args[0].as_str().map(|v| v.to_lowercase());
-                            if !matches!(val.as_deref(), Some("strict" | "lax" | "none")) {
+                            let samesite = value.to_lowercase();
+                            if !matches!(samesite.as_str(), "strict" | "lax" | "none") {
                                 return Err(ConfigurationValidationError::from(
                                     "Invalid `samesite` — must be one of strict, lax, or none",
                                 )
@@ -229,7 +244,8 @@ impl CanaryValidator {
                             .with_span(entry_span(entry)));
                         }
                     }
-                    _ => unreachable!(),
+                    // Checked against `COOKIE_BLOCK_DIRECTIVES` above; kept as an error so a list/match mismatch cannot panic.
+                    _ => return Err(unknown_cookie_directive(key, entries)),
                 }
             }
         }
@@ -238,7 +254,6 @@ impl CanaryValidator {
     }
 
     fn validate_affinity_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
         let Some(keyword) = entry.args.first().and_then(|a| a.as_str()) else {
@@ -248,14 +263,6 @@ impl CanaryValidator {
             ))
             .with_span(entry_span(entry)));
         };
-
-        if !AFFINITY_KEYWORDS.contains(&keyword) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `affinity` — unknown keyword `{keyword}` (recognized: {})",
-                AFFINITY_KEYWORDS.join(", ")
-            ))
-            .with_span(entry_span(entry)));
-        }
 
         match keyword {
             "ip" => {
@@ -267,15 +274,15 @@ impl CanaryValidator {
                 }
             }
             "cookie" | "header" | "hash" => {
-                if entry.args.len() != 2 {
+                let [_, name] = entry.args.as_slice() else {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `affinity` — `{keyword}` requires exactly one name argument, got {}",
                         entry.args.len().saturating_sub(1)
                     ))
                     .with_span(entry_span(entry)));
-                }
+                };
                 if !matches!(
-                    &entry.args[1],
+                    name,
                     ServerConfigurationValue::String(_, _)
                         | ServerConfigurationValue::InterpolatedString(_, _)
                 ) {
@@ -285,7 +292,13 @@ impl CanaryValidator {
                     .with_span(entry_span(entry)));
                 }
             }
-            _ => unreachable!(),
+            _ => {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `affinity` — unknown keyword `{keyword}` (recognized: {})",
+                    AFFINITY_KEYWORDS.join(", ")
+                ))
+                .with_span(entry_span(entry)));
+            }
         }
 
         Ok(())
@@ -293,25 +306,24 @@ impl CanaryValidator {
 
     /// Validate a `variant` entry and return its name on success.
     fn validate_variant_entry(
-        &self,
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<Option<String>, ConfigurationValidationError> {
-        if entry.args.len() != 2 {
+        let [name_arg, weight_arg] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `variant` — must have exactly two arguments (name and weight), got {}",
                 entry.args.len()
             ))
             .with_span(entry_span(entry)));
-        }
+        };
 
-        let Some(name) = entry.args[0].as_str() else {
+        let Some(name) = name_arg.as_str() else {
             return Err(ConfigurationValidationError::from(
                 "Invalid `variant` — the variant name must be a string",
             )
             .with_span(entry_span(entry)));
         };
 
-        let Some(weight) = entry.args[1].as_number() else {
+        let Some(weight) = weight_arg.as_number() else {
             return Err(ConfigurationValidationError::from(
                 "Invalid `variant` — the weight must be a positive whole number",
             )

@@ -8,12 +8,7 @@
 pub mod registry;
 pub mod token_bucket;
 
-// Exports used for fuzzing. For not fuzzing, they are unused
-// and marked with `#[allow(unused_imports)]`.
-#[allow(unused_imports)]
-pub use registry::TokenBucketRegistry;
-#[allow(unused_imports)]
-pub use token_bucket::{ConcurrentTokenBucket, TokenBucket};
+use registry::TokenBucketRegistry;
 
 use super::{BackendError, RateLimitBackend, RateLimitDecision};
 
@@ -28,6 +23,7 @@ pub struct MemoryBackend {
 
 impl MemoryBackend {
     /// Create a backend with the given bucket parameters.
+    #[must_use]
     pub fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
             registry: TokenBucketRegistry::new(capacity, refill_rate, ttl_secs, max_buckets),

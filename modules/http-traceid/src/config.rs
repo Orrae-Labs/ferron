@@ -4,7 +4,11 @@ use ferron_core::config::layer::LayeredConfiguration;
 use http::HeaderName;
 use typemap_rev::TypeMapKey;
 
-pub struct TraceIdConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TraceIdConfig {
     pub reflect_request: bool,
     pub header_name: HeaderName,
 }
@@ -21,7 +25,7 @@ impl Default for TraceIdConfig {
 
 impl TraceIdConfig {
     #[inline]
-    pub fn from_layered_config(layered_config: &LayeredConfiguration) -> Option<Self> {
+    pub(crate) fn from_layered_config(layered_config: &LayeredConfiguration) -> Option<Self> {
         let trace_id_header_block = layered_config.get_entry("trace_id_header", false)?;
 
         if !trace_id_header_block.get_flag() {

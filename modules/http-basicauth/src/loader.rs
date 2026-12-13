@@ -110,7 +110,7 @@ impl ModuleLoader for HttpBasicAuthModuleLoader {
                 if v.as_boolean() == Some(false) {
                     None
                 } else {
-                    Some(v.as_number().unwrap_or(128).max(1) as usize)
+                    Some(usize::try_from(v.as_number().unwrap_or(128).max(1)).unwrap_or(usize::MAX))
                 }
             });
 

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
 use ferron_http::abuse::{get_global_abuse_recorder, AbuseEvent, AbuseEventType};
@@ -23,7 +24,8 @@ use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
 
 use crate::backends::{
-    BackendError, MemoryBackend, RateLimitBackend, RateLimitBackendKind, RedisBackend,
+    BackendError, MemoryBackend, RateLimitBackend, RateLimitBackendKind, RateLimitDecision,
+    RedisBackend,
 };
 use crate::config::{
     parse_backend_config, parse_rate_limit_config, resolve_zone_id, BackendConfig, BackendType,
@@ -49,7 +51,7 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 /// different zones get isolated state and different Redis URLs don't share
 /// clients.
 pub struct RateLimitEngine {
-    /// Backends keyed by (zone_id, rule fingerprint, backend fingerprint).
+    /// Backends keyed by (`zone_id`, rule fingerprint, backend fingerprint).
     backends: Mutex<HashMap<(RateLimitZoneId, String, String), Arc<RateLimitBackendKind>>>,
     /// Last rejection-log time per (zone, rule fingerprint, lookup key).
     /// Bounds transition-log volume: a key logs at most once per
@@ -59,6 +61,7 @@ pub struct RateLimitEngine {
 
 impl RateLimitEngine {
     /// Create a new empty rate limit engine.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             backends: Mutex::new(HashMap::new()),
@@ -114,7 +117,7 @@ impl RateLimitEngine {
         let backend: RateLimitBackendKind = match backend_config.backend_type {
             BackendType::Memory => RateLimitBackendKind::Memory(MemoryBackend::new(
                 config.rate + config.burst,
-                config.rate as f64,
+                u64_to_f64(config.rate),
                 config.bucket_ttl_secs,
                 config.max_buckets,
             )),
@@ -133,10 +136,13 @@ impl RateLimitEngine {
             }
         };
 
-        let mut backends = self.backends.lock();
         // Another task may have inserted while we built the client.
-        let entry = backends.entry(key).or_insert_with(|| Arc::new(backend));
-        Ok(entry.clone())
+        Ok(self
+            .backends
+            .lock()
+            .entry(key)
+            .or_insert_with(|| Arc::new(backend))
+            .clone())
     }
 
     /// Decide whether a rejection for this key may be logged.
@@ -189,6 +195,10 @@ impl RateLimitEngine {
     /// Check all rate limit rules against the current request.
     ///
     /// Returns `Some(response)` if any rule is exhausted, or `None` if all rules pass.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     async fn check_rate_limits(&self, ctx: &mut HttpContext) -> Option<HttpResponse> {
         let rules = parse_rate_limit_config(&ctx.configuration);
         if rules.is_empty() {
@@ -203,413 +213,388 @@ impl RateLimitEngine {
         let backend_label = backend_config.backend_type.label().to_string();
 
         for config in &rules {
-            let key = match config.key.extract(ctx) {
-                Some(k) => k,
-                None => continue, // Can't extract key, skip this rule...
+            let scope = RuleScope {
+                zone_id: &zone_id,
+                config,
+                backend_label: &backend_label,
+                fail_open: backend_config.fail_open,
             };
-
-            let backend = match self.get_or_create_backend(config, &zone_id, &backend_config) {
-                Ok(b) => b,
-                Err(e) => {
-                    // Invalid backend config (e.g. redis without URL).
-                    Self::emit_backend_error(ctx, &zone_id, config, &backend_label, &e.to_string());
-                    if backend_config.fail_open {
-                        Self::emit_allowed(ctx, &zone_id, config, &backend_label, false);
-                        continue;
-                    }
-                    return Some(Self::make_response(config.deny_status, 1.0));
-                }
-            };
-
-            let fingerprint = Self::rule_fingerprint(config);
-            let is_redis = matches!(*backend, RateLimitBackendKind::Redis(_));
-            let lookup_key = if is_redis {
-                Self::namespaced_key(&zone_id, &fingerprint, &key)
-            } else {
-                key.clone()
-            };
-            let capacity = config.rate + config.burst;
-            let refill_rate = config.rate as f64;
-
-            // Attempt to consume one token, mapping backend errors.
-            let decision = match backend
-                .try_consume(&lookup_key, capacity, refill_rate, config.bucket_ttl_secs)
-                .await
-            {
-                Ok(d) => d,
-                Err(BackendError::AtCapacity) => {
-                    // Registry at capacity, apply backpressure
-                    ctx.events.emit(Event::Log(LogEvent {
-                        level: LogLevel::Warn,
-                        target: "ferron-http-ratelimit",
-                        message: "Rate limit registry at capacity — applying backpressure".into(),
-                        summary: "Rate limit registry at capacity".into(),
-                        attributes: vec![],
-                        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                    }));
-                    ctx.events.emit(Event::Metric(MetricEvent {
-                        name: "ferron.ratelimit.rejected",
-                        attributes: vec![
-                            (
-                                "ferron.ratelimit.zone",
-                                MetricAttributeValue::String(zone_id.label().to_string()),
-                            ),
-                            (
-                                "ferron.ratelimit.key_type",
-                                MetricAttributeValue::String(
-                                    key_type_label(&config.key).to_string(),
-                                ),
-                            ),
-                            (
-                                "ferron.ratelimit.backend",
-                                MetricAttributeValue::String(backend_label.clone()),
-                            ),
-                        ],
-                        ty: MetricType::Counter,
-                        value: MetricValue::U64(1),
-                        unit: Some("{request}"),
-                        description: Some(
-                            "Requests rejected due to rate limit registry at capacity.",
-                        ),
-                        trace_context: current_event_trace_context(ctx),
-                    }));
-                    {
-                        let sa = ctx.get_span_attributes();
-                        sa.insert(
-                            "ferron.ratelimit.result",
-                            TraceAttributeValue::String("rejected".to_string()),
-                        );
-                        sa.insert(
-                            "ferron.ratelimit.zone",
-                            TraceAttributeValue::String(zone_id.label().to_string()),
-                        );
-                        sa.insert(
-                            "ferron.ratelimit.key_type",
-                            TraceAttributeValue::String(key_type_label(&config.key).to_string()),
-                        );
-                        sa.insert(
-                            "ferron.ratelimit.backend",
-                            TraceAttributeValue::String(backend_label.clone()),
-                        );
-                        sa.insert(
-                            "ferron.ratelimit.limit",
-                            TraceAttributeValue::I64(config.rate as i64),
-                        );
-                        let log_fields = custom_access_log_fields(ctx);
-                        log_fields.insert(
-                            "ferron.ratelimit.result".into(),
-                            CustomAccessLogField::String("rejected".into()),
-                        );
-                        log_fields.insert(
-                            "ferron.ratelimit.zone".into(),
-                            CustomAccessLogField::String(zone_id.label().to_string()),
-                        );
-                    }
-                    return Some(Self::make_response(config.deny_status, 1.0));
-                }
-                Err(e @ (BackendError::Unavailable(_) | BackendError::Config(_))) => {
-                    Self::emit_backend_error(ctx, &zone_id, config, &backend_label, &e.to_string());
-                    if backend_config.fail_open {
-                        Self::emit_allowed(ctx, &zone_id, config, &backend_label, false);
-                        continue;
-                    }
-                    // Fail-closed: deny. Documented for high-security endpoints.
-                    Self::emit_rejected_for_backend_error(ctx, &zone_id, config, &backend_label);
-                    return Some(Self::make_response(config.deny_status, 1.0));
-                }
-            };
-
-            // Attempt to consume one token, with throttle handling.
-            // For Redis, throttle is a single sleep + single retry (never a
-            // busy loop), per agreed semantics.
-            let (allowed, throttled, retry_after) = if config.throttle {
-                if decision.allowed {
-                    (true, false, 0.0)
-                } else if is_redis {
-                    let wait = decision.retry_after_secs.clamp(0.0, 30.0);
-                    if wait > 0.0 {
-                        sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
-                    }
-                    match backend
-                        .try_consume(&lookup_key, capacity, refill_rate, config.bucket_ttl_secs)
-                        .await
-                    {
-                        Ok(second) if second.allowed => (true, true, 0.0),
-                        Ok(second) => (false, true, second.retry_after_secs),
-                        Err(BackendError::AtCapacity) => {
-                            return Some(Self::make_response(config.deny_status, 1.0));
-                        }
-                        Err(e) => {
-                            Self::emit_backend_error(
-                                ctx,
-                                &zone_id,
-                                config,
-                                &backend_label,
-                                &e.to_string(),
-                            );
-                            if backend_config.fail_open {
-                                Self::emit_allowed(ctx, &zone_id, config, &backend_label, true);
-                                continue;
-                            }
-                            return Some(Self::make_response(config.deny_status, 1.0));
-                        }
-                    }
-                } else {
-                    // In-memory: delegate to the bucket's blocking consume.
-                    match backend.consume_throttled(&lookup_key).await {
-                        Ok(was_throttled) => (true, was_throttled, 0.0),
-                        Err(BackendError::AtCapacity) => {
-                            return Some(Self::make_response(config.deny_status, 1.0));
-                        }
-                        Err(e) => {
-                            Self::emit_backend_error(
-                                ctx,
-                                &zone_id,
-                                config,
-                                &backend_label,
-                                &e.to_string(),
-                            );
-                            if backend_config.fail_open {
-                                Self::emit_allowed(ctx, &zone_id, config, &backend_label, true);
-                                continue;
-                            }
-                            return Some(Self::make_response(config.deny_status, 1.0));
-                        }
-                    }
-                }
-            } else {
-                (decision.allowed, false, decision.retry_after_secs)
-            };
-            if !allowed {
-                // Per-request rejection logs would spam the observability
-                // pipeline under rejection storms. Log the first rejection
-                // per key per suppression window instead; full per-request
-                // logs remain available via `log_rejections`. The raw key is
-                // only included in the opt-in log since it can identify a
-                // client (IP or user identifier).
-                if config.log_rejections {
-                    ctx.events.emit(Event::Log(LogEvent {
-                        level: LogLevel::Debug,
-                        message: format!(
-                            "Rate limit bucket exhausted for key \"{}\" (type: {})",
-                            key,
-                            key_type_label(&config.key)
-                        ),
-                        summary: "Rate limit bucket exhausted".into(),
-                        target: "ferron-ratelimit",
-                        attributes: vec![
-                            (
-                                "ferron.ratelimit.zone",
-                                LogAttributeValue::String(zone_id.label().to_string()),
-                            ),
-                            ("ferron.ratelimit.key", LogAttributeValue::String(key)),
-                            (
-                                "ferron.ratelimit.key_type",
-                                LogAttributeValue::String(key_type_label(&config.key).to_string()),
-                            ),
-                        ],
-                        trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                    }));
-                } else if self.should_log_rejection(zone_id.label(), &fingerprint, &lookup_key) {
-                    ctx.events.emit(Event::Log(LogEvent {
-                        level: LogLevel::Info,
-                        message: format!(
-                            "Rate limit rejecting requests in zone \"{}\" ({} req/s exceeded; further rejections for this key suppressed for {REJECTION_LOG_SUPPRESSION_SECS}s)",
-                            zone_id.label(),
-                            config.rate,
-                        ),
-                        summary: "Rate limit rejecting key".into(),
-                        target: "ferron-ratelimit",
-                        attributes: vec![
-                            (
-                                "ferron.ratelimit.zone",
-                                LogAttributeValue::String(zone_id.label().to_string()),
-                            ),
-                            (
-                                "ferron.ratelimit.key_type",
-                                LogAttributeValue::String(key_type_label(&config.key).to_string()),
-                            ),
-                            (
-                                "ferron.ratelimit.backend",
-                                LogAttributeValue::String(backend_label.clone()),
-                            ),
-                            (
-                                "ferron.ratelimit.limit",
-                                LogAttributeValue::I64(config.rate as i64),
-                            ),
-                        ],
-                        trace_context: ferron_http::trace_context::current_event_trace_context(
-                            ctx,
-                        ),
-                    }));
-                }
-                ctx.events.emit(Event::Metric(MetricEvent {
-                    name: "ferron.ratelimit.rejected",
-                    attributes: vec![
-                        (
-                            "ferron.ratelimit.zone",
-                            MetricAttributeValue::String(zone_id.label().to_string()),
-                        ),
-                        (
-                            "ferron.ratelimit.key_type",
-                            MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                        ),
-                        (
-                            "ferron.ratelimit.backend",
-                            MetricAttributeValue::String(backend_label.clone()),
-                        ),
-                    ],
-                    ty: MetricType::Counter,
-                    value: MetricValue::U64(1),
-                    unit: Some("{request}"),
-                    description: Some("Requests rejected due to exhausted rate limit buckets."),
-                    trace_context: current_event_trace_context(ctx),
-                }));
-
-                // Emit abuse event so the abuse protection module can track
-                // repeated rate limit violations and potentially ban the IP.
-                if let (Some(recorder), Some(ip)) = (
-                    get_global_abuse_recorder(),
-                    ctx.remote_address.map(|a| a.ip()),
-                ) {
-                    let abuse_event = AbuseEvent::new(
-                        AbuseEventType::RateLimitExceeded,
-                        ip,
-                        format!("Rate limit {} req/s exceeded", config.rate),
-                        50,
-                    );
-                    recorder.record_event(&abuse_event, ctx);
-                }
-
-                {
-                    let sa = ctx.get_span_attributes();
-                    sa.insert(
-                        "ferron.ratelimit.result",
-                        TraceAttributeValue::String("rejected".to_string()),
-                    );
-                    sa.insert(
-                        "ferron.ratelimit.zone",
-                        TraceAttributeValue::String(zone_id.label().to_string()),
-                    );
-                    sa.insert(
-                        "ferron.ratelimit.key_type",
-                        TraceAttributeValue::String(key_type_label(&config.key).to_string()),
-                    );
-                    sa.insert(
-                        "ferron.ratelimit.backend",
-                        TraceAttributeValue::String(backend_label.clone()),
-                    );
-                    sa.insert(
-                        "ferron.ratelimit.limit",
-                        TraceAttributeValue::I64(config.rate as i64),
-                    );
-                    sa.insert(
-                        "ferron.ratelimit.retry_after_secs",
-                        TraceAttributeValue::I64(retry_after.ceil() as i64),
-                    );
-                    let log_fields = custom_access_log_fields(ctx);
-                    log_fields.insert(
-                        "ferron.ratelimit.result".into(),
-                        CustomAccessLogField::String("rejected".into()),
-                    );
-                    log_fields.insert(
-                        "ferron.ratelimit.zone".into(),
-                        CustomAccessLogField::String(zone_id.label().to_string()),
-                    );
-                    log_fields.insert(
-                        "ferron.ratelimit.retry_after_secs".into(),
-                        CustomAccessLogField::U64(retry_after.ceil() as u64),
-                    );
-                }
-                return Some(Self::make_response(config.deny_status, retry_after));
-            }
-
-            // Token consumed successfully, emit allowed counter
-            ctx.events.emit(Event::Metric(MetricEvent {
-                name: "ferron.ratelimit.allowed",
-                attributes: vec![
-                    (
-                        "ferron.ratelimit.zone",
-                        MetricAttributeValue::String(zone_id.label().to_string()),
-                    ),
-                    (
-                        "ferron.ratelimit.key_type",
-                        MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                    ),
-                    (
-                        "ferron.ratelimit.backend",
-                        MetricAttributeValue::String(backend_label.clone()),
-                    ),
-                ],
-                ty: MetricType::Counter,
-                value: MetricValue::U64(1),
-                unit: Some("{request}"),
-                description: Some("Requests that passed rate limiting."),
-                trace_context: current_event_trace_context(ctx),
-            }));
-            if throttled {
-                ctx.events.emit(Event::Metric(MetricEvent {
-                    name: "ferron.ratelimit.throttled",
-                    attributes: vec![
-                        (
-                            "ferron.ratelimit.zone",
-                            MetricAttributeValue::String(zone_id.label().to_string()),
-                        ),
-                        (
-                            "ferron.ratelimit.key_type",
-                            MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                        ),
-                        (
-                            "ferron.ratelimit.backend",
-                            MetricAttributeValue::String(backend_label.clone()),
-                        ),
-                    ],
-                    ty: MetricType::Counter,
-                    value: MetricValue::U64(1),
-                    unit: Some("{request}"),
-                    description: Some("Requests that were throttled by rate limiting."),
-                    trace_context: current_event_trace_context(ctx),
-                }));
-            }
-            {
-                let sa = ctx.get_span_attributes();
-                sa.insert(
-                    "ferron.ratelimit.result",
-                    TraceAttributeValue::String(if throttled {
-                        "throttled".to_string()
-                    } else {
-                        "allowed".to_string()
-                    }),
-                );
-                sa.insert(
-                    "ferron.ratelimit.zone",
-                    TraceAttributeValue::String(zone_id.label().to_string()),
-                );
-                sa.insert(
-                    "ferron.ratelimit.key_type",
-                    TraceAttributeValue::String(key_type_label(&config.key).to_string()),
-                );
-                sa.insert(
-                    "ferron.ratelimit.backend",
-                    TraceAttributeValue::String(backend_label.clone()),
-                );
-                sa.insert(
-                    "ferron.ratelimit.limit",
-                    TraceAttributeValue::I64(config.rate as i64),
-                );
-                let log_fields = custom_access_log_fields(ctx);
-                log_fields.insert(
-                    "ferron.ratelimit.result".into(),
-                    CustomAccessLogField::String("allowed".into()),
-                );
-                log_fields.insert(
-                    "ferron.ratelimit.zone".into(),
-                    CustomAccessLogField::String(zone_id.label().to_string()),
-                );
+            match self.check_rule(ctx, &scope, &backend_config).await {
+                RuleOutcome::Passed => {}
+                RuleOutcome::Denied(response) => return Some(response),
             }
         }
 
         None
+    }
+
+    /// Checks one rule: consumes a token (throttling if configured) and records the result.
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
+    async fn check_rule(
+        &self,
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        backend_config: &BackendConfig,
+    ) -> RuleOutcome {
+        let config = scope.config;
+        let Some(key) = config.key.extract(ctx) else {
+            return RuleOutcome::Passed;
+        };
+
+        let backend = match self.get_or_create_backend(config, scope.zone_id, backend_config) {
+            Ok(b) => b,
+            Err(e) => {
+                // Invalid backend config (e.g. redis without URL).
+                return Self::backend_failure(ctx, scope, &e, false);
+            }
+        };
+
+        let fingerprint = Self::rule_fingerprint(config);
+        let is_redis = matches!(*backend, RateLimitBackendKind::Redis(_));
+        let lookup_key = if is_redis {
+            Self::namespaced_key(scope.zone_id, &fingerprint, &key)
+        } else {
+            key.clone()
+        };
+        let request = TokenRequest {
+            lookup_key: &lookup_key,
+            capacity: config.rate + config.burst,
+            refill_rate: u64_to_f64(config.rate),
+        };
+
+        // Attempt to consume one token, mapping backend errors.
+        let decision = match backend
+            .try_consume(
+                request.lookup_key,
+                request.capacity,
+                request.refill_rate,
+                config.bucket_ttl_secs,
+            )
+            .await
+        {
+            Ok(d) => d,
+            Err(BackendError::AtCapacity) => {
+                Self::emit_at_capacity(ctx, scope);
+                return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+            }
+            Err(e @ (BackendError::Unavailable(_) | BackendError::Config(_))) => {
+                Self::emit_backend_error(
+                    ctx,
+                    scope.zone_id,
+                    config,
+                    scope.backend_label,
+                    &e.to_string(),
+                );
+                if scope.fail_open {
+                    Self::emit_allowed(ctx, scope.zone_id, config, scope.backend_label, false);
+                    return RuleOutcome::Passed;
+                }
+                // Fail-closed: deny. Documented for high-security endpoints.
+                Self::emit_rejected_for_backend_error(
+                    ctx,
+                    scope.zone_id,
+                    config,
+                    scope.backend_label,
+                );
+                return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+            }
+        };
+
+        // Attempt to consume one token, with throttle handling.
+        let (allowed, throttled, retry_after) = if config.throttle {
+            match Self::throttle(ctx, scope, &backend, is_redis, &request, &decision).await {
+                ThrottleStep::Consumed {
+                    allowed,
+                    throttled,
+                    retry_after,
+                } => (allowed, throttled, retry_after),
+                ThrottleStep::Finished(outcome) => return outcome,
+            }
+        } else {
+            (decision.allowed, false, decision.retry_after_secs)
+        };
+        if !allowed {
+            self.emit_rejection(ctx, scope, key, &fingerprint, &lookup_key, retry_after);
+            return RuleOutcome::Denied(Self::make_response(config.deny_status, retry_after));
+        }
+
+        Self::emit_passed(ctx, scope, throttled);
+        RuleOutcome::Passed
+    }
+
+    /// Records a backend failure, then allows the request (fail-open) or denies it.
+    fn backend_failure(
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        error: &BackendError,
+        throttled: bool,
+    ) -> RuleOutcome {
+        Self::emit_backend_error(
+            ctx,
+            scope.zone_id,
+            scope.config,
+            scope.backend_label,
+            &error.to_string(),
+        );
+        if scope.fail_open {
+            Self::emit_allowed(
+                ctx,
+                scope.zone_id,
+                scope.config,
+                scope.backend_label,
+                throttled,
+            );
+            return RuleOutcome::Passed;
+        }
+        RuleOutcome::Denied(Self::make_response(scope.config.deny_status, 1.0))
+    }
+
+    /// Waits for a token on a throttled rule.
+    ///
+    /// For Redis, throttle is a single sleep + single retry (never a busy
+    /// loop), per agreed semantics. In memory, the bucket's blocking consume is used.
+    ///
+    /// Returns the consume result, or the rule's final outcome on a backend error.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn throttle(
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        backend: &RateLimitBackendKind,
+        is_redis: bool,
+        request: &TokenRequest<'_>,
+        decision: &RateLimitDecision,
+    ) -> ThrottleStep {
+        let deny = || {
+            ThrottleStep::Finished(RuleOutcome::Denied(Self::make_response(
+                scope.config.deny_status,
+                1.0,
+            )))
+        };
+        let consumed = |allowed, throttled, retry_after| ThrottleStep::Consumed {
+            allowed,
+            throttled,
+            retry_after,
+        };
+        if decision.allowed {
+            return consumed(true, false, 0.0);
+        }
+        if is_redis {
+            let wait = decision.retry_after_secs.clamp(0.0, 30.0);
+            if wait > 0.0 {
+                sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
+            }
+            match backend
+                .try_consume(
+                    request.lookup_key,
+                    request.capacity,
+                    request.refill_rate,
+                    scope.config.bucket_ttl_secs,
+                )
+                .await
+            {
+                Ok(second) if second.allowed => consumed(true, true, 0.0),
+                Ok(second) => consumed(false, true, second.retry_after_secs),
+                Err(BackendError::AtCapacity) => deny(),
+                Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
+            }
+        } else {
+            // In-memory: delegate to the bucket's blocking consume.
+            match backend.consume_throttled(request.lookup_key).await {
+                Ok(was_throttled) => consumed(true, was_throttled, 0.0),
+                Err(BackendError::AtCapacity) => deny(),
+                Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
+            }
+        }
+    }
+
+    /// Records a rejection because the bucket registry is at capacity.
+    fn emit_at_capacity(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
+        // Registry at capacity, apply backpressure
+        ctx.events.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            target: "ferron-http-ratelimit",
+            message: "Rate limit registry at capacity — applying backpressure".into(),
+            summary: "Rate limit registry at capacity".into(),
+            attributes: vec![],
+            trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+        }));
+        ctx.events.emit(Event::Metric(MetricEvent {
+            name: "ferron.ratelimit.rejected",
+            attributes: scope.metric_attributes(),
+            ty: MetricType::Counter,
+            value: MetricValue::U64(1),
+            unit: Some("{request}"),
+            description: Some("Requests rejected due to rate limit registry at capacity."),
+            trace_context: current_event_trace_context(ctx),
+        }));
+        scope.insert_span_attributes(ctx, "rejected");
+        let log_fields = custom_access_log_fields(ctx);
+        log_fields.insert(
+            "ferron.ratelimit.result".into(),
+            CustomAccessLogField::String("rejected".into()),
+        );
+        log_fields.insert(
+            "ferron.ratelimit.zone".into(),
+            CustomAccessLogField::String(scope.zone_id.label().to_string()),
+        );
+    }
+
+    /// Records a rejection because the bucket is exhausted, and reports it to abuse protection.
+    fn emit_rejection(
+        &self,
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        key: String,
+        fingerprint: &str,
+        lookup_key: &str,
+        retry_after: f64,
+    ) {
+        let config = scope.config;
+        let zone_id = scope.zone_id;
+        // Per-request rejection logs would spam the observability
+        // pipeline under rejection storms. Log the first rejection
+        // per key per suppression window instead; full per-request
+        // logs remain available via `log_rejections`. The raw key is
+        // only included in the opt-in log since it can identify a
+        // client (IP or user identifier).
+        if config.log_rejections {
+            ctx.events.emit(Event::Log(LogEvent {
+                level: LogLevel::Debug,
+                message: format!(
+                    "Rate limit bucket exhausted for key \"{}\" (type: {})",
+                    key,
+                    key_type_label(&config.key)
+                ),
+                summary: "Rate limit bucket exhausted".into(),
+                target: "ferron-ratelimit",
+                attributes: vec![
+                    (
+                        "ferron.ratelimit.zone",
+                        LogAttributeValue::String(zone_id.label().to_string()),
+                    ),
+                    ("ferron.ratelimit.key", LogAttributeValue::String(key)),
+                    (
+                        "ferron.ratelimit.key_type",
+                        LogAttributeValue::String(key_type_label(&config.key).to_string()),
+                    ),
+                ],
+                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            }));
+        } else if self.should_log_rejection(zone_id.label(), fingerprint, lookup_key) {
+            ctx.events.emit(Event::Log(LogEvent {
+                level: LogLevel::Info,
+                message: format!(
+                    "Rate limit rejecting requests in zone \"{}\" ({} req/s exceeded; further rejections for this key suppressed for {REJECTION_LOG_SUPPRESSION_SECS}s)",
+                    zone_id.label(),
+                    config.rate,
+                ),
+                summary: "Rate limit rejecting key".into(),
+                target: "ferron-ratelimit",
+                attributes: vec![
+                    (
+                        "ferron.ratelimit.zone",
+                        LogAttributeValue::String(zone_id.label().to_string()),
+                    ),
+                    (
+                        "ferron.ratelimit.key_type",
+                        LogAttributeValue::String(key_type_label(&config.key).to_string()),
+                    ),
+                    (
+                        "ferron.ratelimit.backend",
+                        LogAttributeValue::String(scope.backend_label.to_string()),
+                    ),
+                    (
+                        "ferron.ratelimit.limit",
+                        LogAttributeValue::I64(rate_as_i64(config.rate)),
+                    ),
+                ],
+                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            }));
+        }
+        ctx.events.emit(Event::Metric(MetricEvent {
+            name: "ferron.ratelimit.rejected",
+            attributes: scope.metric_attributes(),
+            ty: MetricType::Counter,
+            value: MetricValue::U64(1),
+            unit: Some("{request}"),
+            description: Some("Requests rejected due to exhausted rate limit buckets."),
+            trace_context: current_event_trace_context(ctx),
+        }));
+
+        // Emit abuse event so the abuse protection module can track
+        // repeated rate limit violations and potentially ban the IP.
+        if let (Some(recorder), Some(ip)) = (
+            get_global_abuse_recorder(),
+            ctx.remote_address.map(|a| a.ip()),
+        ) {
+            let abuse_event = AbuseEvent::new(
+                AbuseEventType::RateLimitExceeded,
+                ip,
+                format!("Rate limit {} req/s exceeded", config.rate),
+                50,
+            );
+            recorder.record_event(&abuse_event, ctx);
+        }
+
+        scope.insert_span_attributes(ctx, "rejected");
+        ctx.get_span_attributes().insert(
+            "ferron.ratelimit.retry_after_secs",
+            TraceAttributeValue::I64(f64_to_i64_saturating(retry_after.ceil())),
+        );
+        let log_fields = custom_access_log_fields(ctx);
+        log_fields.insert(
+            "ferron.ratelimit.result".into(),
+            CustomAccessLogField::String("rejected".into()),
+        );
+        log_fields.insert(
+            "ferron.ratelimit.zone".into(),
+            CustomAccessLogField::String(zone_id.label().to_string()),
+        );
+        log_fields.insert(
+            "ferron.ratelimit.retry_after_secs".into(),
+            CustomAccessLogField::U64(f64_to_u64_saturating(retry_after.ceil())),
+        );
+    }
+
+    /// Records a request that got a token (possibly after throttling).
+    fn emit_passed(ctx: &mut HttpContext, scope: &RuleScope<'_>, throttled: bool) {
+        // Token consumed successfully, emit allowed counter
+        ctx.events.emit(Event::Metric(MetricEvent {
+            name: "ferron.ratelimit.allowed",
+            attributes: scope.metric_attributes(),
+            ty: MetricType::Counter,
+            value: MetricValue::U64(1),
+            unit: Some("{request}"),
+            description: Some("Requests that passed rate limiting."),
+            trace_context: current_event_trace_context(ctx),
+        }));
+        if throttled {
+            ctx.events.emit(Event::Metric(MetricEvent {
+                name: "ferron.ratelimit.throttled",
+                attributes: scope.metric_attributes(),
+                ty: MetricType::Counter,
+                value: MetricValue::U64(1),
+                unit: Some("{request}"),
+                description: Some("Requests that were throttled by rate limiting."),
+                trace_context: current_event_trace_context(ctx),
+            }));
+        }
+        scope.insert_span_attributes(ctx, if throttled { "throttled" } else { "allowed" });
+        let log_fields = custom_access_log_fields(ctx);
+        log_fields.insert(
+            "ferron.ratelimit.result".into(),
+            CustomAccessLogField::String("allowed".into()),
+        );
+        log_fields.insert(
+            "ferron.ratelimit.zone".into(),
+            CustomAccessLogField::String(scope.zone_id.label().to_string()),
+        );
     }
 
     /// Emit `ferron.ratelimit.backend_errors` and a WARN log for Redis failures.
@@ -659,7 +644,7 @@ impl RateLimitEngine {
             ],
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
-            unit: Some("{error}"),
+            unit: Some(ERROR_UNIT),
             description: Some("Rate limit backend errors (e.g. Redis unavailable)."),
             trace_context: current_event_trace_context(ctx),
         }));
@@ -777,20 +762,108 @@ impl RateLimitEngine {
     }
 
     fn make_response(status: u16, retry_after_secs: f64) -> HttpResponse {
-        let retry_after_value = retry_after_secs.ceil().max(1.0) as u64;
+        let retry_after_value = f64_to_u64_saturating(retry_after_secs.ceil().max(1.0));
 
         let mut headers = HeaderMap::new();
-        // The value is digits only, so parsing cannot fail in practice;
-        // fall back to 1 rather than panicking on the request path.
-        if let Ok(value) = HeaderValue::from_str(&retry_after_value.to_string()) {
-            headers.insert(http::header::RETRY_AFTER, value);
-        }
+        headers.insert(
+            http::header::RETRY_AFTER,
+            HeaderValue::from(retry_after_value),
+        );
         HttpResponse::BuiltinError(status, Some(headers))
     }
 }
 
+/// Unit of the backend error counter, kept out of `emit_backend_error` because a literal
+/// `{error}` next to an `error` binding looks like a missed format argument.
+const ERROR_UNIT: &str = "{error}";
+
+/// Result of checking one rule.
+enum RuleOutcome {
+    /// The rule let the request through (or failed open).
+    Passed,
+    /// The rule denied the request with this response.
+    Denied(HttpResponse),
+}
+
+/// Result of waiting for a token on a throttled rule.
+enum ThrottleStep {
+    /// The backend answered; the rule continues with this result.
+    Consumed {
+        allowed: bool,
+        throttled: bool,
+        retry_after: f64,
+    },
+    /// A backend error already decided the rule.
+    Finished(RuleOutcome),
+}
+
+/// The rule being checked, with the per-request zone and backend it applies to.
+struct RuleScope<'a> {
+    zone_id: &'a RateLimitZoneId,
+    config: &'a RateLimitConfig,
+    backend_label: &'a str,
+    fail_open: bool,
+}
+
+impl RuleScope<'_> {
+    /// Zone, key type and backend attributes shared by the rate limit counters.
+    fn metric_attributes(&self) -> Vec<(&'static str, MetricAttributeValue)> {
+        vec![
+            (
+                "ferron.ratelimit.zone",
+                MetricAttributeValue::String(self.zone_id.label().to_string()),
+            ),
+            (
+                "ferron.ratelimit.key_type",
+                MetricAttributeValue::String(key_type_label(&self.config.key).to_string()),
+            ),
+            (
+                "ferron.ratelimit.backend",
+                MetricAttributeValue::String(self.backend_label.to_string()),
+            ),
+        ]
+    }
+
+    /// Records the result, zone, key type, backend and limit on the span.
+    fn insert_span_attributes(&self, ctx: &mut HttpContext, result: &str) {
+        let sa = ctx.get_span_attributes();
+        sa.insert(
+            "ferron.ratelimit.result",
+            TraceAttributeValue::String(result.to_string()),
+        );
+        sa.insert(
+            "ferron.ratelimit.zone",
+            TraceAttributeValue::String(self.zone_id.label().to_string()),
+        );
+        sa.insert(
+            "ferron.ratelimit.key_type",
+            TraceAttributeValue::String(key_type_label(&self.config.key).to_string()),
+        );
+        sa.insert(
+            "ferron.ratelimit.backend",
+            TraceAttributeValue::String(self.backend_label.to_string()),
+        );
+        sa.insert(
+            "ferron.ratelimit.limit",
+            TraceAttributeValue::I64(rate_as_i64(self.config.rate)),
+        );
+    }
+}
+
+/// One token request against a backend bucket.
+struct TokenRequest<'a> {
+    lookup_key: &'a str,
+    capacity: u64,
+    refill_rate: f64,
+}
+
+/// The rate as a log/trace attribute; rates above `i64::MAX` saturate.
+fn rate_as_i64(rate: u64) -> i64 {
+    i64::try_from(rate).unwrap_or(i64::MAX)
+}
+
 /// Returns a human-readable label for the key extractor type.
-fn key_type_label(key: &KeyExtractor) -> &'static str {
+const fn key_type_label(key: &KeyExtractor) -> &'static str {
     match key {
         KeyExtractor::RemoteAddress => "ip",
         KeyExtractor::Uri => "uri",
@@ -799,6 +872,10 @@ fn key_type_label(key: &KeyExtractor) -> &'static str {
 }
 
 /// Sleep that works on both primary (`zincio`) and secondary/tests (`tokio`).
+#[expect(
+    clippy::future_not_send,
+    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+)]
 async fn sleep_for_throttle(duration: std::time::Duration) {
     if tokio::runtime::Handle::try_current().is_ok() {
         tokio::time::sleep(duration).await;
@@ -820,14 +897,14 @@ pub struct RateLimitStage {
 
 impl RateLimitStage {
     /// Create a new rate limit stage with the shared engine.
-    pub fn new(engine: Arc<RateLimitEngine>) -> Self {
+    pub const fn new(engine: Arc<RateLimitEngine>) -> Self {
         Self { engine }
     }
 }
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for RateLimitStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "rate_limit"
     }
 

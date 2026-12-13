@@ -31,7 +31,11 @@ pin_project! {
 }
 
 impl ConnectedSocket {
-    pub async fn connect_tcp(addr: &str) -> Result<Self, std::io::Error> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(crate) async fn connect_tcp(addr: &str) -> Result<Self, std::io::Error> {
         let socket = zincio::net::TcpStream::connect(addr).await?;
         socket.set_nodelay(true)?;
         Ok(Self::Tcp {
@@ -40,7 +44,11 @@ impl ConnectedSocket {
     }
 
     #[cfg(unix)]
-    pub async fn connect_unix(path: &str) -> Result<Self, std::io::Error> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(crate) async fn connect_unix(path: &str) -> Result<Self, std::io::Error> {
         Ok(Self::Unix {
             socket: zincio::net::UnixStream::connect(path).await?.into_poll()?,
         })
@@ -48,12 +56,13 @@ impl ConnectedSocket {
 
     /// STUB: Intentional platform stub. Unix sockets are unavailable on non-Unix platforms;
     /// the full implementation is the `#[cfg(unix)]` variant above.
+    /// Returns a ready future so callers await it like the Unix variant.
     #[cfg(not(unix))]
-    pub async fn connect_unix(_path: &str) -> Result<Self, std::io::Error> {
-        Err(std::io::Error::new(
+    pub(crate) fn connect_unix(_path: &str) -> std::future::Ready<Result<Self, std::io::Error>> {
+        std::future::ready(Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "Unix sockets are not supports on non-Unix platforms.",
-        ))
+        )))
     }
 }
 
@@ -126,20 +135,24 @@ impl AsyncWrite for ConnectedSocket {
     #[inline]
     fn is_write_vectored(&self) -> bool {
         match self {
-            ConnectedSocket::Tcp { socket } => socket.is_write_vectored(),
+            Self::Tcp { socket } => socket.is_write_vectored(),
             #[cfg(unix)]
-            ConnectedSocket::Unix { socket } => socket.is_write_vectored(),
+            Self::Unix { socket } => socket.is_write_vectored(),
         }
     }
 }
 
-pub struct SendWrapBody<B> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SendWrapBody<B> {
     inner: send_wrapper::SendWrapper<std::pin::Pin<Box<B>>>,
 }
 
 impl<B> SendWrapBody<B> {
     #[inline]
-    pub fn new(inner: B) -> Self {
+    pub(crate) fn new(inner: B) -> Self {
         Self {
             inner: send_wrapper::SendWrapper::new(Box::pin(inner)),
         }
@@ -172,7 +185,7 @@ pin_project_lite::pin_project! {
 
 impl<B> TrackedBody<B> {
     #[inline]
-    pub fn new(inner: B, conn_item: ConnpoolItem) -> Self {
+    pub(crate) const fn new(inner: B, conn_item: ConnpoolItem) -> Self {
         Self {
             inner,
             _conn_item: conn_item,

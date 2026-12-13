@@ -10,7 +10,7 @@ use regex::{Regex, RegexBuilder};
 
 /// A compiled mapping rule from configuration.
 #[derive(Debug, Clone)]
-pub struct MapRule {
+struct MapRule {
     /// The source string.
     pub source: SourceString,
     /// The destination variable name (e.g., `category`).
@@ -23,7 +23,7 @@ pub struct MapRule {
 
 /// A single mapping entry within a `map` block.
 #[derive(Debug, Clone)]
-pub enum MapEntry {
+enum MapEntry {
     /// Exact string match (no wildcards).
     Exact { key: String, value: String },
     /// Wildcard match: the pattern contains `*` converted to regex.
@@ -34,7 +34,7 @@ pub enum MapEntry {
 
 /// A source string
 #[derive(Debug, Clone)]
-pub enum SourceString {
+enum SourceString {
     // A variable name (e.g., `request.uri.path`)
     VariableName(String),
     // An interpolated string (e.g., `"{{request.method}} {{request.uri.path}}"`)
@@ -44,7 +44,7 @@ pub enum SourceString {
 impl SourceString {
     /// Obtains the source string from a configuration value
     #[inline]
-    pub fn from_value(value: ferron_core::config::ServerConfigurationValue) -> Option<Self> {
+    fn from_value(value: ferron_core::config::ServerConfigurationValue) -> Option<Self> {
         match value {
             s @ ferron_core::config::ServerConfigurationValue::InterpolatedString(_, _) => {
                 Some(Self::Interpolated(s))
@@ -52,13 +52,15 @@ impl SourceString {
             ferron_core::config::ServerConfigurationValue::String(s, _) => {
                 Some(Self::VariableName(s))
             }
-            _ => None,
+            ferron_core::config::ServerConfigurationValue::Number(..)
+            | ferron_core::config::ServerConfigurationValue::Float(..)
+            | ferron_core::config::ServerConfigurationValue::Boolean(..) => None,
         }
     }
 
     /// Resolves the source string
     #[inline]
-    pub fn resolve(&self, variables: &impl Variables) -> String {
+    fn resolve(&self, variables: &impl Variables) -> String {
         match self {
             Self::VariableName(name) => variables.resolve(name).unwrap_or_default(),
             Self::Interpolated(value) => value
@@ -72,7 +74,11 @@ impl SourceString {
 /// against the given context, populating destination variables.
 ///
 /// Returns `true` if at least one map was evaluated, `false` otherwise.
-pub fn evaluate_map_directives(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn evaluate_map_directives(
     config: &LayeredConfiguration,
     variables: &impl Variables,
 ) -> Vec<(String, String)> {
@@ -86,7 +92,7 @@ pub fn evaluate_map_directives(
     for rule in rules {
         let source_value: String = rule.source.resolve(variables);
 
-        let result_value = evaluate_entries(&source_value, &rule.entries, &rule.default);
+        let result_value = evaluate_entries(&source_value, &rule.entries, rule.default.as_deref());
         results.push((rule.destination, result_value));
     }
 
@@ -96,7 +102,7 @@ pub fn evaluate_map_directives(
 /// Evaluate mapping entries against a source value, returning the matched result.
 ///
 /// Priority order: exact match -> wildcard match -> regex match -> default.
-fn evaluate_entries(source: &str, entries: &[MapEntry], default: &Option<String>) -> String {
+fn evaluate_entries(source: &str, entries: &[MapEntry], default: Option<&str>) -> String {
     for entry in entries {
         if let MapEntry::Exact { key, value } = entry {
             if source == key {
@@ -134,7 +140,7 @@ fn evaluate_entries(source: &str, entries: &[MapEntry], default: &Option<String>
         }
     }
 
-    default.clone().unwrap_or_default()
+    default.map_or_else(String::new, str::to_string)
 }
 
 /// Resolve capture group references ($1, $2, etc.) in the result value.
@@ -192,12 +198,12 @@ fn parse_map_entry(
     entry: &ServerConfigurationDirectiveEntry,
     ctx: &impl Variables,
 ) -> Option<MapRule> {
-    if entry.args.len() != 2 {
+    let [source, destination] = entry.args.as_slice() else {
         return None;
-    }
+    };
 
-    let source = SourceString::from_value(entry.args[0].clone())?;
-    let destination = entry.args[1].as_str()?.to_string();
+    let source = SourceString::from_value(source.clone())?;
+    let destination = destination.as_str()?.to_string();
 
     let block = entry.children.as_ref()?;
     let (entries, default) = parse_map_block(block, ctx);
@@ -232,8 +238,8 @@ fn parse_map_block(
 
     if let Some(exact_entries) = block.directives.get("exact") {
         for entry in exact_entries {
-            if entry.args.len() == 2 {
-                if let (Some(key), Some(value)) = (entry.args[0].as_str(), entry.args[1].as_str()) {
+            if let [key, value] = entry.args.as_slice() {
+                if let (Some(key), Some(value)) = (key.as_str(), value.as_str()) {
                     if key.contains('*') {
                         // Treat as wildcard
                         if let Some(wildcard_regex) = wildcard_to_regex(key) {
@@ -257,15 +263,12 @@ fn parse_map_block(
 
     if let Some(regex_entries) = block.directives.get("regex") {
         for entry in regex_entries {
-            if entry.args.len() >= 2 {
-                if let (Some(pattern), Some(value)) =
-                    (entry.args[0].as_str(), entry.args[1].as_str())
-                {
-                    let case_insensitive = if let Some(ref children) = entry.children {
-                        children.get_flag("case_insensitive")
-                    } else {
-                        false
-                    };
+            if let [pattern, value, ..] = entry.args.as_slice() {
+                if let (Some(pattern), Some(value)) = (pattern.as_str(), value.as_str()) {
+                    let case_insensitive = entry
+                        .children
+                        .as_ref()
+                        .is_some_and(|children| children.get_flag("case_insensitive"));
 
                     let regex_result = RegexBuilder::new(pattern)
                         .case_insensitive(case_insensitive)
@@ -306,5 +309,5 @@ fn wildcard_to_regex(pattern: &str) -> Option<String> {
     }
 
     // Anchor to full match
-    Some(format!("^{}$", result))
+    Some(format!("^{result}$"))
 }

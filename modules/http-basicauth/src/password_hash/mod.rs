@@ -12,6 +12,26 @@
 //! Base64 salt and hash fields accept both padded and unpadded encodings.
 
 #[cfg(not(feature = "fips"))]
+#[expect(
+    clippy::allow_attributes,
+    clippy::doc_markdown,
+    clippy::indexing_slicing,
+    clippy::unreadable_literal,
+    dead_code,
+    non_camel_case_types,
+    non_upper_case_globals,
+    unreachable_pub,
+    unsafe_code,
+    unused_imports,
+    reason = "bindgen generates the argon2 FFI bindings in build.rs; they are not edited by hand"
+)]
+#[cfg_attr(
+    windows,
+    expect(
+        non_snake_case,
+        reason = "bindgen emits Windows-only items with C names"
+    )
+)]
 mod argon2_sys;
 
 use std::num::NonZeroU32;
@@ -43,6 +63,10 @@ const MAX_HASH_LEN: usize = 4096;
 /// Returns `false` for unrecognized hash formats and malformed hashes.
 /// This function never panics.
 #[inline]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn verify_password(plain: &str, hash: &str) -> bool {
     if hash.starts_with("$argon2") {
         verify_argon2(plain, hash)
@@ -63,23 +87,21 @@ pub(crate) fn verify_password(plain: &str, hash: &str) -> bool {
 fn verify_argon2(plain: &str, hash: &str) -> bool {
     let segments: Vec<&str> = hash.split('$').collect();
     // `$argon2id$v=<v>$m=<m>,t=<t>,p=<p>$<salt_b64>$<hash_b64>`
-    if segments.len() != 6 || !segments[0].is_empty() {
+    let ["", algorithm, version, params, salt_b64, hash_b64] = segments.as_slice() else {
         return false;
-    }
+    };
 
-    let algorithm = match segments[1] {
+    let algorithm = match *algorithm {
         "argon2id" => self::argon2_sys::Argon2_type_Argon2_id,
         "argon2i" => self::argon2_sys::Argon2_type_Argon2_i,
         "argon2d" => self::argon2_sys::Argon2_type_Argon2_d,
         _ => return false,
     };
-    let version = match parse_argon2_version(segments[2]) {
-        Some(version) => version,
-        None => return false,
+    let Some(version) = parse_argon2_version(version) else {
+        return false;
     };
-    let (m_cost, t_cost, p_cost) = match parse_argon2_params(segments[3]) {
-        Some(params) => params,
-        None => return false,
+    let Some((m_cost, t_cost, p_cost)) = parse_argon2_params(params) else {
+        return false;
     };
     // Bound the cost parameters so a hostile hash cannot exhaust server
     // memory or CPU during verification.
@@ -87,24 +109,33 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
         return false;
     }
 
-    let mut salt = match decode_b64_ignore_padding(segments[4]) {
+    let mut salt = match decode_b64_ignore_padding(salt_b64) {
         Some(salt) if !salt.is_empty() && salt.len() <= MAX_SALT_LEN => salt,
         _ => return false,
     };
-    let expected = match decode_b64_ignore_padding(segments[5]) {
+    let expected = match decode_b64_ignore_padding(hash_b64) {
         Some(hash) if !hash.is_empty() && hash.len() <= MAX_HASH_LEN => hash,
         _ => return false,
     };
 
     let mut derived = vec![0u8; expected.len()];
     let plain_bytes = plain.as_bytes();
+    // The salt and hash lengths are bounded above, so only an over-long password can fail here.
+    let (Ok(outlen), Ok(saltlen), Ok(pwdlen)) = (
+        u32::try_from(derived.len()),
+        u32::try_from(salt.len()),
+        u32::try_from(plain_bytes.len()),
+    ) else {
+        return false;
+    };
     let mut ctx = self::argon2_sys::Argon2_Context {
         out: derived.as_mut_ptr(),
-        outlen: derived.len() as _,
+        outlen,
         salt: salt.as_mut_ptr(),
-        saltlen: salt.len() as _,
-        pwd: plain_bytes.as_ptr() as *mut u8,
-        pwdlen: plain_bytes.len() as _,
+        saltlen,
+        // `flags` below does not set `ARGON2_FLAG_CLEAR_PASSWORD`, so Argon2 only reads `pwd`.
+        pwd: plain_bytes.as_ptr().cast_mut(),
+        pwdlen,
         secret: std::ptr::null_mut(),
         secretlen: 0,
         ad: std::ptr::null_mut(),
@@ -118,10 +149,21 @@ fn verify_argon2(plain: &str, hash: &str) -> bool {
         free_cbk: None,
         flags: 0, // ARGON2_DEFAULT_FLAGS
     };
-    // SAFETY: `ctx` is initialized with valid pointers and parameters.
-    // Also, `rc` will be set to `0` on success, so we check it for equality with `0`.
-    // See https://github.com/P-H-C/phc-winner-argon2 README
-    let rc = unsafe { self::argon2_sys::argon2_ctx(&mut ctx, algorithm) };
+    // SAFETY: `argon2_ctx` reads and writes only through the pointers in `ctx`:
+    // - `out` points to `derived`, which is live, writable and exactly `outlen` bytes long.
+    // - `salt` points to `salt`, which is live and exactly `saltlen` bytes long.
+    // - `pwd` points to `plain_bytes`, which is live and exactly `pwdlen` bytes long. It is only
+    //   read, because `flags` is 0 (no `ARGON2_FLAG_CLEAR_PASSWORD`), so casting away `const`
+    //   is sound.
+    // - `secret` and `ad` are null with length 0, which the library accepts.
+    // - `allocate_cbk` and `free_cbk` are `None`, so the library uses its own allocator.
+    // All buffers outlive the call, and `ctx` is not used after it. `rc` is `0` (`ARGON2_OK`)
+    // on success. See the phc-winner-argon2 README.
+    #[expect(
+        unsafe_code,
+        reason = "FFI call into the vendored Argon2 C library; the pure-Rust `argon2` crate would replace the C build, which is out of scope for a lint pass"
+    )]
+    let rc = unsafe { self::argon2_sys::argon2_ctx(&raw mut ctx, algorithm) };
     if rc != 0 {
         return false;
     }
@@ -164,7 +206,7 @@ fn parse_argon2_params(params: &str) -> Option<(u32, u32, u32)> {
 /// The full implementation is the `#[cfg(not(feature = "fips"))]` variant above.
 #[cfg(feature = "fips")]
 #[inline]
-fn verify_argon2(_plain: &str, _hash: &str) -> bool {
+const fn verify_argon2(_plain: &str, _hash: &str) -> bool {
     false
 }
 
@@ -172,32 +214,30 @@ fn verify_argon2(_plain: &str, _hash: &str) -> bool {
 #[inline]
 fn verify_pbkdf2(plain: &str, hash: &str) -> bool {
     let segments: Vec<&str> = hash.split('$').collect();
-    if segments.len() != 5 || !segments[0].is_empty() {
+    let ["", algorithm, params, salt_b64, derived_key_b64] = segments.as_slice() else {
         return false;
-    }
+    };
 
-    let algorithm = match pbkdf2_algorithm(segments[1]) {
-        Some(algorithm) => algorithm,
-        None => return false,
+    let Some(algorithm) = pbkdf2_algorithm(algorithm) else {
+        return false;
     };
 
     // The params segment is either a bare iteration count (e.g. `600000`)
     // or the legacy PHC parameter form (e.g. `i=600000,l=32`).
-    let (iterations, expected_length) = match parse_pbkdf2_params(segments[2]) {
-        Some(params) => params,
-        None => return false,
+    let Some((iterations, expected_length)) = parse_pbkdf2_params(params) else {
+        return false;
     };
 
-    let salt = match decode_b64_ignore_padding(segments[3]) {
+    let salt = match decode_b64_ignore_padding(salt_b64) {
         Some(salt) if !salt.is_empty() => salt,
         _ => return false,
     };
-    let derived_key = match decode_b64_ignore_padding(segments[4]) {
+    let derived_key = match decode_b64_ignore_padding(derived_key_b64) {
         Some(key) if !key.is_empty() => key,
         _ => return false,
     };
 
-    if expected_length.is_some_and(|len| len != derived_key.len() as u32) {
+    if expected_length.is_some_and(|len| u32::try_from(derived_key.len()) != Ok(len)) {
         return false;
     }
 
@@ -246,13 +286,12 @@ fn parse_pbkdf2_params(params: &str) -> Option<(NonZeroU32, Option<u32>)> {
 #[inline]
 fn verify_scrypt(plain: &str, hash: &str) -> bool {
     let segments: Vec<&str> = hash.split('$').collect();
-    if segments.len() != 5 || !segments[0].is_empty() || segments[1] != "scrypt" {
+    let ["", "scrypt", params, salt_b64, hash_b64] = segments.as_slice() else {
         return false;
-    }
+    };
 
-    let (n_log, r, p) = match parse_scrypt_params(segments[2]) {
-        Some(params) => params,
-        None => return false,
+    let Some((n_log, r, p)) = parse_scrypt_params(params) else {
+        return false;
     };
     // AWS-LC requires 2 <= N <= 2^32 with N a power of two, so the log2
     // exponent must fit in 1..=32 to avoid an overflowing shift.
@@ -260,11 +299,11 @@ fn verify_scrypt(plain: &str, hash: &str) -> bool {
         return false;
     }
 
-    let salt = match decode_b64_ignore_padding(segments[3]) {
+    let salt = match decode_b64_ignore_padding(salt_b64) {
         Some(salt) if !salt.is_empty() => salt,
         _ => return false,
     };
-    let expected = match decode_b64_ignore_padding(segments[4]) {
+    let expected = match decode_b64_ignore_padding(hash_b64) {
         Some(hash) if !hash.is_empty() => hash,
         _ => return false,
     };
@@ -273,8 +312,15 @@ fn verify_scrypt(plain: &str, hash: &str) -> bool {
     // Had to use `aws-lc-sys` directly here, because `aws-lc-rs` doesn't expose
     // scrypt hashing functions
     //
-    // SAFETY: `plain`, `salt`, and `derived` are all valid UTF-8 strings,
-    // and `derived` is large enough to hold the output hash.
+    // SAFETY: `EVP_PBE_scrypt` reads `plain.len()` bytes from `plain` and `salt.len()` bytes
+    // from `salt`, and writes exactly `derived.len()` bytes to `derived`. Each pointer comes from
+    // a live slice paired with that slice's own length, and all three outlive the call. `N` is
+    // `1 << n_log` with `n_log` checked to be in 1..=32 above, so the shift cannot overflow `u64`.
+    // `ret` is `1` on success.
+    #[expect(
+        unsafe_code,
+        reason = "`aws-lc-rs` does not expose scrypt, and no safe scrypt crate is in Cargo.lock, so this calls `aws-lc-sys` directly"
+    )]
     let ret = unsafe {
         aws_lc_sys::EVP_PBE_scrypt(
             plain.as_ptr().cast(),
@@ -319,7 +365,7 @@ fn parse_scrypt_params(params: &str) -> Option<(u64, u64, u64)> {
 /// The full implementation is the `#[cfg(not(feature = "fips"))]` variant above.
 #[cfg(feature = "fips")]
 #[inline]
-fn verify_scrypt(_plain: &str, _hash: &str) -> bool {
+const fn verify_scrypt(_plain: &str, _hash: &str) -> bool {
     false
 }
 
@@ -334,7 +380,7 @@ fn verify_bcrypt(plain: &str, hash: &str) -> bool {
 /// The full implementation is the `#[cfg(not(feature = "fips"))]` variant above.
 #[cfg(feature = "fips")]
 #[inline]
-fn verify_bcrypt(_plain: &str, _hash: &str) -> bool {
+const fn verify_bcrypt(_plain: &str, _hash: &str) -> bool {
     false
 }
 
@@ -347,6 +393,7 @@ fn decode_b64_ignore_padding(input: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "fips"))]
     use base64::engine::general_purpose::STANDARD;
     use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
 

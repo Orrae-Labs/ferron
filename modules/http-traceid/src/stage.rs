@@ -14,14 +14,15 @@ use crate::config::TraceIdConfig;
 pub struct HttpTraceIdStage;
 
 impl HttpTraceIdStage {
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self
     }
 }
 
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpTraceIdStage {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "trace_id"
     }
 

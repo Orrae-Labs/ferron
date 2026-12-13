@@ -9,7 +9,11 @@ use ferron_core::validate_directive;
 
 use crate::dictionary::{open_dictionary, open_file, DictionarySource, LoadError, DIRECTIVE};
 
-pub struct DynamicCompressionConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DynamicCompressionConfigurationValidator;
 
 impl ConfigurationValidator for DynamicCompressionConfigurationValidator {
     fn validate_block(

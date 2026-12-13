@@ -47,84 +47,8 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
                     subblock_link: None,
                 },
                 DirectiveSubblock::default(),
-            )
-            .register(
-                Directive {
-                    name: "ban_duration",
-                    usage: "ban_duration <duration>",
-                    description: "This directive sets the ban duration for abusive IP addresses.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "rate_limit_threshold",
-                    usage: "rate_limit_threshold { events ...; window ... }",
-                    description: "This directive configures the rate limit threshold with events and window parameters.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "brute_force_threshold",
-                    usage: "brute_force_threshold { events ...; window ... }",
-                    description: "This directive configures the brute force threshold with events and window parameters.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "custom_threshold",
-                    usage: "custom_threshold { events ...; window ... }",
-                    description: "This directive configures a custom threshold with events and window parameters.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "error_rate_threshold",
-                    usage: "error_rate_threshold { events ...; window ...; status_codes ... }",
-                    description: "This directive configures the error rate threshold with events, window, and status codes.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "allowlist",
-                    usage: "allowlist <ip-or-cidr>...",
-                    description: "This directive specifies IP addresses or CIDR ranges exempt from abuse protection.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
-            )
-            .register(
-                Directive {
-                    name: "log_rejections",
-                    usage: "log_rejections [bool]",
-                    description: "This directive re-enables per-request ban rejection debug logs for forensics. Defaults to off; ban lifecycle transitions are logged instead.",
-                    applicable_protocols: Some(&["http"]),
-                    global_only: false,
-                    subblock_link: None,
-                },
-                DirectiveSubblock::custom("http_abuse_protection"),
             );
+        register_subblock_directives(registry);
     }
 
     fn register_per_protocol_configuration_validators(
@@ -145,7 +69,8 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
 
         // Share the registry globally so rate limit and basic auth modules
         // can emit abuse events without depending on this crate.
-        let _ = abuse::set_global_abuse_recorder(
+        // Only the first registry becomes the global recorder; a later call keeps the existing one.
+        let _already_set = abuse::set_global_abuse_recorder(
             abuse_registry.clone() as Arc<dyn abuse::AbuseRecorder>
         );
 
@@ -153,4 +78,87 @@ impl ModuleLoader for HttpAbuseProtectionModuleLoader {
             Arc::new(AbuseProtectionStage::new(abuse_registry.clone()))
         })
     }
+}
+
+/// Registers the directives inside an `abuse_protection { ... }` block.
+fn register_subblock_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
+    use ferron_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "ban_duration",
+                usage: "ban_duration <duration>",
+                description: "This directive sets the ban duration for abusive IP addresses.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "rate_limit_threshold",
+                usage: "rate_limit_threshold { events ...; window ... }",
+                description: "This directive configures the rate limit threshold with events and window parameters.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "brute_force_threshold",
+                usage: "brute_force_threshold { events ...; window ... }",
+                description: "This directive configures the brute force threshold with events and window parameters.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "custom_threshold",
+                usage: "custom_threshold { events ...; window ... }",
+                description: "This directive configures a custom threshold with events and window parameters.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "error_rate_threshold",
+                usage: "error_rate_threshold { events ...; window ...; status_codes ... }",
+                description: "This directive configures the error rate threshold with events, window, and status codes.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "allowlist",
+                usage: "allowlist <ip-or-cidr>...",
+                description: "This directive specifies IP addresses or CIDR ranges exempt from abuse protection.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        )
+        .register(
+            Directive {
+                name: "log_rejections",
+                usage: "log_rejections [bool]",
+                description: "This directive re-enables per-request ban rejection debug logs for forensics. Defaults to off; ban lifecycle transitions are logged instead.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_abuse_protection"),
+        );
 }

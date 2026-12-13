@@ -13,7 +13,11 @@ use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult}
 
 /// Configuration for a per-event-type threshold.
 #[derive(Debug, Clone)]
-pub struct EventThreshold {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct EventThreshold {
     /// Event type this threshold applies to.
     pub event_type: AbuseEventType,
     /// Number of events required to trigger a ban within the window.
@@ -23,7 +27,11 @@ pub struct EventThreshold {
 }
 
 impl EventThreshold {
-    pub fn new(event_type: AbuseEventType, events_count: usize, window_secs: u64) -> Self {
+    pub(crate) const fn new(
+        event_type: AbuseEventType,
+        events_count: usize,
+        window_secs: u64,
+    ) -> Self {
         Self {
             event_type,
             events_count,
@@ -34,7 +42,11 @@ impl EventThreshold {
 
 /// Configuration for an error rate threshold.
 #[derive(Debug, Clone)]
-pub struct ErrorRateThresholdConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ErrorRateThresholdConfig {
     /// The underlying event threshold (events count + window).
     pub event_threshold: EventThreshold,
     /// HTTP status codes that count as errors (e.g., 404, 403).
@@ -42,7 +54,7 @@ pub struct ErrorRateThresholdConfig {
 }
 
 impl ErrorRateThresholdConfig {
-    pub fn new(events_count: usize, window_secs: u64, status_codes: Vec<u16>) -> Self {
+    pub(crate) const fn new(events_count: usize, window_secs: u64, status_codes: Vec<u16>) -> Self {
         Self {
             event_threshold: EventThreshold::new(
                 AbuseEventType::ErrorRate,
@@ -56,7 +68,11 @@ impl ErrorRateThresholdConfig {
 
 /// Configuration for the abuse registry.
 #[derive(Debug, Clone)]
-pub struct AbuseRegistryConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbuseRegistryConfig {
     /// Whether abuse protection is enabled.
     pub enabled: bool,
     /// Duration of bans in seconds.
@@ -70,7 +86,7 @@ pub struct AbuseRegistryConfig {
 }
 
 impl AbuseRegistryConfig {
-    pub const DEFAULT_BAN_DURATION_SECS: u64 = 900; // 15 minutes
+    pub(crate) const DEFAULT_BAN_DURATION_SECS: u64 = 900; // 15 minutes
 }
 
 impl Default for AbuseRegistryConfig {
@@ -123,13 +139,15 @@ struct EventTracker {
 }
 
 impl EventTracker {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self { events: Vec::new() }
     }
 
     /// Prune events outside the given time window.
     fn prune(&mut self, window: Duration) {
-        let cutoff = Instant::now().checked_sub(window).unwrap_or(Instant::now());
+        let cutoff = Instant::now()
+            .checked_sub(window)
+            .unwrap_or_else(Instant::now);
         self.events.retain(|&t| t >= cutoff);
     }
 
@@ -139,7 +157,7 @@ impl EventTracker {
     }
 
     /// Get the count of events in the window.
-    fn count(&self) -> usize {
+    const fn count(&self) -> usize {
         self.events.len()
     }
 }
@@ -148,10 +166,14 @@ impl EventTracker {
 ///
 /// Manages per-IP ban records with automatic TTL-based expiration,
 /// and per-IP-per-event-type event tracking for threshold aggregation.
-pub struct AbuseRegistry {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbuseRegistry {
     /// Active bans by IP address.
     bans: DashMap<IpAddr, BanEntry, FxBuildHasher>,
-    /// Event trackers per IP and event type (key: "ip:event_type").
+    /// Event trackers per IP and event type (key: "`ip:event_type`").
     event_trackers: DashMap<String, EventTracker, FxBuildHasher>,
     /// Metrics: total bans triggered.
     bans_triggered: AtomicU64,
@@ -163,7 +185,11 @@ pub struct AbuseRegistry {
 
 /// Outcome of checking an IP against the ban list.
 #[derive(Debug, PartialEq, Eq)]
-pub enum BanCheck {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum BanCheck {
     /// The IP is currently banned.
     Banned {
         /// Reason recorded when the ban was triggered.
@@ -189,7 +215,7 @@ impl Default for AbuseRegistry {
 
 impl AbuseRegistry {
     /// Create a new abuse registry with the given configuration.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bans: DashMap::with_hasher(FxBuildHasher),
             event_trackers: DashMap::with_hasher(FxBuildHasher),
@@ -199,14 +225,14 @@ impl AbuseRegistry {
     }
 
     /// Check if an IP is allowlisted and therefore exempt from bans.
-    pub fn is_allowlisted(ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
+    fn is_allowlisted(ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
         config.allowlist.iter().any(|cidr| cidr.contains(&ip))
     }
 
     /// Check if an IP address is currently banned.
     ///
     /// Lazily evicts expired bans on access.
-    pub fn is_banned(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
+    pub(crate) fn is_banned(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
         matches!(self.check_ban(ip, config), BanCheck::Banned { .. })
     }
 
@@ -215,7 +241,7 @@ impl AbuseRegistry {
     /// Uses the entry API so observing an expiry and evicting it is atomic:
     /// concurrent observers either see the active ban or a clean map, and
     /// only the first observer of an expiry sees [`BanCheck::Expired`].
-    pub fn check_ban(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> BanCheck {
+    pub(crate) fn check_ban(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> BanCheck {
         if !config.enabled {
             return BanCheck::Clean;
         }
@@ -258,7 +284,7 @@ impl AbuseRegistry {
     }
 
     /// Current number of active (unexpired) bans.
-    pub fn active_ban_count(&self) -> u64 {
+    pub(crate) fn active_ban_count(&self) -> u64 {
         self.active_bans.load(Ordering::Relaxed)
     }
 
@@ -286,7 +312,11 @@ impl AbuseRegistry {
     ///
     /// Returns `EventResult::BanTriggered` if the event caused a threshold to be met,
     /// otherwise returns `EventResult::Recorded`.
-    pub fn record_event(&self, event: &AbuseEvent, config: &AbuseRegistryConfig) -> EventResult {
+    pub(crate) fn record_event(
+        &self,
+        event: &AbuseEvent,
+        config: &AbuseRegistryConfig,
+    ) -> EventResult {
         if !config.enabled {
             return EventResult::Recorded;
         }
@@ -325,14 +355,13 @@ impl AbuseRegistry {
             .or_insert_with(EventTracker::new);
 
         // Find matching threshold (cloned to avoid holding the config lock)
-        let threshold = match config
+        let Some(threshold) = config
             .thresholds
             .iter()
             .find(|t| t.event_type == event.event_type)
             .cloned()
-        {
-            Some(t) => t,
-            None => return EventResult::Recorded, // No threshold for this event type
+        else {
+            return EventResult::Recorded;
         };
 
         // Prune old events outside the window
@@ -379,9 +408,8 @@ impl AbuseRegistry {
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
     ) -> EventResult {
-        let status_code = match event.status_code {
-            Some(sc) => sc,
-            None => return EventResult::Recorded,
+        let Some(status_code) = event.status_code else {
+            return EventResult::Recorded;
         };
 
         let mut overall_result = EventResult::Recorded;
@@ -401,7 +429,7 @@ impl AbuseRegistry {
                 error_threshold
                     .status_codes
                     .iter()
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(",")
             );
@@ -437,7 +465,7 @@ impl AbuseRegistry {
 
     /// Get the total number of bans triggered since startup.
     #[cfg(test)]
-    pub fn total_bans_triggered(&self) -> u64 {
+    fn total_bans_triggered(&self) -> u64 {
         self.bans_triggered.load(Ordering::Relaxed)
     }
 
@@ -448,17 +476,17 @@ impl AbuseRegistry {
     /// lazily. Without an upper bound on the eviction window, default
     /// thresholds (up to 5 minutes) are used as a safe fallback.
     #[cfg(test)]
-    pub fn evict_stale_trackers(&self) {
+    fn evict_stale_trackers(&self) {
         self.evict_stale_trackers_with_window(Duration::from_secs(3600));
     }
 
     /// Evict event trackers whose events are all older than `max_window`.
     /// Passing a conservative window ensures we keep at least as much
     /// state as any configured threshold needs.
-    pub fn evict_stale_trackers_with_window(&self, max_window: Duration) {
+    fn evict_stale_trackers_with_window(&self, max_window: Duration) {
         let cutoff = Instant::now()
             .checked_sub(max_window)
-            .unwrap_or(Instant::now());
+            .unwrap_or_else(Instant::now);
         self.event_trackers
             .retain(|_, tracker| tracker.events.iter().any(|&t| t >= cutoff));
     }
@@ -467,11 +495,12 @@ impl AbuseRegistry {
 impl AbuseRecorder for AbuseRegistry {
     #[inline]
     fn record_event(&self, event: &AbuseEvent, ctx: &HttpContext) -> EventResult {
-        let result = if let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() {
-            self.record_event(event, config)
-        } else {
-            EventResult::Recorded
-        };
+        let result = ctx
+            .extensions
+            .get::<AbuseRegistryConfig>()
+            .map_or(EventResult::Recorded, |config| {
+                self.record_event(event, config)
+            });
 
         if result == EventResult::BanTriggered {
             ctx.events.emit(ferron_observability::Event::Log(
@@ -538,6 +567,10 @@ impl AbuseRecorder for AbuseRegistry {
 ///
 /// Callers must only invoke this for bans they evicted themselves (see
 /// [`AbuseRegistry::check_ban`]) so each expiry is reported exactly once.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, active_bans: u64) {
     ctx.events.emit(ferron_observability::Event::Log(
         ferron_observability::LogEvent {
@@ -669,7 +702,9 @@ mod tests {
         assert!(registry.is_banned(test_ip(), &make_test_config()));
         match registry.check_ban(test_ip(), &make_test_config()) {
             BanCheck::Banned { reason, .. } => assert_eq!(reason, "Too fast"),
-            other => panic!("expected Banned, got {other:?}"),
+            other @ (BanCheck::Expired { .. } | BanCheck::Clean) => {
+                panic!("expected Banned, got {other:?}")
+            }
         }
         assert_eq!(registry.total_bans_triggered(), 1);
     }
@@ -1155,7 +1190,9 @@ mod tests {
                 assert_eq!(reason, "Too fast");
                 assert!(remaining.as_secs() <= 60);
             }
-            other => panic!("expected Banned, got {other:?}"),
+            other @ (BanCheck::Expired { .. } | BanCheck::Clean) => {
+                panic!("expected Banned, got {other:?}")
+            }
         }
         // Observing an active ban must not evict it.
         assert!(registry.is_banned(test_ip(), &config));
@@ -1182,7 +1219,9 @@ mod tests {
         // Zero-duration bans are already expired on first observation.
         match registry.check_ban(test_ip(), &config) {
             BanCheck::Expired { reason } => assert_eq!(reason, "Too fast"),
-            other => panic!("expected Expired, got {other:?}"),
+            other @ (BanCheck::Banned { .. } | BanCheck::Clean) => {
+                panic!("expected Expired, got {other:?}")
+            }
         }
         // The entry was evicted: later observers see a clean map, so an
         // expiry transition can only ever be reported once.

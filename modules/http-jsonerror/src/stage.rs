@@ -13,7 +13,7 @@ use http_body_util::{BodyExt, Full};
 use crate::config::{JsonErrorConfig, JsonErrorFormat};
 
 /// Status code descriptions matching the built-in HTML error pages.
-fn status_description(status: u16) -> &'static str {
+const fn status_description(status: u16) -> &'static str {
     match status {
         400 => "The request was invalid.",
         401 => "Authentication is required to access the resource.",
@@ -73,7 +73,7 @@ impl Default for JsonErrorStage {
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpErrorContext> for JsonErrorStage {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "json_error"
     }
 
@@ -128,7 +128,7 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
             .header(header::CONTENT_LENGTH, bytes.len());
 
         if let Some(ref headers) = ctx.headers {
-            for (name, value) in headers.iter() {
+            for (name, value) in headers {
                 builder = builder.header(name.clone(), value.clone());
             }
         }
@@ -149,11 +149,15 @@ fn build_problem_json(
     config: &JsonErrorConfig,
     trace_id: Option<&str>,
 ) -> Result<String, serde_json::Error> {
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "`{status}` is the placeholder users write in `type_uri`, not a format argument"
+    )]
     let type_uri = config.type_uri.replace("{status}", &status.to_string());
 
     let reason = http::StatusCode::from_u16(status)
         .ok()
-        .and_then(|s| s.canonical_reason().map(|r| r.to_string()))
+        .and_then(|s| s.canonical_reason().map(std::string::ToString::to_string))
         .unwrap_or_else(|| "Unknown".to_string());
 
     let mut parts = serde_json::Map::default();
@@ -177,7 +181,7 @@ fn build_simple_json(
 ) -> Result<String, serde_json::Error> {
     let reason = http::StatusCode::from_u16(status)
         .ok()
-        .and_then(|s| s.canonical_reason().map(|r| r.to_string()))
+        .and_then(|s| s.canonical_reason().map(std::string::ToString::to_string))
         .unwrap_or_else(|| "Unknown".to_string());
 
     let mut parts = serde_json::Map::default();

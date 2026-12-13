@@ -8,7 +8,11 @@ use crate::registry::{AbuseRegistryConfig, ErrorRateThresholdConfig, EventThresh
 
 /// Parsed abuse protection configuration from ferron.conf.
 #[derive(Debug, Clone, Default)]
-pub struct AbuseProtectionConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AbuseProtectionConfig {
     pub registry_config: AbuseRegistryConfig,
     /// Opt back into per-request ban rejection debug logs (for forensics).
     /// Defaults to `false`: ban lifecycle transitions (triggered / expired)
@@ -35,16 +39,15 @@ pub struct AbuseProtectionConfig {
 ///     }
 /// }
 /// ```
-pub fn parse_abuse_protection_config(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_abuse_protection_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
 ) -> Option<AbuseProtectionConfig> {
     let entries = config.get_entries("abuse_protection", true);
-
-    if entries.is_empty() {
-        return None;
-    }
-
-    let entry = entries[0];
+    let entry = entries.first()?;
     if !entry.get_flag() {
         return Some(AbuseProtectionConfig {
             registry_config: AbuseRegistryConfig {
@@ -55,7 +58,7 @@ pub fn parse_abuse_protection_config(
         });
     }
 
-    if let Some(children) = &entry.children {
+    entry.children.as_ref().and_then(|children| {
         let log_rejections = children.get_flag("log_rejections");
         parse_abuse_protection_block(children)
             .ok()
@@ -63,9 +66,7 @@ pub fn parse_abuse_protection_config(
                 registry_config,
                 log_rejections,
             })
-    } else {
-        None
-    }
+    })
 }
 
 fn parse_abuse_protection_block(
@@ -73,9 +74,10 @@ fn parse_abuse_protection_block(
 ) -> Result<AbuseRegistryConfig, String> {
     let ban_duration_secs = block
         .get_value("ban_duration")
-        .and_then(|v| v.as_duration())
-        .map(|d| d.as_secs())
-        .unwrap_or(AbuseRegistryConfig::DEFAULT_BAN_DURATION_SECS);
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .map_or(AbuseRegistryConfig::DEFAULT_BAN_DURATION_SECS, |d| {
+            d.as_secs()
+        });
 
     let mut thresholds = Vec::new();
 
@@ -158,14 +160,14 @@ fn parse_threshold_block(
 ) -> Result<Option<EventThreshold>, String> {
     let events_count = block
         .get_value("events")
-        .and_then(|v| v.as_number())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
-        .ok_or_else(|| "threshold: 'events' must be a positive number".to_string())?
-        as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "threshold: 'events' must be a positive number".to_string())?;
 
     let window_secs = block
         .get_value("window")
-        .and_then(|v| v.as_duration())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
         .ok_or_else(|| "threshold: 'window' must be a duration".to_string())?;
 
@@ -181,15 +183,15 @@ fn parse_error_rate_threshold_block(
 ) -> Result<ErrorRateThresholdConfig, String> {
     let events_count = block
         .get_value("events")
-        .and_then(|v| v.as_number())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
         .filter(|&n| n > 0)
-        .unwrap_or(50) as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(50);
 
     let window_secs = block
         .get_value("window")
-        .and_then(|v| v.as_duration())
-        .map(|d| d.as_secs())
-        .unwrap_or(60);
+        .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
+        .map_or(60, |d| d.as_secs());
 
     let mut status_codes = Vec::new();
     if let Some(entries) = block.directives.get("status_codes") {
