@@ -83,7 +83,7 @@ pub(super) async fn wait_for_dns_propagation(
     }
 }
 
-/// Cleans up challenge data after certificate issuance.
+/// Cleans up challenge data after an order, whether it succeeded or failed.
 ///
 /// Clears in-memory locks and removes shared challenge files published for
 /// peers (best-effort; expired leftovers are pruned by TTL anyway).

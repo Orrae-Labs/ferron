@@ -520,22 +520,27 @@ async fn provision_certificate_inner(
     );
     let mut order = create_order(config, acme_account, account_cache_key, &new_order, &log).await?;
 
-    let dns_01_domains = complete_authorizations(config, &mut order, &log).await?;
-    wait_until_order_ready(&mut order, &log).await?;
-    let (certificate_chain_pem, private_key_pem) = finalize_order(config, &mut order, &log).await?;
-    store_and_install_certificate(
-        config,
-        certificate_cache_key,
-        certificate_chain_pem,
-        private_key_pem,
-        event_sink,
-    )
-    .await?;
+    let mut dns_01_domains = Vec::new();
+    let order_result = async {
+        complete_authorizations(config, &mut order, &mut dns_01_domains, &log).await?;
+        wait_until_order_ready(&mut order, &log).await?;
+        let (certificate_chain_pem, private_key_pem) =
+            finalize_order(config, &mut order, &log).await?;
+        store_and_install_certificate(
+            config,
+            certificate_cache_key,
+            certificate_chain_pem,
+            private_key_pem,
+            event_sink,
+        )
+        .await
+    }
+    .await;
 
-    // Don't leave stale DNS records...
+    // Remove published challenges whether or not the order succeeded.
     cleanup_challenge_data(config, &dns_01_domains, event_sink).await;
 
-    Ok(())
+    order_result
 }
 
 /// Places a new order, recreating the ACME account once if the server no
@@ -627,12 +632,12 @@ async fn create_order(
 async fn complete_authorizations(
     config: &AcmeConfig,
     order: &mut instant_acme::Order,
+    dns_01_domains: &mut Vec<String>,
     log: &OrderLog<'_>,
-) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = log.domains;
     let provider_name = log.provider_name;
     let event_sink = log.event_sink;
-    let mut dns_01_domains = Vec::new();
     let mut authorizations = order.authorizations();
     while let Some(auth) = authorizations.next().await {
         let mut auth = auth?;
@@ -722,7 +727,7 @@ async fn complete_authorizations(
             ),
         );
     }
-    Ok(dns_01_domains)
+    Ok(())
 }
 
 /// Logs that the server offers no challenge of the configured type and
