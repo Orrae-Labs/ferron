@@ -1565,6 +1565,7 @@ fn translate_status(
     let BlockContext {
         statements,
         diagnostics,
+        nested_directives,
         ..
     } = ctx;
     let code = node
@@ -1573,7 +1574,7 @@ fn translate_status(
         .and_then(|e| kdl_i64(&e.value))
         .ok_or_else(|| anyhow::anyhow!("status code must be an integer"))?;
     if code == 401 {
-        translate_basic_auth_status(node, diagnostics);
+        translate_basic_auth_status(node, diagnostics, nested_directives);
     } else {
         let status_block = status_options_block(node, diagnostics);
         statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
@@ -1591,62 +1592,54 @@ fn translate_status(
 }
 
 /// Reports a Ferron 2 `status 401` (HTTP basic authentication) directive as
-/// needing manual conversion.
+/// needing manual conversion, and carries its `realm` and `brute_protection`
+/// properties into the host's `basic_auth` block, where `user` puts the users.
 fn translate_basic_auth_status(
     node: &kdlite::dom::Node<'static>,
     diagnostics: &mut MigrationDiagnostics,
+    nested_directives: &mut HashMap<String, ferronconf::Block>,
 ) {
     diagnostics.todo("Manual review recommended for 'status 401' (Basic Auth). Ferron 3 uses a different approach for authentication.");
     diagnostics.warn("Directive 'status 401' was detected but automatic conversion is incomplete. Manual configuration is required.");
-    let mut basic_auth_block = ferronconf::Block {
-        trailing_comments: HashMap::new(),
-        blank_lines_before: HashMap::new(),
-        statements: vec![],
-        span: ferronconf::Span { line: 0, column: 0 },
-    };
-
+    let mut options = Vec::new();
     for entry in node.entries.iter().skip(1) {
-        if let Some(key) = entry.key() {
-            match key {
-                "realm" => {
-                    if let kdlite::dom::Value::String(s) = &entry.value {
-                        basic_auth_block
-                            .statements
-                            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                                trailing_comment: None,
-                                name: "realm".to_string(),
-                                args: vec![ferronconf::Value::String(
-                                    s.to_string(),
-                                    ferronconf::Span { line: 0, column: 0 },
-                                )],
-                                block: None,
-                                span: ferronconf::Span { line: 0, column: 0 },
-                            }));
-                    }
-                }
-                "brute_protection" => {
-                    if let kdlite::dom::Value::Bool(s) = &entry.value {
-                        basic_auth_block
-                            .statements
-                            .push(ferronconf::Statement::Directive(ferronconf::Directive {
-                                trailing_comment: None,
-                                name: "brute_force_protection".to_string(),
-                                args: vec![ferronconf::Value::Boolean(
-                                    *s,
-                                    ferronconf::Span { line: 0, column: 0 },
-                                )],
-                                block: None,
-                                span: ferronconf::Span { line: 0, column: 0 },
-                            }));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let directive = match (entry.key(), &entry.value) {
+            (Some("realm"), kdlite::dom::Value::String(realm)) => (
+                "realm",
+                ferronconf::Value::String(
+                    realm.to_string(),
+                    ferronconf::Span { line: 0, column: 0 },
+                ),
+            ),
+            // Brute-force protection is on by default in Ferron 3, which
+            // takes a settings block or `false`, so only `false` is written.
+            (Some("brute_protection"), kdlite::dom::Value::Bool(false)) => (
+                "brute_force_protection",
+                ferronconf::Value::Boolean(false, ferronconf::Span { line: 0, column: 0 }),
+            ),
+            _ => continue,
+        };
+        options.push(ferronconf::Statement::Directive(ferronconf::Directive {
+            trailing_comment: None,
+            name: directive.0.to_string(),
+            args: vec![directive.1],
+            block: None,
+            span: ferronconf::Span { line: 0, column: 0 },
+        }));
     }
-    // FIXME: `basic_auth_block` is built but never added to the output, so
-    // `realm` and `brute_protection` are dropped. Kept as is in a lint-only change.
-    drop(basic_auth_block);
+    if options.is_empty() {
+        return;
+    }
+    nested_directives
+        .entry("basic_auth".to_string())
+        .or_insert_with(|| ferronconf::Block {
+            trailing_comments: HashMap::new(),
+            blank_lines_before: HashMap::new(),
+            statements: vec![],
+            span: ferronconf::Span { line: 0, column: 0 },
+        })
+        .statements
+        .extend(options);
 }
 
 /// Builds the block of a Ferron 3 `status` directive from the `url`, `regex`,
@@ -4749,6 +4742,17 @@ mod tests {
         );
         assert!(output.contains("!= \"/admin\""), "{output}");
         assert!(!output.contains("\"/admin\" != \"/admin\""), "{output}");
+    }
+
+    #[test]
+    fn basic_auth_status_keeps_realm_and_disabled_brute_protection() {
+        let output = translate_source(
+            "example.com {\n  status 401 realm=\"Admins\" brute_protection=#false\n  user \"alice\" \"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA\"\n}\n",
+        );
+        assert_eq!(output.matches("basic_auth").count(), 1, "{output}");
+        assert!(output.contains("realm \"Admins\""), "{output}");
+        assert!(output.contains("brute_force_protection false"), "{output}");
+        assert!(output.contains("alice"), "{output}");
     }
 
     #[test]
