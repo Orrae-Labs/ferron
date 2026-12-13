@@ -129,10 +129,9 @@ impl Module for AdminApiModule {
                     let mut server = Box::pin(async move {
                         loop {
                             let Ok((sock, _)) = (tokio::select! {
-                                () = reload_tokenc.cancelled() => {
-                                    let _ = listener;
-                                    break;
-                                }
+                                // Leaving the loop ends this future, which drops the
+                                // listener before the listener mutex is released.
+                                () = reload_tokenc.cancelled() => break,
                                 r = listener.accept() => {
                                     r
                                 }
