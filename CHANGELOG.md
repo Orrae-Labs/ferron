@@ -132,6 +132,10 @@
 
 - **Line continuations are kept in the right place**: `ferron-fmt` lost a `\` line continuation after a raw string ending in `\` or after non-ASCII text on the line. It also added a continuation to a directive when one of its child directives had one. Continuations are now found per directive, in characters, with raw strings and comments taken into account.
 
+#### CLI utilities
+
+- **`ferron-serve --disable-brute-protection` starts**: the option wrote `brute_force_protection { enabled false }`, which fails configuration validation, so the server did not start. It now writes `brute_force_protection false`.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

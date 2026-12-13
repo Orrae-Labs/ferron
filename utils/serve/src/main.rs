@@ -105,9 +105,7 @@ pub fn generate_config(cli: &Cli) -> String {
         }
         config.push_str("    }\n");
         if cli.disable_brute_protection {
-            config.push_str("    brute_force_protection {\n");
-            config.push_str("      enabled false\n");
-            config.push_str("    }\n");
+            config.push_str("    brute_force_protection false\n");
         }
         config.push_str("  }\n");
     }
@@ -203,4 +201,29 @@ fn main() {
     };
     // `run` has returned, so the temporary config file is already removed.
     std::process::exit(exit_code);
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn cli(args: &[&str]) -> Cli {
+        Cli::parse_from(std::iter::once("ferron-serve").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn disabling_brute_force_protection_uses_false() {
+        let config = generate_config(&cli(&[
+            "-c",
+            "alice:$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA",
+            "--disable-brute-protection",
+        ]));
+        assert!(
+            config.contains("    brute_force_protection false\n"),
+            "{config}"
+        );
+        assert!(!config.contains("enabled"), "{config}");
+    }
 }
