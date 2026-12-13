@@ -1,16 +1,4 @@
 use std::collections::HashSet;
-/// Returns `true` when the bytes after a `\\` on one source line make it a
-/// line continuation: only optional ASCII whitespace, then an optional
-/// `# comment`, then the end of the line.
-fn ends_line_after_backslash(after_backslash: &[u8]) -> bool {
-    let rest = after_backslash
-        .iter()
-        .position(|&b| !b.is_ascii_whitespace() || b == b'\n' || b == b'\r')
-        .and_then(|start| after_backslash.get(start..))
-        .unwrap_or_default();
-    // A comment runs to the end of the line, so a `#` also ends the line.
-    matches!(rest.first(), None | Some(b'\n' | b'\r' | b'#'))
-}
 
 #[cfg(test)]
 use std::str::FromStr;
@@ -153,197 +141,11 @@ impl<'a> Formatter<'a> {
     /// Finds which argument gaps in a directive had line continuations in the original source.
     ///
     /// Returns a set of argument indices: if `arg_idx` is in the set, a `\` should be
-    /// inserted after argument `arg_idx` (i.e., between `arg_idx` and `arg_idx + 1`).
+    /// inserted before argument `arg_idx`.
     fn find_directive_continuation_gaps(&self, d: &ferronconf::Directive) -> HashSet<usize> {
-        let mut gaps = HashSet::new();
-
-        let (Some(source), Some(analysis)) = (self.source, self.source_analysis) else {
-            return gaps;
-        };
-
-        let span = d.span;
-        let start_line = span.line;
-        let start_col = span.column;
-
-        // Find the byte offset of the directive start in the source
-        let source_lines: Vec<&str> = source.lines().collect();
-        let Some(directive_line) = start_line
-            .checked_sub(1)
-            .and_then(|line_idx| source_lines.get(line_idx))
-        else {
-            return gaps;
-        };
-        if start_col == 0 || start_col > directive_line.len() {
-            return gaps;
-        }
-        let directive_start_byte = directive_line[..start_col - 1].len();
-
-        // Scan the directive region for continuations
-        let mut byte_offset = directive_start_byte;
-        let mut current_line = start_line;
-        let mut paren_depth: i32 = 0;
-        let mut in_string = false;
-
-        while byte_offset < source.len() && current_line <= source_lines.len() {
-            let Some(line) = current_line
-                .checked_sub(1)
-                .and_then(|line_idx| source_lines.get(line_idx))
-            else {
-                break;
-            };
-            let col_offset = if current_line == start_line {
-                start_col - 1
-            } else {
-                0
-            };
-
-            let bytes = line.as_bytes();
-            let mut i = col_offset;
-
-            while let Some(&b) = bytes.get(i) {
-                if in_string {
-                    if b == b'\\' && i + 1 < bytes.len() {
-                        i += 2;
-                        continue;
-                    }
-                    if b == b'"' {
-                        in_string = false;
-                    }
-                    i += 1;
-                    continue;
-                }
-
-                match b {
-                    b'"' => {
-                        in_string = true;
-                    }
-                    b'{' => {
-                        paren_depth += 1;
-                    }
-                    b'}' => {
-                        paren_depth -= 1;
-                        if paren_depth < 0 {
-                            // Exited the directive
-                            return gaps;
-                        }
-                    }
-                    b'\\' => {
-                        let after_backslash = bytes.get(i + 1..).unwrap_or_default();
-                        if ends_line_after_backslash(after_backslash) {
-                            // Found a continuation at (current_line, i + 1)
-                            // Map to argument gap by counting tokens before this position
-                            let col = i + 1; // 1-indexed
-                            if analysis.has_continuation(current_line, col) {
-                                let gap = self.count_tokens_before(d, current_line, col);
-                                gaps.insert(gap);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-
-            // Move to next line
-            byte_offset += line.len() + 1; // +1 for newline
-            current_line += 1;
-        }
-
-        gaps
-    }
-
-    /// Counts how many of the directive's tokens (name + args) appear before
-    /// the given (line, column) position in the source.
-    fn count_tokens_before(&self, d: &ferronconf::Directive, line: usize, column: usize) -> usize {
-        let Some(source) = self.source else { return 0 };
-
-        let name_span = d.span;
-
-        let source_lines: Vec<&str> = source.lines().collect();
-        let Some(name_line) = name_span
-            .line
-            .checked_sub(1)
-            .and_then(|line_idx| source_lines.get(line_idx))
-        else {
-            return 0;
-        };
-        if name_span.column == 0 || name_span.column > name_line.len() {
-            return 0;
-        }
-
-        let start_byte = {
-            let line_offset: usize = source_lines
-                .iter()
-                .take(name_span.line - 1)
-                .map(|l| l.len() + 1)
-                .sum();
-            line_offset + name_span.column - 1
-        };
-
-        let end_byte = {
-            let line_offset: usize = source_lines
-                .iter()
-                .take(line - 1)
-                .map(|l| l.len() + 1)
-                .sum();
-            line_offset + column - 1
-        };
-
-        if end_byte <= start_byte {
-            return 0;
-        }
-
-        let region = &source[start_byte..end_byte.min(source.len())];
-
-        // Count tokens in this region (skip whitespace, skip continuation backslashes)
-        let mut token_count = 0;
-        let mut chars = region.chars().peekable();
-        let mut in_string = false;
-
-        while let Some(c) = chars.next() {
-            if in_string {
-                if c == '\\' {
-                    chars.next();
-                    continue;
-                }
-                if c == '"' {
-                    in_string = false;
-                }
-                continue;
-            }
-
-            if c == '"' {
-                in_string = true;
-                token_count += 1;
-            } else if !(c.is_whitespace() || matches!(c, '\\' | '{' | '}' | ',' | ';' | '#')) {
-                token_count += 1;
-                while let Some(&next) = chars.peek() {
-                    if next.is_whitespace()
-                        || next == '{'
-                        || next == '}'
-                        || next == ','
-                        || next == ';'
-                        || next == '#'
-                        || next == '"'
-                        || next == '\\'
-                    {
-                        break;
-                    }
-                    chars.next();
-                }
-            }
-        }
-
-        // token_count is the number of tokens before the continuation position.
-        // Token 0 = directive name, token 1 = first arg, etc.
-        // Gap after arg[i] = between token i+1 and token i+2.
-        if token_count == 0 {
-            0
-        } else if token_count <= d.args.len() {
-            token_count - 1
-        } else {
-            d.args.len().saturating_sub(1)
-        }
+        self.source.map_or_else(HashSet::new, |source| {
+            continuation_gaps(source, d.span.line, d.span.column, d.args.len())
+        })
     }
 
     fn format_host_block(
@@ -598,6 +400,114 @@ fn format_is_idempotent(input: &str, config_fmt: &FormatConfig) -> bool {
     let formatted2 =
         format_config_with_analysis(&config2, config_fmt, Some(&analysis2), Some(&formatted1));
     formatted1 == formatted2
+}
+
+/// Finds the argument gaps of a directive that had a line continuation (`\`
+/// at the end of a line, optionally followed by a comment) in `source`.
+///
+/// `line` and `column` are the directive's 1-indexed position, counted in
+/// characters as the lexer counts them. The scan stops where the directive's
+/// arguments end: at a block, `;`, `}` or a newline without a continuation.
+/// Returns `i` for a continuation before argument `i`.
+fn continuation_gaps(source: &str, line: usize, column: usize, arg_count: usize) -> HashSet<usize> {
+    let mut gaps = HashSet::new();
+    let Some(rest) = directive_source(source, line, column) else {
+        return gaps;
+    };
+    let mut chars = rest.chars().peekable();
+    // The directive name and its arguments seen so far.
+    let mut tokens: usize = 0;
+    let mut in_bare_token = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                tokens += 1;
+                in_bare_token = false;
+                skip_string(&mut chars, true);
+            }
+            'r' if !in_bare_token && chars.peek() == Some(&'"') => {
+                chars.next();
+                tokens += 1;
+                skip_string(&mut chars, false);
+            }
+            '#' => {
+                while chars.next_if(|&next| next != '\n').is_some() {}
+                in_bare_token = false;
+            }
+            '\\' => {
+                in_bare_token = false;
+                if skip_line_continuation(&mut chars) {
+                    if let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count) {
+                        gaps.insert(arg_idx);
+                    }
+                }
+            }
+            '\n' | ';' | '{' | '}' => break,
+            c if c.is_whitespace() => in_bare_token = false,
+            _ => {
+                if !in_bare_token {
+                    tokens += 1;
+                    in_bare_token = true;
+                }
+            }
+        }
+    }
+    gaps
+}
+
+/// The source text from a 1-indexed (line, character column) position on.
+fn directive_source(source: &str, line: usize, column: usize) -> Option<&str> {
+    let line_start: usize = source
+        .split('\n')
+        .take(line.checked_sub(1)?)
+        .map(|text| text.len() + 1)
+        .sum();
+    let line_text = source.get(line_start..)?;
+    let column_offset = line_text
+        .char_indices()
+        .nth(column.checked_sub(1)?)
+        .map(|(offset, _)| offset)?;
+    source.get(line_start + column_offset..)
+}
+
+/// Skips the rest of a string whose opening `"` was consumed. A quoted string
+/// has `\` escapes; a raw string (`r"..."`) ends at the first `"`.
+fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, has_escapes: bool) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if has_escapes => {
+                chars.next();
+            }
+            '"' => return,
+            _ => {}
+        }
+    }
+}
+
+/// After a `\` outside a string, consumes the rest of the line and returns
+/// true when only whitespace and an optional comment follow it. Otherwise
+/// consumes nothing and returns false.
+fn skip_line_continuation(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut lookahead = chars.clone();
+    while lookahead
+        .next_if(|&c| c.is_whitespace() && c != '\n' && c != '\r')
+        .is_some()
+    {}
+    if lookahead.peek() == Some(&'#') {
+        while lookahead.next_if(|&c| c != '\n' && c != '\r').is_some() {}
+    }
+    let at_line_end = match lookahead.next() {
+        Some('\n') | None => true,
+        Some('\r') => {
+            lookahead.next_if_eq(&'\n');
+            true
+        }
+        Some(_) => false,
+    };
+    if at_line_end {
+        *chars = lookahead;
+    }
+    at_line_end
 }
 
 #[cfg(test)]
@@ -983,6 +893,56 @@ example.com:443 {
         let output =
             format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
         assert!(output.contains('\\'));
+    }
+
+    fn gaps(source: &str, arg_count: usize) -> Vec<usize> {
+        let mut gaps: Vec<usize> = continuation_gaps(source, 1, 1, arg_count)
+            .into_iter()
+            .collect();
+        gaps.sort_unstable();
+        gaps
+    }
+
+    #[test]
+    fn continuation_gaps_follow_the_arguments() {
+        assert_eq!(
+            gaps("proxy \\\n    http://a.com \\\n    http://b.com\n", 2),
+            [0, 1]
+        );
+        assert_eq!(gaps("proxy a \\ # first\n    b\n", 2), [1]);
+        // A `\` inside a quoted string or a bare word is not a continuation.
+        assert_eq!(gaps("header \"value\\\\\" b\n", 2), Vec::<usize>::new());
+        assert_eq!(gaps("root /var/www\\html\n", 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn continuation_gaps_handle_raw_strings_and_non_ascii_text() {
+        // A raw string has no escapes: it ends at the `"` after the `\`.
+        assert_eq!(gaps("rewrite r\"^/a\\\" \"/b\" \\\n    last\n", 3), [2]);
+        assert_eq!(
+            gaps("header \"X-\u{dc}n\u{ef}\" \"v\" \\\n    \"w\"\n", 3),
+            [2]
+        );
+        // The directive starts at a character column after non-ASCII text.
+        let source = "# \u{e9}\u{e9}\n\u{e9} header a \\\n b\n";
+        assert_eq!(
+            continuation_gaps(source, 2, 3, 2)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1]
+        );
+    }
+
+    #[test]
+    fn continuation_gaps_stop_at_the_directive_block() {
+        let source = "proxy \"http://a:1\" {\n    upstream \"x\" \\\n        \"y\"\n}\n";
+        assert_eq!(gaps(source, 1), Vec::<usize>::new());
+        let config = Config::from_str(source).unwrap();
+        let analysis = crate::source_analysis::analyze_input(source);
+        let output =
+            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(source));
+        assert!(output.starts_with("proxy http://a:1 {\n"), "{output}");
+        assert!(output.contains("upstream x \\\n"), "{output}");
     }
 
     #[test]

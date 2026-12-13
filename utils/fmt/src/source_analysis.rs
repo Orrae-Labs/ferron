@@ -11,8 +11,6 @@ use ferronconf::{Lexer, TokenKind};
 pub(crate) struct SourceAnalysis {
     /// Positions `(line, column)` of `StringRaw` token starts (1-indexed).
     raw_positions: HashSet<(usize, usize)>,
-    /// Positions `(line, column)` of line-continuation backslashes (1-indexed).
-    continuation_positions: HashSet<(usize, usize)>,
 }
 
 impl SourceAnalysis {
@@ -20,31 +18,16 @@ impl SourceAnalysis {
     pub(crate) fn is_raw(&self, line: usize, column: usize) -> bool {
         self.raw_positions.contains(&(line, column))
     }
-
-    /// Returns `true` if there was a line continuation at the given position.
-    pub(crate) fn has_continuation(&self, line: usize, column: usize) -> bool {
-        self.continuation_positions.contains(&(line, column))
-    }
-
-    /// Returns the set of continuation positions. Only the tests read it.
-    #[cfg(test)]
-    const fn continuation_positions(&self) -> &HashSet<(usize, usize)> {
-        &self.continuation_positions
-    }
 }
 
-/// Analyzes the input text to identify raw string positions and line continuations.
+/// Analyzes the input text to identify raw string positions.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn analyze_input(input: &str) -> SourceAnalysis {
-    let raw_positions = analyze_raw_positions(input);
-    let continuation_positions = analyze_continuation_positions(input);
-
     SourceAnalysis {
-        raw_positions,
-        continuation_positions,
+        raw_positions: analyze_raw_positions(input),
     }
 }
 
@@ -66,99 +49,6 @@ fn analyze_raw_positions(input: &str) -> HashSet<(usize, usize)> {
     positions
 }
 
-/// Scans the input character-by-character to find line continuation backslashes.
-///
-/// A line continuation is `\` at end of line, optionally followed by whitespace
-/// and/or a comment (`# ...`), then a newline. Must not be inside a quoted string.
-fn analyze_continuation_positions(input: &str) -> HashSet<(usize, usize)> {
-    let mut positions = HashSet::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    let mut line: usize = 1;
-    let mut column: usize = 1;
-    let mut in_quoted = false;
-
-    while let Some(&c) = chars.get(i) {
-        if in_quoted {
-            if c == '\\' {
-                // Skip escaped character inside quoted string
-                i += 2;
-                column += 2;
-                continue;
-            }
-            if c == '"' {
-                in_quoted = false;
-            }
-            if c == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-            i += 1;
-            continue;
-        }
-
-        if c == '"' {
-            // Plain and raw (`r"..."`) strings are skipped the same way, up to
-            // the closing `"`.
-            in_quoted = true;
-            i += 1;
-            column += 1;
-            continue;
-        }
-
-        if c == '\\' {
-            // Check if this is a line continuation
-            let saved_i = i;
-            let saved_line = line;
-            let saved_column = column;
-
-            i += 1;
-            column += 1;
-
-            // Skip whitespace after `\` (but not newlines)
-            while chars
-                .get(i)
-                .is_some_and(|&ch| ch.is_whitespace() && ch != '\n' && ch != '\r')
-            {
-                i += 1;
-                column += 1;
-            }
-
-            // Skip optional comment
-            if chars.get(i) == Some(&'#') {
-                while chars.get(i).is_some_and(|&ch| ch != '\n' && ch != '\r') {
-                    i += 1;
-                    column += 1;
-                }
-            }
-
-            // If we reached a newline, this is a valid continuation
-            if matches!(chars.get(i), Some('\n' | '\r')) {
-                positions.insert((saved_line, saved_column));
-                // Don't advance past the newline here — the main loop will handle it
-                continue;
-            }
-
-            // Not a continuation — restore state
-            i = saved_i;
-            line = saved_line;
-            column = saved_column;
-        }
-
-        if c == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-        i += 1;
-    }
-
-    positions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,42 +60,5 @@ mod tests {
         // proxy is on line 2, "r" of r"..." starts at column 9
         assert!(analysis.is_raw(2, 9));
         assert!(!analysis.is_raw(1, 6));
-    }
-
-    #[test]
-    fn test_analyze_continuation_basic() {
-        let input = "proxy http://localhost:3000 \\\n    http://localhost:3001\n";
-        let analysis = analyze_input(input);
-        assert!(analysis.has_continuation(1, 29));
-    }
-
-    #[test]
-    fn test_analyze_continuation_with_comment() {
-        let input = "proxy http://localhost:3000 \\ # first backend\n    http://localhost:3001\n";
-        let analysis = analyze_input(input);
-        assert!(analysis.has_continuation(1, 29));
-    }
-
-    #[test]
-    fn test_no_continuation_inside_quoted_string() {
-        let input = "header \"value\\\\\\n\"\n";
-        let analysis = analyze_input(input);
-        assert!(analysis.continuation_positions().is_empty());
-    }
-
-    #[test]
-    fn test_analyze_multiple_continuations() {
-        let input = "proxy \\\n    http://a.com \\\n    http://b.com\n";
-        let analysis = analyze_input(input);
-        assert!(analysis.has_continuation(1, 7));
-        assert!(analysis.has_continuation(2, 18));
-    }
-
-    #[test]
-    fn test_no_continuation_backslash_not_at_eol() {
-        let input = "root /var/www\\html\n";
-        let analysis = analyze_input(input);
-        // `\` followed by `h`, not a newline — not a continuation
-        assert!(analysis.continuation_positions().is_empty());
     }
 }

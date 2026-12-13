@@ -128,6 +128,10 @@
 - **`log_format` placeholders are migrated**: `ferron-kdl2ferron` misread `{name}` placeholders in a Ferron 2 `log_format`. It dropped or truncated them, left stray braces, and could panic on some formats. Every placeholder is now converted in place.
 - **Stable output order**: `ferron-kdl2ferron` wrote blocks such as `basic_auth` and `proxy` in a different order on each run. They are now sorted by name, so the same input gives the same output.
 
+#### Configuration formatter
+
+- **Line continuations are kept in the right place**: `ferron-fmt` lost a `\` line continuation after a raw string ending in `\` or after non-ASCII text on the line. It also added a continuation to a directive when one of its child directives had one. Continuations are now found per directive, in characters, with raw strings and comments taken into account.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
