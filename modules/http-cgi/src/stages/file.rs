@@ -196,14 +196,14 @@ fn is_cgi_target(ctx: &HttpFileContext, config: &CgiConfiguration) -> bool {
             })
 }
 
-/// Returns `path` as is when `has_root` is set and `path` has no `.` or `..` components,
+/// Returns `path` as is when it is absolute and has no `.` or `..` components,
 /// otherwise its canonical form (or `path` itself if canonicalization fails).
 #[expect(
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
 )]
-async fn absolute_path(path: &Path, has_root: bool) -> PathBuf {
-    if has_root
+async fn absolute_path(path: &Path) -> PathBuf {
+    if path.has_root()
         && !path.components().any(|c| {
             matches!(
                 c,
@@ -265,9 +265,8 @@ async fn build_environment<B>(
     }
 
     // Canonicalize the file path and root if they are relative paths.
-    // FIXME: the root check uses `file_path.has_root()`, not `file_root.has_root()`.
-    let file_path = absolute_path(&ctx.file_path, ctx.file_path.has_root()).await;
-    let file_root = absolute_path(&ctx.file_root, ctx.file_path.has_root()).await;
+    let file_path = absolute_path(&ctx.file_path).await;
+    let file_root = absolute_path(&ctx.file_root).await;
 
     // `cegla` automatically adds leading `/` to `PATH_INFO` env variable name,
     // so strip it here to avoid double slashes in the env var value.
