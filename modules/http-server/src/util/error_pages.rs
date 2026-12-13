@@ -105,3 +105,19 @@ pub fn generate_default_error_page(
         vec![ferron_http::util::CSS_COMMON, css_error]
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_email_is_html_escaped() {
+        let page = generate_default_error_page(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            Some("<script>alert(1)</script>@example.test"),
+            None,
+        );
+        assert!(!page.contains("<script>alert(1)"));
+        assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;@example.test"));
+    }
+}
