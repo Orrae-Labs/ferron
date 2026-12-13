@@ -71,6 +71,7 @@
 - **EWMA correctness fix**: previously, the reverse proxy incorrectly calculated decayed EWMA based on time elapsed since last measurement alone, by calculating an exponent of Euler's number (_e_) instead of 2. This lead to possibly incorrect conclusions for `p2c_ewma` load balancing algorithm.
 - **`default_ewma` is applied**: in a `p2c_ewma` load balancer block, `default_ewma` overwrote the decay half-life instead of setting the default EWMA, so the default stayed at 100 ms and `decay_half_life` could be replaced. It now sets the default EWMA only.
 - **Out-of-range `priority` is rejected**: a backend or SRV `priority` below 0 or above 65535 was silently clamped. Configuration validation now reports it.
+- **PROXY protocol with mixed address families**: when the client and local addresses were one IPv4 and one IPv6, a `v2` header failed and the upstream connection was not made, and a `v1` header sent `TCP6` with an IPv4 address. Both versions now send the IPv4 address as an IPv4-mapped IPv6 address, and IPv4-mapped addresses on both sides are sent as IPv4.
 
 #### Forwarded authentication
 

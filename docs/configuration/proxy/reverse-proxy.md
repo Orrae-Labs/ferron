@@ -534,7 +534,7 @@ Ferron requires both `cert` and `key`. Both files must be PEM-encoded. Credentia
 
 ### PROXY protocol
 
-`proxy_header` prepends an HAProxy PROXY protocol header to upstream connections. Supported versions are `v1` and `v2`. Default: disabled.
+`proxy_header` prepends an HAProxy PROXY protocol header to upstream connections. Supported versions are `v1` and `v2`. Default: disabled. When the client and local addresses are in different address families, Ferron sends the IPv4 address as an IPv4-mapped IPv6 address. An IPv4-mapped IPv6 address on both sides is sent as IPv4.
 
 ```ferron
 example.com {
