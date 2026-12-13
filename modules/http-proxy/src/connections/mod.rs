@@ -119,10 +119,15 @@ impl PooledConnection {
 
     /// Takes the inner value from the item, preventing it from being returned to the pool.
     ///
-    /// The pool slot is released when the emptied item drops.
+    /// The pool slot is released when the emptied item drops, and the
+    /// connection is recorded as returned without being stored.
     #[inline]
     pub(crate) fn take(mut self) -> Option<SendRequestWrapper> {
-        self.inner.take().and_then(self::pool::PoolItem::take)
+        let item = self.inner.take()?;
+        if let Some(key) = item.key() {
+            POOL_STATS.record_return(get_tls_thread_id(), &key.0, false);
+        }
+        item.take()
     }
 }
 
@@ -664,6 +669,18 @@ mod tests {
 
         // There should be one idle connection that's just returned to the pool
         assert_eq!(get_stats_snapshot(&up), (1, 0));
+    }
+
+    #[test]
+    fn test_pooled_connection_lifecycle_take() {
+        let (conn, _cm, up) = obtain_test_connection();
+        assert_eq!(get_stats_snapshot(&up), (0, 1)); // stats: (idle, outstanding)
+
+        let wrapper = conn.take();
+        assert!(wrapper.is_some());
+
+        // The taken connection is no longer outstanding and was not stored.
+        assert_eq!(get_stats_snapshot(&up), (0, 0));
     }
 
     #[test]

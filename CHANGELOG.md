@@ -72,6 +72,7 @@
 - **`default_ewma` is applied**: in a `p2c_ewma` load balancer block, `default_ewma` overwrote the decay half-life instead of setting the default EWMA, so the default stayed at 100 ms and `decay_half_life` could be replaced. It now sets the default EWMA only.
 - **Out-of-range `priority` is rejected**: a backend or SRV `priority` below 0 or above 65535 was silently clamped. Configuration validation now reports it.
 - **PROXY protocol with mixed address families**: when the client and local addresses were one IPv4 and one IPv6, a `v2` header failed and the upstream connection was not made, and a `v1` header sent `TCP6` with an IPv4 address. Both versions now send the IPv4 address as an IPv4-mapped IPv6 address, and IPv4-mapped addresses on both sides are sent as IPv4.
+- **`ferron.proxy.pool.outstanding` no longer drifts up**: each idle connection found dead or not ready on reuse was dropped without being counted as returned, so the gauge grew by one each time. It now goes back down.
 
 #### Forwarded authentication
 
