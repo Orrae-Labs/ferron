@@ -154,6 +154,7 @@ impl ServerConfigurationBlock {
     /// }
     /// ```
     #[inline]
+    #[must_use]
     pub fn get_value(&self, directive: &str) -> Option<&ServerConfigurationValue> {
         self.directives
             .get(directive)
@@ -167,22 +168,19 @@ impl ServerConfigurationBlock {
     /// a boolean with value `true`, or if the directive is present with no
     /// arguments (flag-style). Returns `false` if the directive is absent.
     #[inline]
+    #[must_use]
     pub fn get_flag(&self, directive: &str) -> bool {
-        if let Some(e) = self
-            .directives
+        self.directives
             .get(directive)
             .and_then(|entries| entries.first())
-        {
-            e.get_flag()
-        } else {
-            false
-        }
+            .is_some_and(ServerConfigurationDirectiveEntry::get_flag)
     }
 
     /// Check if a directive exists anywhere in this block tree (recursively).
     ///
     /// Returns `true` if the directive is present at this level or in any
     /// nested child block. Useful for `is_applicable` checks in stages.
+    #[must_use]
     pub fn has_directive(&self, directive: &str) -> bool {
         if self.directives.contains_key(directive) {
             return true;
@@ -213,7 +211,7 @@ impl ServerConfigurationBlock {
                 all_keys.entry(key.clone()).or_insert_with(Vec::new);
             }
         }
-        ServerConfigurationBlock {
+        Self {
             directives: Arc::new(all_keys),
             matchers: FxHashMap::default(),
             span: None,
@@ -239,6 +237,7 @@ pub struct ServerConfigurationDirectiveEntry {
 impl ServerConfigurationDirectiveEntry {
     /// Get the first argument value.
     #[inline]
+    #[must_use]
     pub fn get_value(&self) -> Option<&ServerConfigurationValue> {
         self.args.first()
     }
@@ -247,6 +246,7 @@ impl ServerConfigurationDirectiveEntry {
     ///
     /// Returns the boolean value if present, or true for flag-style directives.
     #[inline]
+    #[must_use]
     pub fn get_flag(&self) -> bool {
         if let Some(ServerConfigurationValue::Boolean(value, _)) = self.args.first() {
             *value
@@ -285,13 +285,24 @@ pub enum ServerConfigurationValue {
     ),
 }
 
+/// Appends `{{var}}`, the form an unresolved interpolation keeps.
+fn push_unresolved_variable(result: &mut String, var: &str) {
+    result.push_str("{{");
+    result.push_str(var);
+    result.push_str("}}");
+}
+
 impl ServerConfigurationValue {
     /// Get this value as a string reference, if it is a string.
     #[inline]
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            ServerConfigurationValue::String(s, _) => Some(s),
-            _ => None,
+            Self::String(s, _) => Some(s),
+            Self::Number(..)
+            | Self::Float(..)
+            | Self::Boolean(..)
+            | Self::InterpolatedString(..) => None,
         }
     }
 
@@ -304,8 +315,8 @@ impl ServerConfigurationValue {
     /// Unresolved variables are left as `{{NAME}}` in the output.
     pub fn as_string_with_interpolations(&self, variables: &impl Variables) -> Option<String> {
         match self {
-            ServerConfigurationValue::String(s, _) => Some(s.clone()),
-            ServerConfigurationValue::InterpolatedString(parts, _) => {
+            Self::String(s, _) => Some(s.clone()),
+            Self::InterpolatedString(parts, _) => {
                 let mut result = String::new();
                 for part in parts {
                     match part {
@@ -316,26 +327,27 @@ impl ServerConfigurationValue {
                                 if let Ok(env_value) = std::env::var(env_var_name) {
                                     result.push_str(&env_value);
                                 } else {
-                                    result.push_str(&format!("{{{{{}}}}}", var));
+                                    push_unresolved_variable(&mut result, var);
                                 }
                             } else if let Some(value) = variables.resolve(var) {
                                 result.push_str(&value);
                             } else {
-                                result.push_str(&format!("{{{{{}}}}}", var));
+                                push_unresolved_variable(&mut result, var);
                             }
                         }
                     }
                 }
                 Some(result)
             }
-            _ => None,
+            Self::Number(..) | Self::Float(..) | Self::Boolean(..) => None,
         }
     }
 
     /// Get this value as an integer, if it is a number.
     #[inline]
-    pub fn as_number(&self) -> Option<i64> {
-        if let ServerConfigurationValue::Number(n, _) = self {
+    #[must_use]
+    pub const fn as_number(&self) -> Option<i64> {
+        if let Self::Number(n, _) = self {
             Some(*n)
         } else {
             None
@@ -344,8 +356,9 @@ impl ServerConfigurationValue {
 
     /// Get this value as a float, if it is a float.
     #[inline]
-    pub fn as_float(&self) -> Option<f64> {
-        if let ServerConfigurationValue::Float(f, _) = self {
+    #[must_use]
+    pub const fn as_float(&self) -> Option<f64> {
+        if let Self::Float(f, _) = self {
             Some(*f)
         } else {
             None
@@ -354,8 +367,9 @@ impl ServerConfigurationValue {
 
     /// Get this value as a boolean, if it is a boolean.
     #[inline]
-    pub fn as_boolean(&self) -> Option<bool> {
-        if let ServerConfigurationValue::Boolean(b, _) = self {
+    #[must_use]
+    pub const fn as_boolean(&self) -> Option<bool> {
+        if let Self::Boolean(b, _) = self {
             Some(*b)
         } else {
             None
@@ -364,12 +378,13 @@ impl ServerConfigurationValue {
 
     /// Get this value as a duration, if it is a duration.
     #[inline]
+    #[must_use]
     pub fn as_duration(&self) -> Option<Duration> {
         match self {
-            ServerConfigurationValue::Number(n, _) => Some(Duration::from_secs(*n as u64)),
-            ServerConfigurationValue::Float(f, _) => Some(Duration::from_secs_f64(*f)),
-            ServerConfigurationValue::String(s, _) => parse_duration(s).ok(),
-            _ => None,
+            Self::Number(n, _) => u64::try_from(*n).ok().map(Duration::from_secs),
+            Self::Float(f, _) => Some(Duration::from_secs_f64(*f)),
+            Self::String(s, _) => parse_duration(s).ok(),
+            Self::Boolean(..) | Self::InterpolatedString(..) => None,
         }
     }
 }
@@ -411,8 +426,7 @@ pub struct ServerConfigurationMatcherExpr {
 ///
 /// Identifiers (e.g. `$request_method`) are resolved at runtime from the
 /// request context. Literals are compared directly.
-#[allow(clippy::derive_ord_xor_partial_ord)]
-#[derive(Debug, PartialEq, PartialOrd, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum ServerConfigurationMatcherOperand {
     /// Variable/identifier reference (e.g., `$request_method`)
     Identifier(String),
@@ -424,25 +438,41 @@ pub enum ServerConfigurationMatcherOperand {
     Float(f64),
 }
 
+impl ServerConfigurationMatcherOperand {
+    /// Position of the variant in the cross-type ordering.
+    const fn variant_rank(&self) -> u8 {
+        match self {
+            Self::Identifier(_) => 0,
+            Self::String(_) => 1,
+            Self::Integer(_) => 2,
+            Self::Float(_) => 3,
+        }
+    }
+}
+
 impl Eq for ServerConfigurationMatcherOperand {}
+
+impl PartialOrd for ServerConfigurationMatcherOperand {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl Ord for ServerConfigurationMatcherOperand {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use ServerConfigurationMatcherOperand::*;
         match (self, other) {
-            (Identifier(a), Identifier(b)) => a.cmp(b),
-            (String(a), String(b)) => a.cmp(b),
-            (Integer(a), Integer(b)) => a.cmp(b),
-            // For floats, we need to handle NaN values which do not have a total ordering
-            (Float(a), Float(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal),
-
-            // Define an arbitrary but consistent ordering between different types
-            (Identifier(_), _) => std::cmp::Ordering::Less,
-            (String(_), Identifier(_)) => std::cmp::Ordering::Greater,
-            (String(_), _) => std::cmp::Ordering::Less,
-            (Integer(_), Identifier(_) | String(_)) => std::cmp::Ordering::Greater,
-            (Integer(_), Float(_)) => std::cmp::Ordering::Less,
-            (Float(_), Identifier(_) | String(_) | Integer(_)) => std::cmp::Ordering::Greater,
+            (Self::Identifier(a), Self::Identifier(b)) | (Self::String(a), Self::String(b)) => {
+                a.cmp(b)
+            }
+            (Self::Integer(a), Self::Integer(b)) => a.cmp(b),
+            // NaN has no total order; treat it as equal so sorting stays total.
+            (Self::Float(a), Self::Float(b)) => {
+                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            // Different variants order by variant: identifier, string, integer, float.
+            (Self::Identifier(_) | Self::String(_) | Self::Integer(_) | Self::Float(_), _) => {
+                self.variant_rank().cmp(&other.variant_rank())
+            }
         }
     }
 }
@@ -476,8 +506,8 @@ pub trait Variables {
     fn resolve(&self, name: &str) -> Option<String>;
 }
 
-impl Variables for HashMap<String, String> {
-    /// Resolve variables from a HashMap by direct lookup.
+impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
+    /// Resolve variables from a `HashMap` by direct lookup.
     #[inline]
     fn resolve(&self, name: &str) -> Option<String> {
         self.get(name).cloned()

@@ -103,7 +103,8 @@ impl<P: 'static> Default for ProviderRegistry<P> {
 impl<P: 'static> ProviderRegistry<P> {
     /// Create a new empty provider registry.
     #[inline]
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             providers: RwLock::new(Vec::new()),
         }
@@ -128,13 +129,11 @@ impl<P: 'static> ProviderRegistry<P> {
     ///
     /// Returns the first provider with a matching name, or `None` if not found.
     pub fn get(&self, name: &str) -> Option<Arc<dyn crate::providers::Provider<P>>> {
-        let providers = self.providers.read();
-        for entry in providers.iter() {
-            if entry.name == name {
-                return Some((entry.factory)());
-            }
-        }
-        None
+        self.providers
+            .read()
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| (entry.factory)())
     }
 
     /// Get all providers in this registry.
@@ -173,7 +172,7 @@ impl<P: 'static> AnyProviderRegistry for TypedProviderRegistry<P> {
 
 impl<P: 'static> TypedProviderRegistry<P> {
     #[inline]
-    fn new(registry: Arc<ProviderRegistry<P>>) -> Self {
+    const fn new(registry: Arc<ProviderRegistry<P>>) -> Self {
         Self { registry }
     }
 
@@ -224,6 +223,12 @@ pub struct StageEntry<C> {
     pub constraints: Vec<StageConstraint>,
 }
 
+/// Name of the stage at `idx`, for ordering. `None` sorts first and does not
+/// occur for indices taken from the same list.
+fn stage_name<C>(stages: &[StageEntry<C>], idx: usize) -> Option<&str> {
+    stages.get(idx).map(|stage| stage.name.as_str())
+}
+
 /// Registry for pipeline stages with DAG-based topological ordering.
 ///
 /// Stages are registered with [`Before`](StageConstraint::Before) /
@@ -258,7 +263,8 @@ impl<C> Default for StageRegistry<C> {
 impl<C> StageRegistry<C> {
     /// Create a new empty stage registry.
     #[inline]
-    pub fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             stages: RwLock::new(Vec::new()),
         }
@@ -338,7 +344,7 @@ impl<C> StageRegistry<C> {
             .collect();
 
         // Sort queue for deterministic order when multiple stages have same priority
-        queue.sort_by(|&a, &b| stages[a].name.cmp(&stages[b].name));
+        queue.sort_by(|&a, &b| stage_name(&stages, a).cmp(&stage_name(&stages, b)));
 
         let mut result = Vec::new();
 
@@ -351,7 +357,9 @@ impl<C> StageRegistry<C> {
                         *deg -= 1;
                         if *deg == 0 {
                             queue.push(neighbor);
-                            queue.sort_by(|&a, &b| stages[a].name.cmp(&stages[b].name));
+                            queue.sort_by(|&a, &b| {
+                                stage_name(&stages, a).cmp(&stage_name(&stages, b))
+                            });
                         }
                     }
                 }
@@ -359,18 +367,18 @@ impl<C> StageRegistry<C> {
         }
 
         // Check for cycles - panic if there are
-        if result.len() != stages.len() {
-            panic!(
-                "Cycle detected in pipeline stages. This may be caused by a \
-                constraints conflict between two or more stages. Try compiling \
-                Ferron with some conflicting modules disabled."
-            );
-        } else {
-            result
-                .into_iter()
-                .map(|idx| stages[idx].factory.clone())
-                .collect()
-        }
+        assert!(
+            result.len() == stages.len(),
+            "Cycle detected in pipeline stages. This may be caused by a \
+            constraints conflict between two or more stages. Try compiling \
+            Ferron with some conflicting modules disabled."
+        );
+        let factories = result
+            .into_iter()
+            .filter_map(|idx| stages.get(idx).map(|stage| stage.factory.clone()))
+            .collect();
+        drop(stages);
+        factories
     }
 
     /// Build a pipeline with all registered stages in topologically sorted order.
@@ -446,7 +454,7 @@ impl<C: 'static> AnyStageRegistry for TypedStageRegistry<C> {
 
 impl<C: 'static> TypedStageRegistry<C> {
     #[inline]
-    fn new(registry: Arc<StageRegistry<C>>) -> Self {
+    const fn new(registry: Arc<StageRegistry<C>>) -> Self {
         Self { registry }
     }
 
@@ -495,6 +503,7 @@ impl Default for Registry {
 impl Registry {
     /// Create a new empty registry.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             stage_registries: RwLock::new(HashMap::new()),
@@ -563,7 +572,7 @@ impl Registry {
             erased
                 .as_any()
                 .downcast_ref::<TypedStageRegistry<C>>()
-                .map(|typed| typed.get_registry())
+                .map(TypedStageRegistry::get_registry)
         })
     }
 
@@ -628,7 +637,7 @@ impl Registry {
             erased
                 .as_any()
                 .downcast_ref::<TypedProviderRegistry<C>>()
-                .map(|typed| typed.get_registry())
+                .map(TypedProviderRegistry::get_registry)
         })
     }
 }
@@ -666,6 +675,7 @@ impl Default for RegistryBuilder {
 impl RegistryBuilder {
     /// Create a new registry builder.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         let registry = Arc::new(Registry::new());
         Self { registry }
@@ -677,6 +687,7 @@ impl RegistryBuilder {
     /// [`StageRegistry`] the stage goes into. The factory closure is
     /// called once to extract metadata and again each time a pipeline is
     /// built.
+    #[must_use]
     pub fn with_stage<C, F>(self, factory: F) -> Self
     where
         C: 'static,
@@ -692,6 +703,7 @@ impl RegistryBuilder {
     /// [`ProviderRegistry`] the provider goes into. The factory closure is
     /// called once to extract the provider's name and again each time the
     /// provider is retrieved.
+    #[must_use]
     pub fn with_provider<C, F>(self, factory: F) -> Self
     where
         C: 'static,
@@ -706,6 +718,7 @@ impl RegistryBuilder {
     /// The returned `Arc<Registry>` is shared across the server and
     /// passed to [`ModuleLoader::register_modules`](crate::loader::ModuleLoader::register_modules).
     #[inline]
+    #[must_use]
     pub fn build(self) -> Arc<Registry> {
         self.registry
     }
@@ -719,12 +732,10 @@ mod tests {
 
     #[test]
     fn test_stage_registry_ordering() {
-        let registry = StageRegistry::new();
-
         struct HelloStage;
         #[async_trait(?Send)]
         impl Stage<()> for HelloStage {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "hello"
             }
             #[inline]
@@ -736,7 +747,7 @@ mod tests {
         struct LoggingStage;
         #[async_trait(?Send)]
         impl Stage<()> for LoggingStage {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "logging"
             }
             fn constraints(&self) -> Vec<StageConstraint> {
@@ -751,7 +762,7 @@ mod tests {
         struct NotFoundStage;
         #[async_trait(?Send)]
         impl Stage<()> for NotFoundStage {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "not_found"
             }
             fn constraints(&self) -> Vec<StageConstraint> {
@@ -763,6 +774,7 @@ mod tests {
             }
         }
 
+        let registry = StageRegistry::new();
         // Register stages with constraints: logging -> hello -> not_found
         registry.register(|| Arc::new(HelloStage));
         registry.register(|| Arc::new(LoggingStage));

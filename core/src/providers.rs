@@ -76,7 +76,8 @@ pub trait Provider<C>: Send + Sync {
     /// a domain name, or an observability context with an event). The
     /// provider reads from and writes to the context as needed.
     ///
-    /// Return `Ok(())` on success or `Err` to propagate the error to the
-    /// caller.
+    /// # Errors
+    ///
+    /// Returns the provider's own error; it is propagated to the caller.
     fn execute(&self, ctx: &mut C) -> Result<(), Box<dyn std::error::Error>>;
 }

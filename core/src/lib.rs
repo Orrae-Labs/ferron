@@ -35,9 +35,10 @@
 //! See the [`loader`] module for details.
 
 #[macro_use]
-pub mod config;
+pub mod cast;
 pub mod admin;
 pub mod builtin;
+pub mod config;
 pub mod directives;
 pub mod loader;
 pub mod logging;
@@ -106,8 +107,10 @@ pub trait Module: Send + Sync {
     /// do not need dedicated CPU threads (metrics aggregation, certificate
     /// renewal, etc.).
     ///
-    /// Return `Ok(())` on success. A non-zero exit from `start` is considered
-    /// a fatal initialization error.
+    /// # Errors
+    ///
+    /// An error from `start` is a fatal initialization error and aborts
+    /// startup.
     fn start(
         &self,
         runtime: &mut crate::runtime::Runtime,

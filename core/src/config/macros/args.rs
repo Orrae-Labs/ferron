@@ -27,7 +27,7 @@
 macro_rules! validate_args {
     // Single pattern (may include "or" patterns like Type1 | Type2)
     ($directive:expr, [$pattern:pat $(if $guard:expr)?]) => {
-        if !$directive.args.is_empty() && !matches!($directive.args[0], $pattern $(if $guard)?) {
+        if $directive.args.first().is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
             return Err($crate::config::validator::ConfigurationValidationError {
                 inner: "Invalid directive: argument type mismatch at position 0".into(),
                 span: $directive.span.clone(),
@@ -42,7 +42,7 @@ macro_rules! validate_args {
 
     // Internal: process multiple patterns with index counter
     (@multi $directive:expr, $idx:expr, [$pattern:pat $(if $guard:expr)?]) => {
-        if !$directive.args.is_empty() && !matches!($directive.args[$idx], $pattern $(if $guard)?) {
+        if $directive.args.get($idx).is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
             return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
                 "Invalid directive: argument type mismatch at position {}",
@@ -54,7 +54,7 @@ macro_rules! validate_args {
     };
 
     (@multi $directive:expr, $idx:expr, [$pattern:pat $(if $guard:expr)?, $($rest:tt)+]) => {
-        if !$directive.args.is_empty() && !matches!($directive.args[$idx], $pattern $(if $guard)?) {
+        if $directive.args.get($idx).is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
             return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
                 "Invalid directive: argument type mismatch at position {}",
@@ -72,11 +72,11 @@ macro_rules! validate_args {
     };
 
     (@check_impl $directive:expr, $idx:expr, [$pattern:pat $(if $guard:expr)?]) => {
-        !$directive.args.is_empty() && matches!($directive.args[$idx], $pattern $(if $guard)?)
+        $directive.args.get($idx).is_some_and(|arg| matches!(*arg, $pattern $(if $guard)?))
     };
 
     (@check_impl $directive:expr, $idx:expr, [$pattern:pat $(if $guard:expr)?, $($rest:tt)+]) => {
-        !$directive.args.is_empty() && matches!($directive.args[$idx], $pattern $(if $guard)?) &&
+        $directive.args.get($idx).is_some_and(|arg| matches!(*arg, $pattern $(if $guard)?)) &&
         $crate::validate_args!(@check_impl $directive, $idx + 1, [$($rest)+])
     };
 }

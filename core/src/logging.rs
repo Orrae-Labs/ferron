@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 #[cfg(windows)]
-use std::sync::Mutex;
+use parking_lot::Mutex;
 
 /// Log severity levels, ordered from most to least severe.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -46,22 +46,22 @@ pub enum LogLevel {
 
 impl LogLevel {
     #[inline]
-    fn as_str(&self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
-            LogLevel::Error => "ERROR",
-            LogLevel::Warn => "WARN",
-            LogLevel::Info => "INFO",
-            LogLevel::Debug => "DEBUG",
+            Self::Error => "ERROR",
+            Self::Warn => "WARN",
+            Self::Info => "INFO",
+            Self::Debug => "DEBUG",
         }
     }
 
     #[inline]
-    fn color_code(&self) -> &'static str {
+    const fn color_code(self) -> &'static str {
         match self {
-            LogLevel::Error => "\x1b[31m", // Red
-            LogLevel::Warn => "\x1b[33m",  // Yellow
-            LogLevel::Info => "\x1b[36m",  // Cyan
-            LogLevel::Debug => "\x1b[35m", // Magenta
+            Self::Error => "\x1b[31m", // Red
+            Self::Warn => "\x1b[33m",  // Yellow
+            Self::Info => "\x1b[36m",  // Cyan
+            Self::Debug => "\x1b[35m", // Magenta
         }
     }
 }
@@ -89,6 +89,9 @@ impl WindowsEventSource {
         use windows::Win32::System::EventLog::RegisterEventSourceW;
 
         let source_name_wide: Vec<u16> = source_name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: both arguments are null or NUL-terminated UTF-16 buffers that
+        // outlive the call.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let handle =
             unsafe { RegisterEventSourceW(PCWSTR::null(), PCWSTR(source_name_wide.as_ptr())) }?;
 
@@ -116,7 +119,10 @@ impl WindowsEventSource {
         let message_wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
         let strings = [PCWSTR(message_wide.as_ptr())];
 
-        let _ = unsafe {
+        // SAFETY: `handle` is a live event source and `strings` points at a
+        // NUL-terminated buffer that outlives the call.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        let _logging_cannot_report_its_own_failure = unsafe {
             ReportEventW(
                 self.handle,
                 event_type,
@@ -135,7 +141,9 @@ impl WindowsEventSource {
 impl Drop for WindowsEventSource {
     fn drop(&mut self) {
         use windows::Win32::System::EventLog::DeregisterEventSource;
-        let _ = unsafe { DeregisterEventSource(self.handle) };
+        // SAFETY: `handle` came from RegisterEventSourceW and is released once, here.
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        let _nothing_to_do_on_failure_during_drop = unsafe { DeregisterEventSource(self.handle) };
     }
 }
 
@@ -152,16 +160,15 @@ pub struct AppLogger {
     event_source: Mutex<Option<WindowsEventSource>>,
 }
 
-// Safety: HANDLE is a raw pointer wrapper that is safe to send between threads
+// SAFETY: the event-source HANDLE is a process-wide token from
+// RegisterEventSourceW. ReportEventW and DeregisterEventSource accept it from
+// any thread, and the Mutex in AppLogger serializes every use.
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "HANDLE is a raw pointer, so the compiler cannot see that the event source may move between threads"
+)]
 unsafe impl Send for WindowsEventSource {}
-#[cfg(windows)]
-unsafe impl Sync for WindowsEventSource {}
-
-#[cfg(windows)]
-unsafe impl Send for AppLogger {}
-#[cfg(windows)]
-unsafe impl Sync for AppLogger {}
 
 static GLOBAL_LOGGER: OnceLock<AppLogger> = OnceLock::new();
 
@@ -172,20 +179,20 @@ fn get_logger() -> Option<&'static AppLogger> {
 
 /// Check whether the global logger has been initialized.
 #[inline]
+#[must_use]
 pub fn is_init() -> bool {
     get_logger().is_some()
 }
 
 /// Initialize the logger with the specified backend and maximum level.
 ///
-/// Returns an error if the logger has already been initialized.
 /// Call this once at server startup before any log macros.
+///
+/// # Errors
+///
+/// Returns an error if the logger has already been initialized.
 pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
-    let is_tty = if !matches!(backend, LoggerBackend::Stdio) {
-        false
-    } else {
-        std::io::stdout().is_terminal()
-    };
+    let is_tty = matches!(backend, LoggerBackend::Stdio) && std::io::stdout().is_terminal();
     let logger = AppLogger {
         backend,
         max_level: AtomicUsize::new(level as usize),
@@ -202,6 +209,11 @@ pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
 }
 
 /// Initialize logger for Windows service (uses Event Log).
+///
+/// # Errors
+///
+/// Returns an error if the event source cannot be registered or the logger
+/// has already been initialized.
 #[cfg(windows)]
 pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Result<()> {
     let logger = AppLogger {
@@ -219,6 +231,10 @@ pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Resul
 }
 
 /// Initialize logger for console application (uses stdout/stderr).
+///
+/// # Errors
+///
+/// Returns an error if the logger has already been initialized.
 #[inline]
 pub fn init_stdio_logger(level: LogLevel) -> anyhow::Result<()> {
     let is_tty = std::io::stdout().is_terminal();
@@ -246,7 +262,7 @@ impl AppLogger {
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
 
         // Indented message
-        let message = message.to_string().replace("\n", "\n  ");
+        let message = message.to_string().replace('\n', "\n  ");
 
         let formatted = if self.is_tty {
             let color = level.color_code();
@@ -266,26 +282,24 @@ impl AppLogger {
         match self.backend {
             LoggerBackend::Stdio => {
                 if level == LogLevel::Error {
-                    eprintln!("{}", formatted);
+                    eprintln!("{formatted}");
                 } else {
-                    println!("{}", formatted);
+                    println!("{formatted}");
                 }
             }
             #[cfg(windows)]
             LoggerBackend::EventLog => {
-                if let Ok(source_guard) = self.event_source.lock() {
-                    if let Some(source) = source_guard.as_ref() {
-                        source.log(level, &formatted);
-                    }
+                if let Some(source) = self.event_source.lock().as_ref() {
+                    source.log(level, &formatted);
                 }
             }
         }
     }
 
-    fn flush(&self) {
+    fn flush() {
         use std::io::{stderr, stdout, Write};
-        let _ = stdout().flush();
-        let _ = stderr().flush();
+        let _stdout_flush_failure_has_nowhere_to_go = stdout().flush();
+        let _stderr_flush_failure_has_nowhere_to_go = stderr().flush();
     }
 
     #[inline]
@@ -305,6 +319,7 @@ pub fn set_max_level(level: LogLevel) {
 
 /// Get the current maximum log level.
 #[inline]
+#[must_use]
 pub fn max_level() -> LogLevel {
     get_logger()
         .and_then(|logger| match logger.max_level.load(Ordering::Relaxed) {
@@ -319,6 +334,7 @@ pub fn max_level() -> LogLevel {
 
 /// Check if a log level is currently enabled.
 #[inline]
+#[must_use]
 pub fn enabled(level: LogLevel) -> bool {
     level <= max_level()
 }
@@ -334,8 +350,8 @@ pub fn log(level: LogLevel, message: &str) {
 /// Flush the logger's output streams.
 #[inline]
 pub fn flush() {
-    if let Some(logger) = get_logger() {
-        logger.flush();
+    if get_logger().is_some() {
+        AppLogger::flush();
     }
 }
 

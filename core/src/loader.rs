@@ -94,11 +94,10 @@ pub trait ModuleLoader {
     ///
     /// Most modules do not need to override this method. It is primarily
     /// used by protocol-level modules that own a wire format.
-    #[allow(unused_variables)]
     fn register_per_protocol_configuration_blocks<'a>(
         &mut self,
-        config: &'a crate::config::ServerConfiguration,
-        registry: &mut HashMap<
+        _config: &'a crate::config::ServerConfiguration,
+        _registry: &mut HashMap<
             &'static str,
             Vec<(String, &'a crate::config::ServerConfigurationBlock)>,
         >,
@@ -110,10 +109,9 @@ pub trait ModuleLoader {
     /// Validators registered here run against the top-level (global)
     /// configuration block. Use this to enforce rules that apply
     /// regardless of protocol or host.
-    #[allow(unused_variables)]
     fn register_global_configuration_validators(
         &mut self,
-        registry: &mut Vec<Box<dyn crate::config::validator::ConfigurationValidator>>,
+        _registry: &mut Vec<Box<dyn crate::config::validator::ConfigurationValidator>>,
     ) {
     }
 
@@ -122,10 +120,9 @@ pub trait ModuleLoader {
     /// Validators registered here run against configuration blocks scoped
     /// to a specific protocol. The `HashMap` keys are protocol names
     /// (e.g. `"http"`).
-    #[allow(unused_variables)]
     fn register_per_protocol_configuration_validators(
         &mut self,
-        registry: &mut HashMap<
+        _registry: &mut HashMap<
             &'static str,
             Vec<Box<dyn crate::config::validator::ConfigurationValidator>>,
         >,
@@ -140,10 +137,9 @@ pub trait ModuleLoader {
     /// provider name (e.g. `"local"`, `"cloudflare"`). They are invoked
     /// when a configuration block selects a specific provider via a
     /// `provider` directive.
-    #[allow(unused_variables)]
     fn register_scoped_configuration_validators(
         &mut self,
-        registry: &mut HashMap<
+        _registry: &mut HashMap<
             ConfigurationValidatorScopedKey,
             Box<dyn crate::config::validator::ConfigurationValidator>,
         >,
@@ -157,10 +153,9 @@ pub trait ModuleLoader {
     /// [`ConfigurationWatcher`](crate::config::adapter::ConfigurationWatcher)
     /// for change detection. The `HashMap` keys are adapter names (e.g.
     /// `"ferronconf"`).
-    #[allow(unused_variables)]
     fn register_configuration_adapters(
         &mut self,
-        registry: &mut HashMap<&'static str, Box<dyn ConfigurationAdapter>>,
+        _registry: &mut HashMap<&'static str, Box<dyn ConfigurationAdapter>>,
     ) {
     }
 
@@ -191,7 +186,6 @@ pub trait ModuleLoader {
     ///
     /// Return the builder unchanged if your module does not register
     /// providers.
-    #[allow(unused_variables)]
     fn register_providers(
         &mut self,
         registry: crate::registry::RegistryBuilder,
@@ -209,13 +203,14 @@ pub trait ModuleLoader {
     /// - Set up global state (e.g. event sinks, caches).
     /// - Create [`Module`](crate::Module) instances and push them into `modules`.
     ///
+    /// # Errors
+    ///
     /// Return `Err` to abort server startup with an error message.
-    #[allow(unused_variables)]
     fn register_modules(
         &mut self,
-        registry: Arc<crate::registry::Registry>,
-        modules: &mut Vec<Arc<dyn crate::Module>>,
-        config: Arc<crate::config::ServerConfiguration>,
+        _registry: Arc<crate::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn crate::Module>>,
+        _config: Arc<crate::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     }
@@ -225,6 +220,5 @@ pub trait ModuleLoader {
     /// Directives are metadata that the CLI prints as JSON for editor
     /// support (autocomplete, validation). See the
     /// [`directives`](crate::directives) module for the registration API.
-    #[allow(unused_variables)]
-    fn register_directives(&mut self, registry: &mut DirectiveRegistry) {}
+    fn register_directives(&mut self, _registry: &mut DirectiveRegistry) {}
 }

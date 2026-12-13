@@ -43,7 +43,8 @@ pub enum DirectiveSubblock {
 
 impl DirectiveSubblock {
     /// Creates a custom subblock with the given name.
-    pub fn custom(name: &'static str) -> Self {
+    #[must_use]
+    pub const fn custom(name: &'static str) -> Self {
         Self::Custom(name)
     }
 }
@@ -52,7 +53,7 @@ impl std::fmt::Display for DirectiveSubblock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Default => write!(f, "default"),
-            Self::Custom(name) => write!(f, "custom_{}", name),
+            Self::Custom(name) => write!(f, "custom_{name}"),
         }
     }
 }
@@ -99,6 +100,7 @@ pub struct DirectiveRegistry {
 
 impl DirectiveRegistry {
     /// Creates a new, empty directive registry.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

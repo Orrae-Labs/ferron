@@ -123,6 +123,7 @@ impl LayeredConfiguration {
     ///
     /// A vector of all matching entries, with higher-priority (more recent) layers first.
     #[inline]
+    #[must_use]
     pub fn get_entries<'a>(
         &'a self,
         directive: &str,
@@ -148,6 +149,7 @@ impl LayeredConfiguration {
     /// It mirrors the layers a `get_*` call with `inherit = false` checks,
     /// minus the global-scope fallback.
     #[inline]
+    #[must_use]
     pub fn get_host_chain_entries<'a>(
         &'a self,
         directive: &str,
@@ -160,7 +162,7 @@ impl LayeredConfiguration {
             .skip_noinherit_from
             .min(self.layers.len())
             .saturating_sub(1);
-        for layer in self.layers[chain_start..].iter().rev() {
+        for layer in self.layers.iter().skip(chain_start).rev() {
             if let Some(directives) = layer.directives.get(directive) {
                 entries.extend(directives);
             }
@@ -190,6 +192,7 @@ impl LayeredConfiguration {
     /// nested layers) and global-scope layers are checked; less-specific
     /// host layers are skipped.
     #[inline]
+    #[must_use]
     pub fn get_entry<'a>(
         &'a self,
         directive: &str,
@@ -235,6 +238,7 @@ impl LayeredConfiguration {
     /// nested layers) and global-scope layers are checked; less-specific
     /// host layers are skipped.
     #[inline]
+    #[must_use]
     pub fn get_value(
         &self,
         directive: &str,
@@ -270,6 +274,7 @@ impl LayeredConfiguration {
     /// * `directive` -- The directive name to search for inside that block.
     /// * `inherit` -- Same meaning as in [`get_value`](Self::get_value).
     #[inline]
+    #[must_use]
     pub fn get_nested_value(
         &self,
         sub_block: &str,
@@ -296,8 +301,10 @@ impl LayeredConfiguration {
                 return Some(value);
             }
             if !inherit && i < self.skip_noinherit_from {
-                return self.layers[..self.global_layer_count]
+                return self
+                    .layers
                     .iter()
+                    .take(self.global_layer_count)
                     .rev()
                     .find_map(|layer| nested(layer, sub_block, directive));
             }
@@ -333,6 +340,7 @@ impl LayeredConfiguration {
     /// nested layers) and global-scope layers are checked; less-specific
     /// host layers are skipped.
     #[inline]
+    #[must_use]
     pub fn get_flag(&self, directive: &str, inherit: bool) -> bool {
         for (i, layer) in self.layers.iter().enumerate().rev() {
             if let Some(entry) = layer

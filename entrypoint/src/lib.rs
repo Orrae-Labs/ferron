@@ -881,7 +881,7 @@ fn load_modules(
                     let mut runtime_settings = RuntimeSettings::default();
                     runtime_settings.io_uring_enabled = io_uring_enabled;
                     runtime_settings.cpu_affinity = cpu_affinity;
-                    runtime = Some(Runtime::new(runtime_settings)?);
+                    runtime = Some(Runtime::new(&runtime_settings)?);
                 }
                 let runtime = runtime
                     .as_mut()

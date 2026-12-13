@@ -117,7 +117,7 @@ pub type AdaptResult = Result<
 ///
 /// # Arguments
 ///
-/// The `params` HashMap contains source-specific parameters passed by the
+/// The `params` `HashMap` contains source-specific parameters passed by the
 /// user via `--config-params key=value`. For file-based adapters, the
 /// `file` key is conventional.
 ///
@@ -157,6 +157,10 @@ pub trait ConfigurationAdapter {
     /// 1. The parsed [`ServerConfiguration`].
     /// 2. A [`ConfigurationWatcher`] for detecting future changes.
     /// 3. [`ConfigurationMetadata`] with content hash and modification time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the source cannot be read or does not parse.
     fn adapt(&self, params: &HashMap<String, String>) -> AdaptResult;
 
     /// File extensions this adapter can handle.

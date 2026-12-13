@@ -83,7 +83,7 @@ pub struct AdminMetrics {
     pub observability_event_queue_len: AtomicU64,
     /// Metrics related to configuration reloads.
     pub reload_metrics: parking_lot::RwLock<ReloadMetrics>,
-    /// Metrics related to runtime (thread count, io_uring status).
+    /// Metrics related to runtime (thread count, `io_uring` status).
     pub runtime_metrics: parking_lot::RwLock<RuntimeMetrics>,
     /// Content hash of the loaded configuration (xxh3 hex).
     pub config_hash: parking_lot::RwLock<String>,
@@ -112,6 +112,7 @@ pub struct ConfigurationDriftMetadata {
 impl AdminMetrics {
     /// Create a new metrics instance with the current time as start.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             start_time: Instant::now(),
@@ -145,6 +146,7 @@ pub static ADMIN_METRICS: LazyLock<AdminMetrics> = LazyLock::new(AdminMetrics::n
 ///
 /// Re-stats all files in the metadata and compares their modification times
 /// against the recorded mtime. Returns `true` if any file has changed.
+#[must_use]
 pub fn check_config_drift(metadata: &ConfigurationDriftMetadata) -> bool {
     let mut latest_mtime = std::time::UNIX_EPOCH;
     for file_path in &metadata.config_files {

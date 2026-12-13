@@ -82,6 +82,70 @@ impl crate::config::validator::ConfigurationValidator for BuiltinConfigurationVa
     }
 }
 
+/// Checks that each `control_plane.metadata` entry has one string value.
+fn validate_control_plane_metadata(
+    control_plane: &crate::config::ServerConfigurationBlock,
+    ctx: &mut crate::config::validator::ConfigurationValidatorContext,
+) {
+    use crate::config::ServerConfigurationValue;
+
+    if let Some(metadata_entries) = control_plane.directives.get("metadata") {
+        if let Some(metadata_entry) = metadata_entries.first() {
+            if let Some(metadata_children) = metadata_entry.children.as_ref() {
+                for (key, entries) in metadata_children.directives.iter() {
+                    if let Some(entry) = entries.first() {
+                        if !matches!(
+                            entry.args.first(),
+                            Some(
+                                ServerConfigurationValue::String(_, _)
+                                    | ServerConfigurationValue::InterpolatedString(_, _)
+                            )
+                        ) {
+                            ctx.diagnostics.push(ctx.create_diagnostic(
+                                crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                                format!("`{key}` in `control_plane.metadata` must have a single string value"),
+                                entry_span(entry),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks that a `control_plane.span_links` ID directive (`trace_id` or
+/// `span_id`) is a string of exactly `hex_len` hex characters.
+fn validate_span_link_hex_id(
+    link_children: &crate::config::ServerConfigurationBlock,
+    name: &str,
+    hex_len: usize,
+    ctx: &mut crate::config::validator::ConfigurationValidatorContext,
+) {
+    let Some(entries) = link_children.directives.get(name) else {
+        return;
+    };
+    for entry in entries {
+        let Some(value) = entry.get_value() else {
+            continue;
+        };
+        let message = match value.as_str() {
+            Some(id) if id.len() == hex_len && id.chars().all(|c| c.is_ascii_hexdigit()) => {
+                continue;
+            }
+            Some(id) => format!(
+                "`{name}` in `control_plane.span_links` must be exactly {hex_len} hex characters, got `{id}`"
+            ),
+            None => format!("`{name}` in `control_plane.span_links` must be a string"),
+        };
+        ctx.diagnostics.push(ctx.create_diagnostic(
+            crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+            message,
+            entry_span(entry),
+        ));
+    }
+}
+
 /// Validate the `control_plane` directive, which carries control plane metadata
 /// (e.g. Kubernetes resource version, cluster name) and static OpenTelemetry
 /// span links for cross-plane traceability.
@@ -92,9 +156,8 @@ fn validate_control_plane_directives(
     use crate::config::ServerConfigurationValue;
 
     validate_directive!(config, ctx.used_directives, control_plane, optional, {
-        let control_plane = match control_plane {
-            Some(cp) => cp,
-            None => return,
+        let Some(control_plane) = control_plane else {
+            return;
         };
         let mut sub = std::collections::HashSet::new();
         validate_nested!(control_plane, used(sub), metadata, optional);
@@ -108,27 +171,7 @@ fn validate_control_plane_directives(
         // The `metadata` block holds arbitrary `key "value"` directives defined
         // by the control plane. Each directive is accepted as-is; we do not
         // constrain the key names or require them to be pre-registered.
-        if let Some(metadata_entries) = control_plane.directives.get("metadata") {
-            if let Some(metadata_entry) = metadata_entries.first() {
-                if let Some(metadata_children) = metadata_entry.children.as_ref() {
-                    for (key, entries) in metadata_children.directives.iter() {
-                        if let Some(entry) = entries.first() {
-                            if !matches!(
-                                entry.args.first(),
-                                Some(ServerConfigurationValue::String(_, _))
-                                    | Some(ServerConfigurationValue::InterpolatedString(_, _))
-                            ) {
-                                ctx.diagnostics.push(ctx.create_diagnostic(
-                                    crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                    format!("`{key}` in `control_plane.metadata` must have a single string value"),
-                                    entry_span(entry),
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        validate_control_plane_metadata(control_plane, ctx);
         if let Some(span_links_entries) = control_plane.directives.get("span_links") {
             for link_entry in span_links_entries {
                 if let Some(link_children) = link_entry.children.as_ref() {
@@ -143,51 +186,8 @@ fn validate_control_plane_directives(
                         &mut ctx.diagnostics,
                         ctx.scope.clone()
                     );
-                    // Validate trace_id format (32 hex chars)
-                    if let Some(tid_d) = link_children.directives.get("trace_id") {
-                        for tid_e in tid_d {
-                            let Some(tid_val) = tid_e.get_value() else {
-                                continue;
-                            };
-                            if let Some(tid) = tid_val.as_str() {
-                                if tid.len() != 32 || !tid.chars().all(|c| c.is_ascii_hexdigit()) {
-                                    ctx.diagnostics.push(ctx.create_diagnostic(
-                                    crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                    format!("`trace_id` in `control_plane.span_links` must be exactly 32 hex characters, got `{tid}`"),
-                                    entry_span(tid_e),
-                                ));
-                                }
-                            } else {
-                                ctx.diagnostics.push(ctx.create_diagnostic(
-                                crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                "`trace_id` in `control_plane.span_links` must be a string".to_string(),
-                                entry_span(tid_e),
-                            ));
-                            }
-                        }
-                    }
-                    if let Some(sid_d) = link_children.directives.get("span_id") {
-                        for sid_e in sid_d {
-                            let Some(sid_val) = sid_e.get_value() else {
-                                continue;
-                            };
-                            if let Some(sid) = sid_val.as_str() {
-                                if sid.len() != 16 || !sid.chars().all(|c| c.is_ascii_hexdigit()) {
-                                    ctx.diagnostics.push(ctx.create_diagnostic(
-                                    crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                    format!("`span_id` in `control_plane.span_links` must be exactly 16 hex characters, got `{sid}`"),
-                                    entry_span(sid_e),
-                                ));
-                                }
-                            } else {
-                                ctx.diagnostics.push(ctx.create_diagnostic(
-                                crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                                "`span_id` in `control_plane.span_links` must be a string".to_string(),
-                                entry_span(sid_e),
-                            ));
-                            }
-                        }
-                    }
+                    validate_span_link_hex_id(link_children, "trace_id", 32, ctx);
+                    validate_span_link_hex_id(link_children, "span_id", 16, ctx);
                     if let Some(sampled_entries) = link_children.directives.get("sampled") {
                         if let Some(sampled_entry) = sampled_entries.first() {
                             if !matches!(
@@ -323,8 +323,10 @@ fn add_log_rotation_best_practice_diagnostics(
 fn directive_has_path_arg(entry: &ServerConfigurationDirectiveEntry) -> bool {
     matches!(
         entry.args.first(),
-        Some(ServerConfigurationValue::String(_, _))
-            | Some(ServerConfigurationValue::InterpolatedString(_, _))
+        Some(
+            ServerConfigurationValue::String(_, _)
+                | ServerConfigurationValue::InterpolatedString(_, _)
+        )
     )
 }
 
@@ -363,8 +365,8 @@ fn validate_unix_directives(
     {
         let mut seen_unix_paths = std::collections::HashSet::new();
         for unix_entry in config.directives.get("unix").unwrap_or(&Vec::new()) {
-            if let Some(val) = unix_entry.args.first() {
-                if let Some(s) = val.as_str() {
+            if let Some(path_arg) = unix_entry.args.first() {
+                if let Some(s) = path_arg.as_str() {
                     let trimmed = s.trim();
                     if trimmed.is_empty() {
                         ctx.diagnostics.push(ctx.create_diagnostic(
@@ -396,10 +398,10 @@ fn validate_unix_directives(
             if let Some(children) = unix_entry.children.as_ref() {
                 if let Some(mode_entries) = children.directives.get("mode") {
                     for mode_entry in mode_entries {
-                        let Some(val) = mode_entry.args.first() else {
+                        let Some(mode_arg) = mode_entry.args.first() else {
                             continue;
                         };
-                        let is_valid = match val {
+                        let is_valid = match mode_arg {
                             ServerConfigurationValue::InterpolatedString(_, _) => {
                                 // Interpolated strings are validated at runtime, skip static check
                                 true
@@ -418,7 +420,8 @@ fn validate_unix_directives(
                                     && u32::from_str_radix(octal_str, 8).is_ok_and(|v| v <= 0o777)
                             }
                             ServerConfigurationValue::Number(n, _) => *n >= 0 && *n <= 0o777,
-                            _ => false,
+                            ServerConfigurationValue::Float(..)
+                            | ServerConfigurationValue::Boolean(..) => false,
                         };
                         if !is_valid {
                             ctx.diagnostics.push(ctx.create_diagnostic(

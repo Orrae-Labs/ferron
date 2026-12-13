@@ -42,7 +42,7 @@ impl PipelineError {
     /// Create a custom pipeline error with the given message.
     #[inline]
     pub fn custom(msg: impl Into<String>) -> Self {
-        PipelineError::Custom(msg.into())
+        Self::Custom(msg.into())
     }
 }
 
@@ -50,8 +50,8 @@ impl std::fmt::Display for PipelineError {
     #[inline]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PipelineError::Terminated => write!(f, "pipeline terminated by stage"),
-            PipelineError::Custom(msg) => write!(f, "pipeline error: {}", msg),
+            Self::Terminated => write!(f, "pipeline terminated by stage"),
+            Self::Custom(msg) => write!(f, "pipeline error: {msg}"),
         }
     }
 }
@@ -245,6 +245,7 @@ impl<C> Pipeline<C> {
     /// [`StageRegistry::build_all`](crate::registry::StageRegistry::build_all)
     /// rather than constructing them manually.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self { stages: vec![] }
     }
@@ -253,6 +254,7 @@ impl<C> Pipeline<C> {
     ///
     /// The stage will execute after all previously added stages.
     #[inline]
+    #[must_use]
     pub fn add_stage(mut self, stage: Arc<dyn Stage<C>>) -> Self {
         self.stages.push(stage);
         self
@@ -264,13 +266,21 @@ impl<C> Pipeline<C> {
     /// After the forward pass, [`run_inverse`](Stage::run_inverse) is called
     /// for all executed stages in reverse order. If any `run_inverse` returns
     /// `Err`, execution stops immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first stage error, or the first `run_inverse` error.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute(&self, ctx: &mut C) -> Result<(), PipelineError> {
         let mut executed_stages = Vec::with_capacity(self.stages.len());
         for stage in &self.stages {
             executed_stages.push(stage);
             match stage.run(ctx).await {
-                Ok(true) => continue,
+                Ok(true) => {}
                 Ok(false) => break,
                 Err(e) => return Err(e),
             }
@@ -287,7 +297,15 @@ impl<C> Pipeline<C> {
     ///
     /// This gives you manual control over when cleanup runs. Use the returned
     /// stage list with [`execute_inverse`](Self::execute_inverse) later.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first stage error. Stages that ran before it are not cleaned up.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute_without_inverse<'a>(
         &'a self,
         ctx: &mut C,
@@ -296,7 +314,7 @@ impl<C> Pipeline<C> {
         for stage in &self.stages {
             executed_stages.push(stage);
             match stage.run(ctx).await {
-                Ok(true) => continue,
+                Ok(true) => {}
                 Ok(false) => break,
                 Err(e) => return Err(e),
             }
@@ -307,7 +325,15 @@ impl<C> Pipeline<C> {
     /// Execute inverse (cleanup) operations for the given stages in reverse order.
     ///
     /// Pass the list returned by [`execute_without_inverse`](Self::execute_without_inverse).
+    ///
+    /// # Errors
+    ///
+    /// Returns the first `run_inverse` error; later stages in the list are not cleaned up.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute_inverse<'a>(
         &'a self,
         ctx: &mut C,
@@ -324,7 +350,15 @@ impl<C> Pipeline<C> {
     /// Same as [`execute_inverse`](Self::execute_inverse), but invokes
     /// [`StageHooks::before_stage_inverse`] and
     /// [`StageHooks::after_stage_inverse`] around each cleanup call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first `run_inverse` error; later stages in the list are not cleaned up.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute_inverse_with_hooks<'a, H: StageHooks<C>>(
         &'a self,
         ctx: &mut C,
@@ -348,7 +382,15 @@ impl<C> Pipeline<C> {
     /// provided `hooks` before and after each stage's `run` and `run_inverse`
     /// methods. This allows callers to instrument stage execution (e.g., emit
     /// per-stage trace spans) without coupling the Pipeline to observability code.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first stage error, or the first `run_inverse` error.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute_with_hooks<H: StageHooks<C>>(
         &self,
         ctx: &mut C,
@@ -361,7 +403,7 @@ impl<C> Pipeline<C> {
             hooks.after_stage(stage.as_ref(), &result, ctx).await;
             executed_stages.push(stage);
             match result {
-                Ok(true) => continue,
+                Ok(true) => {}
                 Ok(false) => break,
                 Err(e) => return Err(e),
             }
@@ -383,7 +425,15 @@ impl<C> Pipeline<C> {
     ///
     /// Behaves identically to [`execute_without_inverse`](Self::execute_without_inverse),
     /// but invokes the provided `hooks` before and after each stage's `run` method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first stage error. Stages that ran before it are not cleaned up.
     #[inline]
+    #[expect(
+        clippy::future_not_send,
+        reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
+    )]
     pub async fn execute_without_inverse_with_hooks<'a, H: StageHooks<C>>(
         &'a self,
         ctx: &mut C,
@@ -396,7 +446,7 @@ impl<C> Pipeline<C> {
             hooks.after_stage(stage.as_ref(), &result, ctx).await;
             executed_stages.push(stage);
             match result {
-                Ok(true) => continue,
+                Ok(true) => {}
                 Ok(false) => break,
                 Err(e) => return Err(e),
             }

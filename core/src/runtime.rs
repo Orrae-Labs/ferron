@@ -1,4 +1,4 @@
-//! Multi-threaded async runtime supporting both io_uring and traditional async I/O.
+//! Multi-threaded async runtime supporting both `io_uring` and traditional async I/O.
 //!
 //! The runtime uses a dual-model design:
 //!
@@ -15,7 +15,7 @@
 //! ```ignore
 //! use ferron_core::runtime::Runtime;
 //!
-//! let mut runtime = Runtime::new(Default::default())?;
+//! let mut runtime = Runtime::new(&Default::default())?;
 //!
 //! // Spawn a primary task (runs once per CPU thread)
 //! runtime.spawn_primary_task(move || {
@@ -50,14 +50,130 @@ static CPU_AFFINITY_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 ///
 /// Modules receive a `&mut Runtime` in
 /// [`Module::start`](crate::Module::start) and use it to spawn tasks.
-#[allow(clippy::type_complexity)]
+/// A task factory sent to every primary thread; each thread calls it once.
+type PrimaryTaskFactory =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static>;
+
 pub struct Runtime {
-    primary_task_channels: Vec<
-        tokio::sync::mpsc::UnboundedSender<
-            Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static>,
-        >,
-    >,
+    primary_task_channels: Vec<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>>,
     secondary_runtime: tokio::runtime::Runtime,
+}
+
+/// Cores to pin primary threads to, after applying the `cpu_affinity`
+/// filter. `None` means "do not pin".
+fn resolve_core_ids(cpu_affinity: Option<&[usize]>) -> Option<Vec<core_affinity::CoreId>> {
+    let mut core_ids = core_affinity::get_core_ids();
+    let Some(cpu_affinity) = cpu_affinity else {
+        return core_ids;
+    };
+    let Some(available) = core_ids.as_mut() else {
+        CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
+            log_warn!(
+                "Cannot determine CPU cores for primary threads; \
+                falling back to all available cores"
+            );
+        });
+        return None;
+    };
+    available.retain(|core_id| cpu_affinity.contains(&core_id.id));
+    if available.is_empty() {
+        CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
+            log_warn!(
+                "No CPU cores available for primary threads after applying \
+                 cpu_affinity filter; falling back to all available cores"
+            );
+        });
+        core_ids = core_affinity::get_core_ids();
+    } else if available.len() < cpu_affinity.len() {
+        CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
+            log_warn!(
+                "Some CPU cores specified in cpu_affinity are not available; \
+                 falling back to available cores"
+            );
+        });
+    }
+    core_ids
+}
+
+/// Builds the zincio runtime for one primary thread.
+fn build_primary_runtime(
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "io_uring exists only on Linux")
+    )]
+    use_io_uring: bool,
+) -> Result<zincio::Runtime, std::io::Error> {
+    let rt_builder = zincio::RuntimeBuilder::new()
+        .enable_timer(true)
+        .blocking_pool(Box::new(BlockingThreadPool));
+
+    #[cfg(target_os = "linux")]
+    let rt_builder = if use_io_uring {
+        crate::admin::ADMIN_METRICS
+            .runtime_metrics
+            .write()
+            .io_uring_supported = true;
+        rt_builder
+    } else {
+        // Disable `io_uring` driver manually
+        rt_builder.driver(zincio::DriverKind::Mio)
+    };
+    rt_builder.build()
+}
+
+/// Records whether `io_uring` came up on this primary thread.
+fn record_io_uring_state(use_io_uring: bool) {
+    let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
+    if use_io_uring && !zincio::util::supports_completion() {
+        IO_URING_FAILED_WARNING_LOGGED.call_once(|| {
+            log_warn!(
+                "io_uring is enabled in configuration and \
+                 supported on this system, but failed to \
+                 initialize io_uring; falling back to epoll"
+            );
+        });
+        runtime_metrics.io_uring_runtime_enabled = false;
+    } else {
+        runtime_metrics.io_uring_runtime_enabled = use_io_uring;
+    }
+}
+
+/// Starts one primary thread and returns the channel that feeds it tasks.
+///
+/// Waits until the thread has built its runtime, so a build failure is
+/// returned here instead of leaving a thread that never runs tasks.
+fn spawn_primary_thread(
+    core_id: Option<core_affinity::CoreId>,
+    io_uring_enabled: bool,
+) -> Result<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>, std::io::Error> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PrimaryTaskFactory>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), std::io::Error>>(1);
+    std::thread::Builder::new()
+        .name("Primary runtime".to_string())
+        .spawn(move || {
+            if let Some(core_id) = core_id {
+                core_affinity::set_for_current(core_id);
+            }
+            let use_io_uring = io_uring_enabled && zincio::util::supports_io_uring();
+            let rt = match build_primary_runtime(use_io_uring) {
+                Ok(rt) => rt,
+                Err(error) => {
+                    let _caller_already_gone = ready_tx.send(Err(error));
+                    return;
+                }
+            };
+            let _caller_already_gone = ready_tx.send(Ok(()));
+            rt.block_on(async move {
+                record_io_uring_state(use_io_uring);
+                while let Some(task_factory) = rx.recv().await {
+                    zincio::spawn_detached((task_factory.as_ref())());
+                }
+            });
+        })?;
+    ready_rx.recv().map_err(|_| {
+        std::io::Error::other("primary runtime thread exited before reporting readiness")
+    })??;
+    Ok(tx)
 }
 
 impl Runtime {
@@ -69,117 +185,29 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns `std::io::Error` if the secondary tokio runtime fails to build.
-    pub fn new(settings: RuntimeSettings) -> Result<Self, std::io::Error> {
+    /// Returns `std::io::Error` if a primary thread cannot be spawned or cannot
+    /// build its runtime, or if the secondary tokio runtime fails to build.
+    pub fn new(settings: &RuntimeSettings) -> Result<Self, std::io::Error> {
         // Spawn multiple threads (with pinning to each CPU core) to run primary tasks
-        let mut core_ids = core_affinity::get_core_ids();
-        if let Some(ref cpu_affinity) = settings.cpu_affinity {
-            if core_ids.is_none() {
-                CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
-                    log_warn!(
-                        "Cannot determine CPU cores for primary threads; \
-                        falling back to all available cores"
-                    );
-                });
-            } else {
-                if let Some(core_ids) = core_ids.as_mut() {
-                    core_ids.retain(|core_id| cpu_affinity.contains(&core_id.id));
-                }
-                if core_ids.as_ref().is_some_and(|i| i.is_empty()) {
-                    core_ids = None;
-                }
-                if core_ids.is_none() {
-                    CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
-                        log_warn!(
-                            "No CPU cores available for primary threads after applying \
-                             cpu_affinity filter; falling back to all available cores"
-                        );
-                    });
-                    core_ids = core_affinity::get_core_ids();
-                } else if core_ids
-                    .as_ref()
-                    .is_some_and(|i| i.len() < cpu_affinity.len())
-                {
-                    CPU_AFFINITY_WARNING_LOGGED.call_once(|| {
-                        log_warn!(
-                            "Some CPU cores specified in cpu_affinity are not available; \
-                             falling back to available cores"
-                        );
-                    });
-                }
-            }
-        }
+        let core_ids = resolve_core_ids(settings.cpu_affinity.as_deref());
         let available_parallelism = core_ids.as_ref().map_or_else(
-            || std::thread::available_parallelism().map_or(1, |ap| ap.get()),
-            |core_ids| core_ids.len(),
+            || std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+            Vec::len,
         );
-        let mut primary_task_channels = Vec::with_capacity(available_parallelism);
 
-        {
-            let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
-            runtime_metrics.primary_threads = available_parallelism;
-        }
+        crate::admin::ADMIN_METRICS
+            .runtime_metrics
+            .write()
+            .primary_threads = available_parallelism;
 
-        for i in 0..available_parallelism {
-            let core_id = core_ids
-                .as_ref()
-                .map(|core_ids| core_ids[i % core_ids.len()]);
-
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<
-                Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static>,
-            >();
-            let io_uring_enabled = settings.io_uring_enabled;
-            std::thread::Builder::new()
-                .name("Primary runtime".to_string())
-                .spawn(move || {
-                    if let Some(core_id) = core_id {
-                        let _ = core_affinity::set_for_current(core_id);
-                    }
-                    let use_io_uring = io_uring_enabled && zincio::util::supports_io_uring();
-
-                    #[allow(unused_mut)]
-                    let mut rt_builder = zincio::RuntimeBuilder::new()
-                        .enable_timer(true)
-                        .blocking_pool(Box::new(BlockingThreadPool));
-
-                    #[cfg(target_os = "linux")]
-                    if !use_io_uring {
-                        // Disable `io_uring` driver manually
-                        rt_builder = rt_builder.driver(zincio::DriverKind::Mio);
-                    } else {
-                        let mut runtime_metrics =
-                            crate::admin::ADMIN_METRICS.runtime_metrics.write();
-                        runtime_metrics.io_uring_supported = true;
-                    }
-
-                    let rt = rt_builder
-                        .build()
-                        .expect("failed to create zincio runtime for primary tasks");
-
-                    rt.block_on(async move {
-                        {
-                            let mut runtime_metrics =
-                                crate::admin::ADMIN_METRICS.runtime_metrics.write();
-                            if use_io_uring && !zincio::util::supports_completion() {
-                                IO_URING_FAILED_WARNING_LOGGED.call_once(|| {
-                                    log_warn!(
-                                        "io_uring is enabled in configuration and \
-                                 supported on this system, but failed to \
-                                 initialize io_uring; falling back to epoll"
-                                    );
-                                });
-                                runtime_metrics.io_uring_runtime_enabled = false;
-                            } else {
-                                runtime_metrics.io_uring_runtime_enabled = use_io_uring;
-                            }
-                        }
-                        while let Some(task_factory) = rx.recv().await {
-                            zincio::spawn_detached((task_factory.as_ref())());
-                        }
-                    });
-                })?;
-            primary_task_channels.push(tx);
-        }
+        let primary_task_channels = (0..available_parallelism)
+            .map(|i| {
+                let core_id = core_ids
+                    .as_ref()
+                    .and_then(|ids| ids.get(i % ids.len()).copied());
+                spawn_primary_thread(core_id, settings.io_uring_enabled)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self {
             primary_task_channels,
@@ -207,9 +235,10 @@ impl Runtime {
     where
         F: Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static,
     {
-        let task_factory = Arc::new(task_factory);
+        let task_factory: PrimaryTaskFactory = Arc::new(task_factory);
         for channel in &self.primary_task_channels {
-            let _ = channel.send(task_factory.clone());
+            // A send fails only if that primary thread has exited.
+            let _thread_exited = channel.send(task_factory.clone());
         }
     }
 
@@ -233,7 +262,8 @@ impl Runtime {
     {
         let task_factory = Arc::new(task_factory);
         if let Some(channel) = self.primary_task_channels.get(index) {
-            let _ = channel.send(task_factory);
+            // A send fails only if that primary thread has exited.
+            let _thread_exited = channel.send(task_factory);
         }
     }
 

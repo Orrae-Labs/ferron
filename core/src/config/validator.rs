@@ -169,6 +169,11 @@ impl ConfigurationValidatorContext {
 }
 
 /// Validates a block of configuration that is scoped to a specific namespace/module.
+///
+/// # Errors
+///
+/// Returns an error when the provider name is missing or unknown, or when
+/// the provider's validator rejects the block.
 pub fn validate_scoped_block(
     block: &super::ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -190,8 +195,7 @@ pub fn validate_scoped_block(
         .or(default_provider)
     else {
         Err(anyhow::anyhow!(
-            "Missing or invalid provider name for `{}`",
-            provider_namespace
+            "Missing or invalid provider name for `{provider_namespace}`"
         ))?
     };
     local_ctx.used_directives.insert(provider_field.to_string());
@@ -200,9 +204,7 @@ pub fn validate_scoped_block(
         module: provider.to_string(),
     }) else {
         Err(anyhow::anyhow!(
-            "`{}` provider not found: {}",
-            provider_namespace,
-            provider
+            "`{provider_namespace}` provider not found: {provider}"
         ))?
     };
 
@@ -219,15 +221,21 @@ pub fn validate_scoped_block(
             format!(
                 "`{unused_directive}` is unused in the block for `{provider_namespace}` namespace"
             ),
-            span.or(block.span.clone()),
+            span.or_else(|| block.span.clone()),
         ));
     }
     result
 }
 
-/// Validates a block of configuration that is scoped to a specific namespace/module,
-/// in a "flat" style where the provider directive is expected to be at the same level as
+/// Validates a flat block of configuration scoped to a namespace/module.
+///
+/// In the flat style the provider directive sits at the same level as the
 /// other configuration directives, rather than in a nested block.
+///
+/// # Errors
+///
+/// Returns an error when the provider name is missing or unknown, or when
+/// the provider's validator rejects the block.
 pub fn validate_scoped_block_flat(
     block: &super::ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -249,8 +257,7 @@ pub fn validate_scoped_block_flat(
         .or(default_provider)
     else {
         Err(anyhow::anyhow!(
-            "Missing or invalid provider name for `{}`",
-            provider_namespace
+            "Missing or invalid provider name for `{provider_namespace}`"
         ))?
     };
     local_ctx.used_directives.insert(provider_field.to_string());
@@ -259,9 +266,7 @@ pub fn validate_scoped_block_flat(
         module: provider.to_string(),
     }) else {
         Err(anyhow::anyhow!(
-            "`{}` provider not found: {}",
-            provider_namespace,
-            provider
+            "`{provider_namespace}` provider not found: {provider}"
         ))?
     };
 
@@ -272,18 +277,19 @@ pub fn validate_scoped_block_flat(
 }
 
 fn format_location(block_name: Option<&str>, span: Option<&ServerConfigurationSpan>) -> String {
-    let mut location = String::new();
-    if let Some(name) = block_name {
-        location.push_str(&format!("block '{}'", name));
-    } else {
-        location.push_str("global configuration");
-    }
+    let mut location = block_name.map_or_else(
+        || "global configuration".to_string(),
+        |name| format!("block '{name}'"),
+    );
     if let Some(span) = span {
-        if let Some(file) = &span.file {
-            location.push_str(&format!(" in file '{}'", file));
-        }
-        location.push_str(&format!(" at line {}", span.line));
-        location.push_str(&format!(", column {}", span.column));
+        let file = span
+            .file
+            .as_ref()
+            .map_or_else(String::new, |file| format!(" in file '{file}'"));
+        location = format!(
+            "{location}{file} at line {}, column {}",
+            span.line, span.column
+        );
     }
     location
 }
@@ -416,6 +422,7 @@ impl From<&'static str> for ConfigurationValidationError {
 }
 
 impl ConfigurationValidationError {
+    #[must_use]
     pub fn with_span(mut self, span: Option<ServerConfigurationSpan>) -> Self {
         self.span = span;
         self
@@ -427,6 +434,7 @@ impl ConfigurationValidationError {
 /// Returns the entry's own span, falling back to the first argument's span
 /// if the entry has no span. Useful for attaching location info to
 /// diagnostics.
+#[must_use]
 pub fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
     entry.span.clone().or_else(|| {
         entry.args.first().and_then(|value| match value {
