@@ -74,6 +74,10 @@
 
 - **Forwarded auth `Content-*` header fix**: when the original requests specifies a content header (for example, `Content-Length`), it got passed through to the authentication backend, interfering with the request. This has been fix to strip away `Content-*` headers by default. ([GitHub issue](https://github.com/ferronweb/ferron/issues/1029))
 
+#### Daemon mode
+
+- **Standard streams stay open in daemon mode**: when Ferron detached into the background, it pointed stdin, stdout and stderr at `/dev/null` and then closed them by mistake, so the daemon ran with no standard streams and a file it opened later could take descriptor 0, 1 or 2. They now stay open on `/dev/null`.
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**

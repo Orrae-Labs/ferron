@@ -8,7 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -83,25 +83,23 @@ pub fn daemonize() -> Result<bool> {
 fn close_standard_fds() -> Result<()> {
     use nix::fcntl::{open, OFlag};
     use nix::sys::stat::Mode;
-    use nix::unistd::{close, dup2};
+    use nix::unistd::{dup2_stderr, dup2_stdin, dup2_stdout};
 
     // Open /dev/null
     let devnull =
         open("/dev/null", OFlag::O_RDWR, Mode::empty()).context("Failed to open /dev/null")?;
 
     // Redirect stdin, stdout, stderr to /dev/null
-    // SAFETY: these FDs are guaranteed to be valid before this point (they're stdio)
-    // By the way: std::os::fd::{STDIN, STDOUT, STDERR} are experimental...
-    dup2(&devnull, &mut (unsafe { OwnedFd::from_raw_fd(0) }))
-        .context("Failed to redirect stdin")?;
-    dup2(&devnull, &mut (unsafe { OwnedFd::from_raw_fd(1) }))
-        .context("Failed to redirect stdout")?;
-    dup2(&devnull, &mut (unsafe { OwnedFd::from_raw_fd(2) }))
-        .context("Failed to redirect stderr")?;
+    dup2_stdin(&devnull).context("Failed to redirect stdin")?;
+    dup2_stdout(&devnull).context("Failed to redirect stdout")?;
+    dup2_stderr(&devnull).context("Failed to redirect stderr")?;
 
-    // Close the original fd if it's not 0, 1, or 2
+    // Close the original fd if it's not 0, 1, or 2. If it is one of them, it now
+    // serves as that stdio slot, so give up ownership instead of closing it.
     if devnull.as_raw_fd() > 2 {
-        close(devnull).ok();
+        drop(devnull);
+    } else {
+        let _kept_as_stdio = devnull.into_raw_fd();
     }
 
     Ok(())
