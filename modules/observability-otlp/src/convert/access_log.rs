@@ -51,7 +51,7 @@ fn format_access_event(
 /// mode the body is a short summary and the traditional fields are mapped
 /// onto OTEL semantic-convention attributes.
 #[inline]
-pub(crate) fn build_access_log_record(
+pub fn build_access_log_record(
     event: &Arc<dyn AccessEvent>,
     log_config: &Arc<ServerConfigurationBlock>,
     registry: &Registry,
@@ -116,7 +116,7 @@ pub(crate) fn build_access_log_record(
     }
 
     let observed = nanos(now);
-    let time_unix_nano = event_time.map(nanos).unwrap_or(observed);
+    let time_unix_nano = event_time.map_or(observed, nanos);
     LogRecord {
         time_unix_nano,
         observed_time_unix_nano: observed,
@@ -139,7 +139,7 @@ pub(crate) fn build_access_log_record(
 /// OTEL semantic-convention equivalents (e.g. `client.address`,
 /// `http.response.status_code`, `http.request.header.user_agent`).
 #[derive(Default)]
-pub struct OtelAccessAttributeVisitor {
+pub(crate) struct OtelAccessAttributeVisitor {
     pub attributes: Vec<(String, AnyValue)>,
 }
 
@@ -168,7 +168,7 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
             }
             "content_length" => {
                 if let Ok(value) = str::parse::<i64>(value) {
-                    self.push("http.response.body.size", any_int(value))
+                    self.push("http.response.body.size", any_int(value));
                 }
             }
             f if f.contains('.') => {

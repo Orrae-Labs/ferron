@@ -4,7 +4,11 @@ use ferron_core::config::validator::{
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::{validate_directive, validate_nested};
 
-pub struct PrometheusObservabilityConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct PrometheusObservabilityConfigurationValidator;
 
 impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
     fn validate_block(
@@ -65,7 +69,7 @@ fn validate_baggage_block(
     if let Some(key_entries) = block.directives.get("key") {
         for key_entry in key_entries {
             // Each `key` must have exactly 1 string argument (the baggage key name)
-            if key_entry.args.len() != 1 {
+            let [key_arg] = key_entry.args.as_slice() else {
                 validator_ctx.diagnostics.push(validator_ctx.create_diagnostic(
                     ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                     format!(
@@ -75,8 +79,8 @@ fn validate_baggage_block(
                     key_entry.span.clone(),
                 ));
                 continue;
-            }
-            if !matches!(&key_entry.args[0], ServerConfigurationValue::String(_, _)) {
+            };
+            if !matches!(key_arg, ServerConfigurationValue::String(_, _)) {
                 validator_ctx
                     .diagnostics
                     .push(validator_ctx.create_diagnostic(
@@ -95,7 +99,7 @@ fn validate_baggage_block(
                 if let Some(max_entries) = children.directives.get("max_distinct") {
                     sub.insert("max_distinct".to_string());
                     for max_entry in max_entries {
-                        if max_entry.args.len() != 1 {
+                        let [max_arg] = max_entry.args.as_slice() else {
                             validator_ctx.diagnostics.push(
                                 validator_ctx.create_diagnostic(
                                     ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
@@ -104,8 +108,10 @@ fn validate_baggage_block(
                                     max_entry.span.clone(),
                                 ),
                             );
-                        } else if !matches!(
-                            &max_entry.args[0],
+                            continue;
+                        };
+                        if !matches!(
+                            max_arg,
                             ServerConfigurationValue::Number(_, _)
                                 | ServerConfigurationValue::Boolean(false, _)
                         ) {
@@ -118,12 +124,7 @@ fn validate_baggage_block(
                                 ),
                             );
                         }
-                        if max_entry
-                            .args
-                            .first()
-                            .and_then(ServerConfigurationValue::as_boolean)
-                            .is_some_and(|v| !v)
-                        {
+                        if max_arg.as_boolean().is_some_and(|v| !v) {
                             validator_ctx.add_best_practice_violation(
                                 "`max_distinct` set to `false`, high cardinality might be allowed.",
                                 max_entry.span.clone(),

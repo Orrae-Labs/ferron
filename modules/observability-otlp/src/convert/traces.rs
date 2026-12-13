@@ -39,7 +39,7 @@ fn span_flags(trace_context: Option<&EventTraceContext>) -> u32 {
 /// Returns the span evicted from the correlation context when the LRU cache
 /// overflows (finished with an error status so it is not silently lost).
 #[inline]
-pub(crate) fn start_span(
+pub fn start_span(
     event: &TraceEvent,
     correlation: &mut CorrelationContext,
     promotions: &[BaggageKeyPromotion],
@@ -63,19 +63,20 @@ pub(crate) fn start_span(
     let requested = trace_context.as_ref().map(parse_requested_ids);
     let parent_ref = resolve_parent(correlation, parent.as_ref());
 
-    let trace_id: Vec<u8> = if let Some(id) = requested.as_ref().and_then(|r| r.trace_id) {
-        id.to_vec()
-    } else if let Some(parent) = &parent_ref {
-        parent.trace_id.clone()
-    } else {
-        generate_trace_id().to_vec()
-    };
+    let trace_id: Vec<u8> = requested.as_ref().and_then(|r| r.trace_id).map_or_else(
+        || {
+            parent_ref.as_ref().map_or_else(
+                || generate_trace_id().to_vec(),
+                |parent| parent.trace_id.clone(),
+            )
+        },
+        |id| id.to_vec(),
+    );
     let span_id: Vec<u8> = requested
         .as_ref()
         .and_then(|r| r.span_id)
-        .map(|id| id.to_vec())
-        .unwrap_or_else(|| generate_span_id().to_vec());
-    let parent_span_id = parent_ref.map(|p| p.span_id).unwrap_or_default();
+        .map_or_else(|| generate_span_id().to_vec(), |id| id.to_vec());
+    let parent_span_id = parent_ref.map_or_default(|p| p.span_id);
 
     let mut attrs: Vec<KeyValue> =
         Vec::with_capacity(builder_attributes.len() + attributes.len() + 4);
@@ -157,7 +158,7 @@ pub(crate) fn start_span(
 /// The span start time is the `StartSpan` ingestion time, the end time is
 /// the `EndSpan` ingestion time (never before the start time).
 #[inline]
-pub(crate) fn end_span(
+pub fn end_span(
     event: &TraceEvent,
     correlation: &mut CorrelationContext,
     now: SystemTime,

@@ -54,28 +54,52 @@ fn find_attr<'a>(attrs: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
 fn str_value(value: &AnyValue) -> Option<&str> {
     match value.value.as_ref()? {
         Value::StringValue(s) => Some(s),
-        _ => None,
+        Value::BoolValue(_)
+        | Value::IntValue(_)
+        | Value::DoubleValue(_)
+        | Value::ArrayValue(_)
+        | Value::KvlistValue(_)
+        | Value::BytesValue(_)
+        | Value::StringValueStrindex(_) => None,
     }
 }
 
 fn int_value(value: &AnyValue) -> Option<i64> {
     match value.value.as_ref()? {
         Value::IntValue(i) => Some(*i),
-        _ => None,
+        Value::StringValue(_)
+        | Value::BoolValue(_)
+        | Value::DoubleValue(_)
+        | Value::ArrayValue(_)
+        | Value::KvlistValue(_)
+        | Value::BytesValue(_)
+        | Value::StringValueStrindex(_) => None,
     }
 }
 
 fn bool_value(value: &AnyValue) -> Option<bool> {
     match value.value.as_ref()? {
         Value::BoolValue(b) => Some(*b),
-        _ => None,
+        Value::StringValue(_)
+        | Value::IntValue(_)
+        | Value::DoubleValue(_)
+        | Value::ArrayValue(_)
+        | Value::KvlistValue(_)
+        | Value::BytesValue(_)
+        | Value::StringValueStrindex(_) => None,
     }
 }
 
 fn double_value(value: &AnyValue) -> Option<f64> {
     match value.value.as_ref()? {
         Value::DoubleValue(d) => Some(*d),
-        _ => None,
+        Value::StringValue(_)
+        | Value::BoolValue(_)
+        | Value::IntValue(_)
+        | Value::ArrayValue(_)
+        | Value::KvlistValue(_)
+        | Value::BytesValue(_)
+        | Value::StringValueStrindex(_) => None,
     }
 }
 
@@ -143,7 +167,7 @@ fn start_span_stores_span_with_attributes() {
     assert_eq!(span.kind, span::SpanKind::Internal as i32);
     assert_eq!(span.trace_id.len(), 16);
     assert_eq!(span.span_id.len(), 8);
-    assert!(span.parent_span_id.is_empty());
+    assert_eq!(span.parent_span_id, [] as [u8; 0]);
     assert_eq!(span.start_time_unix_nano, nanos(now()));
     assert_eq!(span.end_time_unix_nano, 0);
     assert_eq!(span.flags, 1, "AlwaysOn sampler: span is sampled");
@@ -270,7 +294,7 @@ fn start_span_without_tracestate_leaves_trace_state_empty() {
     start_span(&event, &mut correlation, &[], &None, now());
 
     let span = correlation.get_span("test.span").unwrap();
-    assert!(span.trace_state.is_empty());
+    assert_eq!(span.trace_state, "");
 }
 
 #[test]
@@ -769,8 +793,8 @@ fn build_log_record_skips_malformed_trace_context() {
         }),
     };
     let record = build_log_record(&event, &[], LogStyle::Modern, now());
-    assert!(record.trace_id.is_empty());
-    assert!(record.span_id.is_empty());
+    assert_eq!(record.trace_id, [] as [u8; 0]);
+    assert_eq!(record.span_id, [] as [u8; 0]);
     assert_eq!(record.flags, 0);
 }
 
@@ -925,25 +949,22 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     visitor.field_string("client_ip_canonical", "203.0.113.1");
     visitor.field_string("server_ip_canonical", "198.51.100.1");
 
-    let attrs: std::collections::HashMap<String, ()> = visitor
-        .attributes
-        .iter()
-        .map(|(k, _)| (k.clone(), ()))
-        .collect();
-    assert!(attrs.contains_key("url.path"));
-    assert!(attrs.contains_key("url.full"));
-    assert!(attrs.contains_key("http.request.method"));
-    assert!(attrs.contains_key("network.protocol.version"));
-    assert!(attrs.contains_key("url.scheme"));
-    assert!(attrs.contains_key("client.address"));
-    assert!(attrs.contains_key("server.address"));
-    assert!(attrs.contains_key("user.name"));
-    assert!(attrs.contains_key("client.port"));
-    assert!(attrs.contains_key("server.port"));
-    assert!(attrs.contains_key("http.response.status_code"));
-    assert!(attrs.contains_key("http.response.body.size"));
-    assert!(attrs.contains_key("http.server.request.duration"));
-    assert!(attrs.contains_key("http.request.header.user_agent"));
+    let attrs: std::collections::HashSet<String> =
+        visitor.attributes.iter().map(|(k, _)| k.clone()).collect();
+    assert!(attrs.contains("url.path"));
+    assert!(attrs.contains("url.full"));
+    assert!(attrs.contains("http.request.method"));
+    assert!(attrs.contains("network.protocol.version"));
+    assert!(attrs.contains("url.scheme"));
+    assert!(attrs.contains("client.address"));
+    assert!(attrs.contains("server.address"));
+    assert!(attrs.contains("user.name"));
+    assert!(attrs.contains("client.port"));
+    assert!(attrs.contains("server.port"));
+    assert!(attrs.contains("http.response.status_code"));
+    assert!(attrs.contains("http.response.body.size"));
+    assert!(attrs.contains("http.server.request.duration"));
+    assert!(attrs.contains("http.request.header.user_agent"));
     // Dropped in modern mode.
     for key in &[
         "timestamp",
@@ -952,7 +973,7 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
         "server_ip_canonical",
     ] {
         assert!(
-            !attrs.contains_key(*key),
+            !attrs.contains(*key),
             "key {key} should be absent in modern mode"
         );
     }
@@ -1046,7 +1067,7 @@ fn build_resource_includes_service_and_process_identity() {
         "test-service"
     );
     let pid = int_value(find_attr(&resource.attributes, "process.pid").unwrap()).unwrap();
-    assert_eq!(pid, std::process::id() as i64);
+    assert_eq!(pid, i64::from(std::process::id()));
     let start_time =
         int_value(find_attr(&resource.attributes, "process.start_time").unwrap()).unwrap();
     assert!(start_time > 0);

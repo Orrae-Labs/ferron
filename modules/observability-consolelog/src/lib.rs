@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -62,7 +64,7 @@ struct ConsoleObservabilityModule {
 }
 
 impl Module for ConsoleObservabilityModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "observability-consolelog"
     }
 
@@ -82,15 +84,19 @@ impl Module for ConsoleObservabilityModule {
         let thread_result = std::thread::Builder::new()
             .name("Console logging".to_string())
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .expect("Failed to create current-thread runtime for console logging");
+                let rt = match tokio::runtime::Builder::new_current_thread().build() {
+                    Ok(rt) => rt,
+                    Err(error) => {
+                        log_error!("Failed to create the console logging runtime: {error}");
+                        return;
+                    }
+                };
                 rt.block_on(async move {
                     while let Some(msg) = tokio::select! {
                         result = rx.recv() => {
                             result.ok()
                         }
-                        _ = cancel_token.cancelled() => {
+                        () = cancel_token.cancelled() => {
                             None
                         }
                     } {
@@ -118,30 +124,31 @@ impl Module for ConsoleObservabilityModule {
                                     .trace_context
                                     .as_ref()
                                     .and_then(|t| str::from_utf8(&t.trace_id).ok())
-                                    .map(|tid| format!("[trace={}] ", tid))
-                                    .unwrap_or_default();
+                                    .map_or_default(|tid| format!("[trace={tid}] "));
                                 match le.level {
                                     ferron_observability::LogLevel::Error => {
-                                        log_error!("{}{}", trace_id_part, le.message)
+                                        log_error!("{}{}", trace_id_part, le.message);
                                     }
                                     ferron_observability::LogLevel::Warn => {
-                                        log_warn!("{}{}", trace_id_part, le.message)
+                                        log_warn!("{}{}", trace_id_part, le.message);
                                     }
                                     ferron_observability::LogLevel::Info => {
-                                        log_info!("{}{}", trace_id_part, le.message)
+                                        log_info!("{}{}", trace_id_part, le.message);
                                     }
                                     ferron_observability::LogLevel::Debug => {
-                                        log_debug!("{}{}", trace_id_part, le.message)
+                                        log_debug!("{}{}", trace_id_part, le.message);
                                     }
                                 }
                             }
-                            _ => (), // Ignore unsupported event types
+                            // Console logging does not print metrics or traces.
+                            ferron_observability::Event::Metric(_)
+                            | ferron_observability::Event::Trace(_) => (),
                         }
                     }
                 });
             });
         if let Err(err) = thread_result {
-            log_warn!("Failed to start console logging thread: {}", err)
+            log_warn!("Failed to start console logging thread: {}", err);
         }
 
         Ok(())
@@ -188,7 +195,7 @@ struct ConsoleObservabilityProvider {
 }
 
 impl Provider<ObservabilityContext> for ConsoleObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "console"
     }
 

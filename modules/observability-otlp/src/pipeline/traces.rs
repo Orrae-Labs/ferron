@@ -2,7 +2,7 @@
 //! are exported in batches by a background task.
 //!
 //! The event loop (see `crate::OtlpObservabilityModule::start`) pushes
-//! finished spans into the [`TraceBuffer`]. The [`BatchTraceExporter`] task
+//! finished spans into the [`TraceBuffer`]. The `BatchTraceExporter` task
 //! flushes the buffer when it reaches `batch_size` or when `interval`
 //! elapses, wraps each batch into an `ExportTraceServiceRequest` (resource +
 //! scope), and exports it through the transport. On shutdown the buffer is
@@ -29,12 +29,14 @@ use crate::transport::client::{ExportResult, OtlpTransport};
 
 use super::BatchConfig;
 
-/// Bounded queue of finished spans, shared between the event loop (pusher)
-/// and the exporter task (drainer). The queue is unbounded in growth only up
+/// Bounded queue of finished spans.
+///
+/// It is shared between the event loop (pusher) and the exporter task
+/// (drainer). The queue is unbounded in growth only up
 /// to `queue_capacity`; a new span is dropped (newest dropped) when the
 /// queue is full, and the dropped counter is incremented.
 #[derive(Clone)]
-pub(crate) struct TraceBuffer {
+pub struct TraceBuffer {
     inner: Arc<TraceBufferInner>,
 }
 
@@ -122,18 +124,18 @@ fn warn_once() {
 
 /// Export a batch of spans. Implemented by the real transport and by mocks
 /// in tests.
-pub(crate) trait TraceExporter: Send + Sync {
+pub trait TraceExporter: Send + Sync {
     /// Export one batch, applying retry/backoff internally.
     fn export_traces<'a>(&'a self, request: &'a ExportTraceServiceRequest) -> ExportFuture<'a>;
 }
 
 /// A pending export of one batch.
-pub(crate) type ExportFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
+type ExportFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
 
 impl TraceExporter for OtlpTransport {
     #[inline]
     fn export_traces<'a>(&'a self, request: &'a ExportTraceServiceRequest) -> ExportFuture<'a> {
-        Box::pin(OtlpTransport::export_traces(self, request))
+        Box::pin(Self::export_traces(self, request))
     }
 }
 
@@ -166,6 +168,7 @@ impl BatchTraceExporter {
     /// when the export timeout elapses.
     #[inline]
     async fn export(&self, spans: Vec<Span>) {
+        let count = u64::try_from(spans.len()).unwrap_or(u64::MAX);
         let request = ExportTraceServiceRequest {
             resource_spans: vec![ResourceSpans {
                 resource: Some(self.resource.clone()),
@@ -177,7 +180,6 @@ impl BatchTraceExporter {
                 ..Default::default()
             }],
         };
-        let count = request.resource_spans[0].scope_spans[0].spans.len();
         let result = tokio::time::timeout(
             self.config.export_timeout,
             self.exporter.export_traces(&request),
@@ -186,7 +188,7 @@ impl BatchTraceExporter {
         match result {
             Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
             Ok(ExportResult::Failure { .. }) | Err(_) => {
-                self.buffer.record_dropped(count as u64);
+                self.buffer.record_dropped(count);
             }
         }
     }
@@ -198,9 +200,9 @@ impl BatchTraceExporter {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => break,
+                () = cancel.cancelled() => break,
                 _ = interval.tick() => self.flush().await,
-                _ = self.buffer.inner.notify.notified() => {
+                () = self.buffer.inner.notify.notified() => {
                     if self.buffer.len() >= self.config.batch_size {
                         self.flush().await;
                     }
@@ -213,7 +215,7 @@ impl BatchTraceExporter {
 
 /// Handle to a spawned batch trace exporter: the shared buffer (for the
 /// event loop to push into) and a completion signal for shutdown draining.
-pub(crate) struct TracePipeline {
+pub struct TracePipeline {
     pub(crate) buffer: TraceBuffer,
     done: oneshot::Receiver<()>,
 }
@@ -237,7 +239,8 @@ impl TracePipeline {
         };
         tokio::spawn(async move {
             task.run(cancel).await;
-            let _ = done_tx.send(());
+            // The receiver is gone only when nobody waits for the drain.
+            let _receiver_gone = done_tx.send(());
         });
         Self {
             buffer,
@@ -248,7 +251,9 @@ impl TracePipeline {
     /// Wait for the exporter task to finish its shutdown drain.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        let _ = self.done.await;
+        // An error means the task ended without signalling (it panicked or
+        // was aborted); either way it is done.
+        let _task_ended_without_signal = self.done.await;
     }
 }
 
@@ -315,7 +320,7 @@ mod tests {
                 self.requests.lock().await.push(request.clone());
                 let gate = self.gate.lock().await.take();
                 if let Some(released) = gate {
-                    let _ = released.await;
+                    let _gate_sender_dropped = released.await;
                 }
                 if self.fail.load(Ordering::Relaxed) {
                     ExportResult::Failure {
@@ -372,7 +377,7 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         // ceil(40 / 16) = 3 export calls, each at most 16 spans.
         assert_eq!(requests.len(), 3);
         let spans_per_call: Vec<usize> = requests
@@ -398,7 +403,7 @@ mod tests {
 
         wait_until(|| async { mock.request_count().await == 1 }).await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         let resource_spans = &requests[0].resource_spans[0];
         let service_name = resource_spans
             .resource
@@ -454,7 +459,7 @@ mod tests {
         }
         assert_eq!(pipeline.buffer.dropped(), 2);
 
-        let _ = block_tx.send(());
+        let _exporter_gone = block_tx.send(());
         cancel.cancel();
         pipeline.wait_done().await;
 

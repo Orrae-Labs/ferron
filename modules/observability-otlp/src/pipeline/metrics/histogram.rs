@@ -30,11 +30,13 @@ pub struct ExplicitHistogram {
 
 impl ExplicitHistogram {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_buckets(DEFAULT_EXPLICIT_BOUNDS.into())
     }
 
     #[inline]
+    #[must_use]
     pub fn with_buckets(buckets: Cow<'static, [f64]>) -> Self {
         Self {
             count: 0,
@@ -64,11 +66,16 @@ impl ExplicitHistogram {
         }
         self.sum += value;
         let index = self.buckets.partition_point(|bound| value > *bound);
-        self.bucket_counts[index] += 1;
+        // `bucket_counts` has one slot more than `buckets`, and
+        // `partition_point` returns at most `buckets.len()`.
+        if let Some(bucket_count) = self.bucket_counts.get_mut(index) {
+            *bucket_count += 1;
+        }
     }
 
     /// Export the histogram as an OTLP data point.
     #[inline]
+    #[must_use]
     pub fn to_proto(
         &self,
         attributes: Vec<KeyValue>,
@@ -92,6 +99,13 @@ impl ExplicitHistogram {
     }
 }
 
+impl Default for ExplicitHistogram {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A measurement that cannot fit even at the minimum scale is silently
 /// dropped (parity with the SDK, which logs a debug message instead).
 #[derive(Debug)]
@@ -109,6 +123,7 @@ pub struct ExpoHistogram {
 
 impl ExpoHistogram {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             max_size: EXPO_MAX_SIZE,
@@ -127,11 +142,16 @@ impl ExpoHistogram {
     /// merged). Used when a range of bins no longer fits and to honor the
     /// "downscale" semantic of cumulative histograms.
     #[inline]
-    pub fn downscale(&mut self, delta: u32) {
+    fn downscale(&mut self, delta: u32) {
         if delta == 0 {
             return;
         }
-        self.scale -= delta as i8;
+        // Callers check that the new scale stays at or above
+        // `EXPO_MIN_SCALE`, so `delta` fits in `i8` and the subtraction does
+        // not saturate.
+        self.scale = self
+            .scale
+            .saturating_sub(i8::try_from(delta).unwrap_or(i8::MAX));
         self.positive.downscale(delta);
         self.negative.downscale(delta);
     }
@@ -165,10 +185,15 @@ impl ExpoHistogram {
                 self.max_size,
                 bin,
                 bucket.offset,
-                bucket.counts.len() as i32,
+                // At most `max_size` buckets are kept, so the length fits.
+                i32::try_from(bucket.counts.len()).unwrap_or(i32::MAX),
             );
             if delta > 0 {
-                if (self.scale - delta as i8) < EXPO_MIN_SCALE {
+                let fits = i8::try_from(delta)
+                    .ok()
+                    .and_then(|delta| self.scale.checked_sub(delta))
+                    .is_some_and(|scale| scale >= EXPO_MIN_SCALE);
+                if !fits {
                     // The measurement cannot fit even at the minimum scale;
                     // drop it.
                     return;
@@ -196,12 +221,13 @@ impl ExpoHistogram {
 
     /// The index of the bucket `value` belongs to at a given scale.
     #[inline]
-    pub fn get_bin(&self, value: f64) -> i32 {
+    fn get_bin(&self, value: f64) -> i32 {
         bin::get_bin(value, self.scale)
     }
 
     /// Export the histogram as an OTLP data point.
     #[inline]
+    #[must_use]
     pub fn to_proto(
         &self,
         attributes: Vec<KeyValue>,
@@ -215,7 +241,7 @@ impl ExpoHistogram {
             time_unix_nano,
             count: self.count,
             sum: Some(self.sum),
-            scale: self.scale as i32,
+            scale: i32::from(self.scale),
             zero_count: self.zero_count,
             positive: Some(self.positive.to_proto()),
             negative: Some(self.negative.to_proto()),
@@ -225,6 +251,13 @@ impl ExpoHistogram {
             max: Some(self.max),
             zero_threshold: 0.0,
         }
+    }
+}
+
+impl Default for ExpoHistogram {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -247,34 +280,36 @@ impl ExpoBuckets {
             return;
         }
 
-        let end_bin = self.offset + self.counts.len() as i32 - 1;
-
-        // Inside the current range.
-        if bin >= self.offset && bin <= end_bin {
-            self.counts[(bin - self.offset) as usize] += 1;
+        // The callers keep the window within `max_size` buckets (see
+        // `bin::scale_delta`), so these distances are small and non-negative
+        // and the conversions to `usize` cannot fail.
+        if bin < self.offset {
+            // Before the current start: prepend zero buckets.
+            let Ok(shift) = usize::try_from(i64::from(self.offset) - i64::from(bin)) else {
+                return;
+            };
+            let mut new_counts = vec![0; shift];
+            new_counts.append(&mut self.counts);
+            if let Some(first) = new_counts.first_mut() {
+                *first = 1;
+            }
+            self.counts = new_counts;
+            self.offset = bin;
             return;
         }
 
-        // Before the current start: prepend zero buckets.
-        if bin < self.offset {
-            let mut new_counts = vec![0; (end_bin - bin + 1) as usize];
-            let shift = (self.offset - bin) as usize;
-            new_counts[shift..].copy_from_slice(&self.counts);
-            new_counts[0] = 1;
-            self.counts = new_counts;
-            self.offset = bin;
-        } else if bin > end_bin {
-            // After the current end: append zero buckets and set the count.
-            if ((bin - self.offset) as usize) < self.counts.capacity() {
-                self.counts.resize((bin - self.offset + 1) as usize, 0);
-                self.counts[(bin - self.offset) as usize] = 1;
-                return;
-            }
-            self.counts.extend(std::iter::repeat_n(
-                0,
-                (bin - self.offset) as usize - self.counts.len() + 1,
-            ));
-            self.counts[(bin - self.offset) as usize] = 1;
+        let Ok(index) = usize::try_from(i64::from(bin) - i64::from(self.offset)) else {
+            return;
+        };
+        if let Some(count) = self.counts.get_mut(index) {
+            // Inside the current range.
+            *count += 1;
+            return;
+        }
+        // After the current end: append zero buckets and set the count.
+        self.counts.resize(index + 1, 0);
+        if let Some(count) = self.counts.get_mut(index) {
+            *count = 1;
         }
     }
 
@@ -286,19 +321,28 @@ impl ExpoBuckets {
             self.offset >>= delta;
             return;
         }
-        let steps = 1 << delta;
-        let mut offset = self.offset % steps;
-        offset = (offset + steps) % steps;
-        for index in 1..self.counts.len() {
-            let merged = index + offset as usize;
-            if merged.is_multiple_of(steps as usize) {
-                self.counts[merged / steps as usize] = self.counts[index];
-            } else {
-                self.counts[merged / steps as usize] += self.counts[index];
+        let steps: i32 = 1 << delta;
+        // Position of the first bucket inside its merged group, in 0..steps.
+        let first_position = self.offset.rem_euclid(steps);
+        // Both values are in 0..2^30 (the scale range bounds `delta`), so
+        // they fit in `usize`.
+        let (Ok(steps), Ok(first_position)) =
+            (usize::try_from(steps), usize::try_from(first_position))
+        else {
+            self.offset >>= delta;
+            return;
+        };
+        let mut merged_counts: Vec<u64> = Vec::new();
+        for (index, &count) in self.counts.iter().enumerate() {
+            let target = (index + first_position) / steps;
+            if target >= merged_counts.len() {
+                merged_counts.resize(target + 1, 0);
+            }
+            if let Some(merged) = merged_counts.get_mut(target) {
+                *merged += count;
             }
         }
-        let last_index = (self.counts.len() as i32 - 1 + offset) / steps;
-        self.counts = self.counts[..last_index as usize + 1].to_vec();
+        self.counts = merged_counts;
         self.offset >>= delta;
     }
 

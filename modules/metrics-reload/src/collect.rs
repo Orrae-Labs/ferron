@@ -8,7 +8,11 @@ use ferron_observability::{
 };
 
 /// Runs the background reload API metrics collection loop.
-pub async fn collect_reload_metrics(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn collect_reload_metrics(
     event_sink: Arc<CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
@@ -18,8 +22,8 @@ pub async fn collect_reload_metrics(
 
     loop {
         tokio::select! {
-            _ = cancel_token.cancelled() => break,
-            _ = reload_state.0.cancelled() => {}
+            () = cancel_token.cancelled() => break,
+            () = reload_state.0.cancelled() => {}
         }
 
         if event_sink.is_empty() {
@@ -50,10 +54,7 @@ pub async fn collect_reload_metrics(
                     ),
                     summary: "Configuration reload error".into(),
                     target: "ferron-metrics-reload",
-                    attributes: vec![(
-                        "error.message",
-                        LogAttributeValue::String(error.to_string()),
-                    )],
+                    attributes: vec![("error.message", LogAttributeValue::String(error.clone()))],
                     trace_context: None,
                 }));
             }

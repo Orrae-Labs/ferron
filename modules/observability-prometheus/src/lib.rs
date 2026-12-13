@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod endpoint;
 mod mutex;
 mod validator;
@@ -10,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
@@ -105,15 +108,13 @@ impl EventSink for PrometheusEventSink {
     }
 }
 
-/// Parse the Prometheus backend configuration from a ServerConfigurationBlock
-fn parse_prometheus_config(
-    config: &ServerConfigurationBlock,
-) -> Result<PrometheusBackendConfig, Box<dyn Error>> {
+/// Parse the Prometheus backend configuration from a `ServerConfigurationBlock`
+fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBackendConfig {
     let listen = config
         .get_value("endpoint_listen")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<SocketAddr>().ok())
-        .unwrap_or_else(|| "127.0.0.1:8889".parse().expect("default listen address"));
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8889)));
 
     let format = config
         .get_value("endpoint_format")
@@ -124,22 +125,22 @@ fn parse_prometheus_config(
     let auth_token = config
         .get_value("endpoint_auth_token")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
 
     let native_histograms = config
         .get_value("endpoint_native_histograms")
-        .and_then(|v| v.as_boolean())
+        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
         .unwrap_or(false);
 
     let baggage_promotions = parse_baggage_promotions(config);
 
-    Ok(PrometheusBackendConfig {
+    PrometheusBackendConfig {
         listen,
         format,
         auth_token,
         native_histograms,
         baggage_promotions,
-    })
+    }
 }
 
 /// Parse the `baggage` directive from the Prometheus config block.
@@ -166,7 +167,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
         let attribute_name = children
             .and_then(|c| c.get_value("attribute"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         let max_distinct = children
             .and_then(|c| c.get_value("max_distinct"))
@@ -177,7 +178,9 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            .map(|n| n as usize);
+            // A negative limit used to wrap to a huge value, so it saturates to
+            // `usize::MAX` (no practical limit) as before.
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),
@@ -196,7 +199,7 @@ struct PrometheusObservabilityModule {
 }
 
 impl Module for PrometheusObservabilityModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "observability-prometheus"
     }
 
@@ -223,19 +226,13 @@ impl Module for PrometheusObservabilityModule {
                     };
                     result
                 } => result.ok(),
-                _ = cancel_token.cancelled() => None,
+                () = cancel_token.cancelled() => None,
             } {
                 ferron_core::admin::ADMIN_METRICS
                     .observability_event_queue_len
                     .fetch_sub(1, Ordering::Relaxed);
 
-                let config = match parse_prometheus_config(&msg.log_config) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        ferron_core::log_error!("Failed to parse Prometheus config: {}", e);
-                        continue;
-                    }
-                };
+                let config = parse_prometheus_config(&msg.log_config);
 
                 let cache_key = config_cache_key(&config);
                 let entry = providers.entry(cache_key).or_insert_with(|| {
@@ -254,7 +251,7 @@ impl Module for PrometheusObservabilityModule {
                         &mut entry.metrics_cache,
                         &entry.baggage_promotions,
                         &mut entry.baggage_tracker,
-                        &entry.control_plane_metadata,
+                        entry.control_plane_metadata.as_ref(),
                         entry.native_histograms,
                     )
                     .await;
@@ -366,7 +363,7 @@ struct HistogramConstructor {
 }
 
 impl HistogramConstructor {
-    fn new(native_histograms: bool, buckets: Option<Cow<'static, [f64]>>) -> Self {
+    const fn new(native_histograms: bool, buckets: Option<Cow<'static, [f64]>>) -> Self {
         Self {
             native_histograms,
             buckets,
@@ -381,14 +378,14 @@ impl MetricConstructor<Histogram> for HistogramConstructor {
             Histogram::new_classic_and_native(
                 self.buckets
                     .clone()
-                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), |b| b.into_owned()),
+                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned),
                 native,
             )
         } else {
             Histogram::new(
                 self.buckets
                     .clone()
-                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), |b| b.into_owned()),
+                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned),
             )
         }
     }
@@ -399,7 +396,7 @@ impl MetricConstructor<HistogramWithExemplars<Vec<(String, String)>>> for Histog
         HistogramWithExemplars::new(
             self.buckets
                 .clone()
-                .map_or_else(|| DEFAULT_BUCKETS.to_vec(), |b| b.into_owned())
+                .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned)
                 .into_iter(),
         )
     }
@@ -425,33 +422,82 @@ fn exemplar_labels(event: &MetricEvent) -> Option<Vec<(String, String)>> {
         })
 }
 
-async fn emit_metric(
-    registry: &tokio::sync::RwLock<prometheus_client::registry::Registry>,
+/// How one metric event changes its Prometheus metric.
+#[derive(Clone, Copy)]
+enum MetricUpdate {
+    /// Add to a counter.
+    CounterInc(u64),
+    /// Add a signed delta to a gauge (up-down counters).
+    GaugeInc(i64),
+    /// Replace a gauge's value.
+    GaugeSet(i64),
+    /// Record one histogram observation.
+    Observe(f64),
+}
+
+impl MetricUpdate {
+    /// Map a metric type and value to the update it causes.
+    ///
+    /// Returns `None` for combinations the exporter does not record: a negative
+    /// float counter increment, and value kinds a metric type does not accept.
+    fn plan(ty: &MetricType, value: MetricValue) -> Option<Self> {
+        match (ty, value) {
+            (MetricType::Counter, MetricValue::F64(amount)) => {
+                if amount < 0.0 {
+                    None
+                } else {
+                    Some(Self::CounterInc(f64_to_u64_saturating(amount)))
+                }
+            }
+            (MetricType::Counter, MetricValue::U64(amount)) => Some(Self::CounterInc(amount)),
+            (MetricType::UpDownCounter, MetricValue::F64(delta)) => {
+                Some(Self::GaugeInc(f64_to_i64_saturating(delta)))
+            }
+            (MetricType::UpDownCounter, MetricValue::I64(delta)) => Some(Self::GaugeInc(delta)),
+            (MetricType::Gauge, MetricValue::F64(level)) => {
+                Some(Self::GaugeSet(f64_to_i64_saturating(level)))
+            }
+            (MetricType::Gauge, MetricValue::I64(level)) => Some(Self::GaugeSet(level)),
+            (MetricType::Gauge, MetricValue::U64(level)) => {
+                Some(Self::GaugeSet(i64::try_from(level).unwrap_or(i64::MAX)))
+            }
+            (MetricType::Histogram(_), MetricValue::F64(sample)) => Some(Self::Observe(sample)),
+            (MetricType::Histogram(_), MetricValue::U64(sample)) => {
+                Some(Self::Observe(u64_to_f64(sample)))
+            }
+            (MetricType::Counter | MetricType::Histogram(_), MetricValue::I64(_))
+            | (MetricType::UpDownCounter, MetricValue::U64(_))
+            | (_, _) => None,
+        }
+    }
+}
+
+fn sanitize_label_value(s: &str) -> String {
+    let s = s.trim();
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// Build the label set for one event: its own attributes, promoted W3C
+/// Baggage keys (capped by `tracker`), and control plane metadata.
+fn build_labels(
     event: &MetricEvent,
-    cache: &mut MetricCache,
     promotions: &[BaggageKeyPromotion],
     tracker: &mut DistinctValueTracker,
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
-    native_histograms: bool,
-) {
-    fn sanitize_label_value(s: &str) -> String {
-        let s = s.trim();
-        s.chars()
-            .map(|c| if c.is_control() { '?' } else { c })
-            .collect()
-    }
-
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
+) -> DynamicLabels {
     let mut attrs: Vec<(String, String)> = event
         .attributes
         .iter()
         .map(|(k, v)| {
             let raw = match v {
-                MetricAttributeValue::F64(val) => val.to_string(),
-                MetricAttributeValue::I64(val) => val.to_string(),
-                MetricAttributeValue::String(val) => val.to_owned(),
-                MetricAttributeValue::StaticStr(val) => val.to_string(),
-                MetricAttributeValue::Bool(val) => {
-                    if *val {
+                MetricAttributeValue::F64(number) => number.to_string(),
+                MetricAttributeValue::I64(number) => number.to_string(),
+                MetricAttributeValue::String(text) => text.to_owned(),
+                MetricAttributeValue::StaticStr(text) => (*text).to_string(),
+                MetricAttributeValue::Bool(flag) => {
+                    if *flag {
                         "1".to_string()
                     } else {
                         "0".to_string()
@@ -485,410 +531,169 @@ async fn emit_metric(
 
     if let Some(metadata) = control_plane_metadata {
         for (key, value) in metadata.iter() {
-            let attr_key = format!("ferron_control_plane_{}", key);
+            let attr_key = format!("ferron_control_plane_{key}");
             attrs.push((attr_key, value.clone()));
         }
     }
 
-    let labels = DynamicLabels(attrs);
+    DynamicLabels(attrs)
+}
 
-    match (&event.ty, event.value) {
-        (MetricType::Counter, MetricValue::F64(val)) => {
-            if val < 0.0 {
-                return;
-            }
-            let exemplar = exemplar_labels(event);
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = CounterWithExemplar::<Vec<(String, String)>>::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareCounter(metric)
-                } else {
-                    let metric = Family::<
-                            DynamicLabels,
-                            CounterWithExemplar<Vec<(String, String)>>,
-                        >::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyCounter(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareCounter(c) => {
-                    c.inc_by(val as u64, exemplar, None);
-                }
-                CachedMetric::FamilyCounter(f) => {
-                    f.get_or_create(&labels).inc_by(val as u64, exemplar, None);
-                }
-                _ => {}
-            }
+/// Create the Prometheus metric for a name seen for the first time.
+///
+/// `labelled` picks a `Family` over a bare metric. Histograms use native
+/// buckets (with the event's classic buckets) when `native_histograms` is set,
+/// and classic default buckets with exemplars otherwise.
+fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -> CachedMetric {
+    match (ty, labelled) {
+        (MetricType::Counter, false) => CachedMetric::BareCounter(CounterWithExemplar::default()),
+        (MetricType::Counter, true) => CachedMetric::FamilyCounter(Family::default()),
+        (MetricType::Gauge | MetricType::UpDownCounter, false) => {
+            CachedMetric::BareGauge(Gauge::default())
         }
-        (MetricType::Counter, MetricValue::U64(val)) => {
-            let exemplar = exemplar_labels(event);
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = CounterWithExemplar::<Vec<(String, String)>>::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareCounter(metric)
-                } else {
-                    let metric = Family::<
-                            DynamicLabels,
-                            CounterWithExemplar<Vec<(String, String)>>,
-                        >::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyCounter(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareCounter(c) => {
-                    c.inc_by(val, exemplar, None);
-                }
-                CachedMetric::FamilyCounter(f) => {
-                    f.get_or_create(&labels).inc_by(val, exemplar, None);
-                }
-                _ => {}
-            }
+        (MetricType::Gauge | MetricType::UpDownCounter, true) => {
+            CachedMetric::FamilyGauge(Family::default())
         }
-        (MetricType::UpDownCounter, MetricValue::F64(val)) => {
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = Gauge::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareGauge(metric)
-                } else {
-                    let metric = Family::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyGauge(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareGauge(g) => {
-                    g.inc_by(val as i64);
-                }
-                CachedMetric::FamilyGauge(f) => {
-                    f.get_or_create(&labels).inc_by(val as i64);
-                }
-                _ => {}
-            }
-        }
-        (MetricType::UpDownCounter, MetricValue::I64(val)) => {
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = Gauge::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareGauge(metric)
-                } else {
-                    let metric = Family::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyGauge(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareGauge(g) => {
-                    g.inc_by(val);
-                }
-                CachedMetric::FamilyGauge(f) => {
-                    f.get_or_create(&labels).inc_by(val);
-                }
-                _ => {}
-            }
-        }
-        (MetricType::Gauge, MetricValue::F64(val)) => {
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = Gauge::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareGauge(metric)
-                } else {
-                    let metric = Family::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyGauge(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareGauge(g) => {
-                    g.set(val as i64);
-                }
-                CachedMetric::FamilyGauge(f) => {
-                    f.get_or_create(&labels).set(val as i64);
-                }
-                _ => {}
-            }
-        }
-        (MetricType::Gauge, MetricValue::I64(val)) => {
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = Gauge::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareGauge(metric)
-                } else {
-                    let metric = Family::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyGauge(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareGauge(g) => {
-                    g.set(val);
-                }
-                CachedMetric::FamilyGauge(f) => {
-                    f.get_or_create(&labels).set(val);
-                }
-                _ => {}
-            }
-        }
-        (MetricType::Gauge, MetricValue::U64(val)) => {
-            let cached = match cache.entry(event.name) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(if labels.0.is_empty() {
-                    let metric = Gauge::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::BareGauge(metric)
-                } else {
-                    let metric = Family::default();
-                    registry.write().await.register(
-                        event.name.to_string().replace(".", "_"),
-                        format_description(event),
-                        metric.clone(),
-                    );
-                    CachedMetric::FamilyGauge(metric)
-                }),
-            };
-            match cached {
-                CachedMetric::BareGauge(g) => {
-                    g.set(val as i64);
-                }
-                CachedMetric::FamilyGauge(f) => {
-                    f.get_or_create(&labels).set(val as i64);
-                }
-                _ => {}
-            }
-        }
-        (MetricType::Histogram(buckets), MetricValue::F64(val)) => {
+        (MetricType::Histogram(buckets), labelled) => {
             if native_histograms {
-                let cached = match cache.entry(event.name) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert({
-                        let constructor = HistogramConstructor::new(true, buckets.clone());
-                        if labels.0.is_empty() {
-                            let metric: Histogram = constructor.new_metric();
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::BareHistogram(metric)
-                        } else {
-                            let metric = Family::new_with_constructor(constructor);
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::FamilyHistogram(metric)
-                        }
-                    }),
-                };
-                match cached {
-                    CachedMetric::BareHistogram(h) => {
-                        h.observe(val);
-                    }
-                    CachedMetric::FamilyHistogram(f) => {
-                        f.get_or_create(&labels).observe(val);
-                    }
-                    _ => {}
+                let constructor = HistogramConstructor::new(true, buckets.clone());
+                if labelled {
+                    CachedMetric::FamilyHistogram(Family::new_with_constructor(constructor))
+                } else {
+                    let metric: Histogram = constructor.new_metric();
+                    CachedMetric::BareHistogram(metric)
                 }
             } else {
-                let exemplar = exemplar_labels(event);
-                let cached = match cache.entry(event.name) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert({
-                        let constructor = HistogramConstructor::new(false, None);
-                        if labels.0.is_empty() {
-                            let metric: HistogramWithExemplars<Vec<(String, String)>> =
-                                constructor.new_metric();
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::BareHistogramWithExemplars(metric)
-                        } else {
-                            let metric =
-                                Family::<
-                                    DynamicLabels,
-                                    HistogramWithExemplars<Vec<(String, String)>>,
-                                    HistogramConstructor,
-                                >::new_with_constructor(constructor);
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::FamilyHistogramWithExemplars(metric)
-                        }
-                    }),
-                };
-                match cached {
-                    CachedMetric::BareHistogramWithExemplars(h) => {
-                        h.observe(val, exemplar, None);
-                    }
-                    CachedMetric::FamilyHistogramWithExemplars(f) => {
-                        f.get_or_create(&labels).observe(val, exemplar, None);
-                    }
-                    _ => {}
+                let constructor = HistogramConstructor::new(false, None);
+                if labelled {
+                    CachedMetric::FamilyHistogramWithExemplars(Family::new_with_constructor(
+                        constructor,
+                    ))
+                } else {
+                    let metric: HistogramWithExemplars<Vec<(String, String)>> =
+                        constructor.new_metric();
+                    CachedMetric::BareHistogramWithExemplars(metric)
                 }
             }
         }
-        (MetricType::Histogram(buckets), MetricValue::U64(val)) => {
-            if native_histograms {
-                let cached = match cache.entry(event.name) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert({
-                        let constructor = HistogramConstructor::new(true, buckets.clone());
-                        if labels.0.is_empty() {
-                            let metric: Histogram = constructor.new_metric();
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::BareHistogram(metric)
-                        } else {
-                            let metric = Family::new_with_constructor(constructor);
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::FamilyHistogram(metric)
-                        }
-                    }),
-                };
-                match cached {
-                    CachedMetric::BareHistogram(h) => {
-                        h.observe(val as f64);
-                    }
-                    CachedMetric::FamilyHistogram(f) => {
-                        f.get_or_create(&labels).observe(val as f64);
-                    }
-                    _ => {}
-                }
-            } else {
-                let exemplar = exemplar_labels(event);
-                let cached = match cache.entry(event.name) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => e.insert({
-                        let constructor = HistogramConstructor::new(false, None);
-                        if labels.0.is_empty() {
-                            let metric: HistogramWithExemplars<Vec<(String, String)>> =
-                                constructor.new_metric();
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::BareHistogramWithExemplars(metric)
-                        } else {
-                            let metric =
-                                Family::<
-                                    DynamicLabels,
-                                    HistogramWithExemplars<Vec<(String, String)>>,
-                                    HistogramConstructor,
-                                >::new_with_constructor(constructor);
-                            registry.write().await.register(
-                                event.name.to_string().replace(".", "_"),
-                                format_description(event),
-                                metric.clone(),
-                            );
-                            CachedMetric::FamilyHistogramWithExemplars(metric)
-                        }
-                    }),
-                };
-                match cached {
-                    CachedMetric::BareHistogramWithExemplars(h) => {
-                        h.observe(val as f64, exemplar, None);
-                    }
-                    CachedMetric::FamilyHistogramWithExemplars(f) => {
-                        f.get_or_create(&labels).observe(val as f64, exemplar, None);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
     }
 }
 
-fn format_description(event: &MetricEvent) -> String {
-    let base = event
-        .description
-        .as_ref()
-        .map(|d| d.to_string().trim_end_matches('.').to_string())
-        .unwrap_or_else(|| "No description provided".to_string());
-    let unit_suffix = if let Some(unit) = event.unit.as_ref() {
-        format!(" (unit: {})", unit)
-    } else {
-        "".to_string()
+/// Register a newly created metric under the event's name and description.
+fn register_cached_metric(
+    registry: &mut prometheus_client::registry::Registry,
+    event: &MetricEvent,
+    metric: &CachedMetric,
+) {
+    let name = event.name.replace('.', "_");
+    let help = format_description(event);
+    match metric {
+        CachedMetric::BareCounter(m) => registry.register(name, help, m.clone()),
+        CachedMetric::BareGauge(m) => registry.register(name, help, m.clone()),
+        CachedMetric::BareHistogram(m) => registry.register(name, help, m.clone()),
+        CachedMetric::BareHistogramWithExemplars(m) => registry.register(name, help, m.clone()),
+        CachedMetric::FamilyCounter(m) => registry.register(name, help, m.clone()),
+        CachedMetric::FamilyGauge(m) => registry.register(name, help, m.clone()),
+        CachedMetric::FamilyHistogram(m) => registry.register(name, help, m.clone()),
+        CachedMetric::FamilyHistogramWithExemplars(m) => registry.register(name, help, m.clone()),
+    }
+}
+
+/// Apply an update to the cached metric. An update whose kind does not match
+/// the metric already registered under that name is dropped.
+fn apply_update(
+    cached: &CachedMetric,
+    labels: &DynamicLabels,
+    update: MetricUpdate,
+    event: &MetricEvent,
+) {
+    match (cached, update) {
+        (CachedMetric::BareCounter(c), MetricUpdate::CounterInc(amount)) => {
+            c.inc_by(amount, exemplar_labels(event), None);
+        }
+        (CachedMetric::FamilyCounter(f), MetricUpdate::CounterInc(amount)) => {
+            f.get_or_create(labels)
+                .inc_by(amount, exemplar_labels(event), None);
+        }
+        (CachedMetric::BareGauge(g), MetricUpdate::GaugeInc(delta)) => {
+            g.inc_by(delta);
+        }
+        (CachedMetric::FamilyGauge(f), MetricUpdate::GaugeInc(delta)) => {
+            f.get_or_create(labels).inc_by(delta);
+        }
+        (CachedMetric::BareGauge(g), MetricUpdate::GaugeSet(level)) => {
+            g.set(level);
+        }
+        (CachedMetric::FamilyGauge(f), MetricUpdate::GaugeSet(level)) => {
+            f.get_or_create(labels).set(level);
+        }
+        (CachedMetric::BareHistogram(h), MetricUpdate::Observe(sample)) => {
+            h.observe(sample);
+        }
+        (CachedMetric::FamilyHistogram(f), MetricUpdate::Observe(sample)) => {
+            f.get_or_create(labels).observe(sample);
+        }
+        (CachedMetric::BareHistogramWithExemplars(h), MetricUpdate::Observe(sample)) => {
+            h.observe(sample, exemplar_labels(event), None);
+        }
+        (CachedMetric::FamilyHistogramWithExemplars(f), MetricUpdate::Observe(sample)) => {
+            f.get_or_create(labels)
+                .observe(sample, exemplar_labels(event), None);
+        }
+        (
+            CachedMetric::BareCounter(_) | CachedMetric::FamilyCounter(_),
+            MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_) | MetricUpdate::Observe(_),
+        )
+        | (
+            CachedMetric::BareGauge(_) | CachedMetric::FamilyGauge(_),
+            MetricUpdate::CounterInc(_) | MetricUpdate::Observe(_),
+        )
+        | (
+            CachedMetric::BareHistogram(_)
+            | CachedMetric::FamilyHistogram(_)
+            | CachedMetric::BareHistogramWithExemplars(_)
+            | CachedMetric::FamilyHistogramWithExemplars(_),
+            MetricUpdate::CounterInc(_) | MetricUpdate::GaugeInc(_) | MetricUpdate::GaugeSet(_),
+        ) => {}
+    }
+}
+
+async fn emit_metric(
+    registry: &tokio::sync::RwLock<prometheus_client::registry::Registry>,
+    event: &MetricEvent,
+    cache: &mut MetricCache,
+    promotions: &[BaggageKeyPromotion],
+    tracker: &mut DistinctValueTracker,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
+    native_histograms: bool,
+) {
+    let labels = build_labels(event, promotions, tracker, control_plane_metadata);
+
+    let Some(update) = MetricUpdate::plan(&event.ty, event.value) else {
+        return;
     };
-    format!("{}{}", base, unit_suffix)
+
+    let cached = match cache.entry(event.name) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            let metric = new_cached_metric(&event.ty, native_histograms, !labels.0.is_empty());
+            register_cached_metric(&mut *registry.write().await, event, &metric);
+            e.insert(metric)
+        }
+    };
+    apply_update(cached, &labels, update, event);
+}
+
+fn format_description(event: &MetricEvent) -> String {
+    let base = event.description.as_ref().map_or_else(
+        || "No description provided".to_string(),
+        |d| d.to_string().trim_end_matches('.').to_string(),
+    );
+    let unit_suffix = event
+        .unit
+        .as_ref()
+        .map_or_else(String::new, |unit| format!(" (unit: {unit})"));
+    format!("{base}{unit_suffix}")
 }
 
 struct PrometheusObservabilityProvider {
@@ -896,7 +701,7 @@ struct PrometheusObservabilityProvider {
 }
 
 impl Provider<ObservabilityContext> for PrometheusObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "prometheus"
     }
 
@@ -1037,5 +842,124 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
             config_validator_scoped_key!("observability", "prometheus"),
             Box::new(validator::PrometheusObservabilityConfigurationValidator),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(
+        name: &'static str,
+        ty: MetricType,
+        value: MetricValue,
+        attributes: Vec<(&'static str, MetricAttributeValue)>,
+    ) -> MetricEvent {
+        MetricEvent {
+            name,
+            attributes,
+            ty,
+            value,
+            unit: None,
+            description: None,
+            trace_context: None,
+        }
+    }
+
+    /// Feed events through `emit_metric` and return the text exposition.
+    async fn render(events: &[MetricEvent]) -> String {
+        let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
+        let mut cache = MetricCache::new();
+        let mut tracker = DistinctValueTracker::new();
+        for event in events {
+            emit_metric(&registry, event, &mut cache, &[], &mut tracker, None, false).await;
+        }
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &*registry.read().await).unwrap();
+        text
+    }
+
+    #[tokio::test]
+    async fn counter_adds_integer_and_float_increments() {
+        let text = render(&[
+            event(
+                "req.count",
+                MetricType::Counter,
+                MetricValue::U64(2),
+                vec![],
+            ),
+            event(
+                "req.count",
+                MetricType::Counter,
+                MetricValue::F64(3.7),
+                vec![],
+            ),
+        ])
+        .await;
+        // 3.7 truncates toward zero, as the `as` cast it replaces did.
+        assert!(text.contains("req_count_total 5"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn negative_float_counter_is_not_registered() {
+        let text = render(&[event(
+            "neg.count",
+            MetricType::Counter,
+            MetricValue::F64(-1.0),
+            vec![],
+        )])
+        .await;
+        assert!(!text.contains("neg_count"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn gauge_set_saturates_large_unsigned_values() {
+        let text = render(&[event(
+            "big.gauge",
+            MetricType::Gauge,
+            MetricValue::U64(u64::MAX),
+            vec![],
+        )])
+        .await;
+        assert!(text.contains(&format!("big_gauge {}", i64::MAX)), "{text}");
+    }
+
+    #[tokio::test]
+    async fn up_down_counter_accumulates_signed_deltas_per_label() {
+        let label = || vec![("cpu.mode", MetricAttributeValue::StaticStr("user"))];
+        let text = render(&[
+            event(
+                "mem.use",
+                MetricType::UpDownCounter,
+                MetricValue::I64(10),
+                label(),
+            ),
+            event(
+                "mem.use",
+                MetricType::UpDownCounter,
+                MetricValue::F64(-4.0),
+                label(),
+            ),
+        ])
+        .await;
+        assert!(text.contains("mem_use{cpu_mode=\"user\"} 6"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn histogram_records_and_mismatched_kind_is_dropped() {
+        let text = render(&[
+            event(
+                "lat",
+                MetricType::Histogram(None),
+                MetricValue::U64(1),
+                vec![],
+            ),
+            // Same name, different kind: dropped, the histogram stays.
+            event("lat", MetricType::Gauge, MetricValue::I64(7), vec![]),
+        ])
+        .await;
+        assert!(text.contains("lat_count 1"), "{text}");
+        assert!(text.contains("lat_sum 1.0"), "{text}");
+        assert!(!text.contains("lat 7"), "{text}");
     }
 }

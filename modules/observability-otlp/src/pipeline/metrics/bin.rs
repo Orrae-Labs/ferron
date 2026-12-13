@@ -1,6 +1,6 @@
 //! Pure binning math for the Base2 exponential histogram.
 //!
-//! This module owns the OTel bucket-mapping math (metrics data model,
+//! This module owns the `OTel` bucket-mapping math (metrics data model,
 //! "Exponential Histogram" section), so it can be tested property-style
 //! against the specification's range rule, independently of the histogram
 //! state machine in [`super::histogram`].
@@ -17,7 +17,7 @@
 //! which is equivalent to `bin = ceil(log2(v) * 2^s) - 1`.
 //!
 //! The implementation derives the bucket from `v = frac * 2^exp` (the
-//! [`frexp`] decomposition, `frac in [0.5, 1)`) instead of calling
+//! `frexp` decomposition, `frac in [0.5, 1)`) instead of calling
 //! `log2`:
 //!
 //! ```text
@@ -52,6 +52,8 @@
 
 use std::sync::OnceLock;
 
+use ferron_core::cast::f64_to_i64_saturating;
+
 /// Maximum scale of the Base2 exponential histogram (parity with the SDK
 /// view: `max_scale 20`).
 pub const EXPO_MAX_SCALE: i8 = 20;
@@ -62,9 +64,14 @@ pub const EXPO_MIN_SCALE: i8 = -10;
 /// SDK view: `max_size 160`).
 pub const EXPO_MAX_SIZE: i32 = 160;
 
-/// The bucket index that holds `value` at `scale`, following the OTel
+/// The bucket index that holds `value` at `scale`, following the `OTel`
 /// exponential histogram mapping described at the top of this module.
 #[inline]
+#[must_use]
+#[expect(
+    clippy::float_cmp,
+    reason = "`frexp` returns `frac` exactly, so `frac == 0.5` is the exact power-of-two test the mapping needs, not an approximate comparison"
+)]
 pub fn get_bin(value: f64, scale: i8) -> i32 {
     debug_assert!(value >= 0.0 && value.is_finite(), "invalid histogram value");
     let (frac, exp) = frexp(value);
@@ -77,7 +84,16 @@ pub fn get_bin(value: f64, scale: i8) -> i32 {
         // integer; no floating rounding.
         return ((exp - 1) << scale) - 1;
     }
-    (exp << scale) + (frac.ln() * scale_factors()[scale as usize]) as i32 - 1
+    // `scale` is in 1..=EXPO_MAX_SCALE here, so the table always has it; the
+    // fallback computes the same factor directly.
+    let factor = usize::try_from(scale)
+        .ok()
+        .and_then(|index| scale_factors().get(index).copied())
+        .unwrap_or_else(|| std::f64::consts::LOG2_E * 2f64.powi(i32::from(scale)));
+    // `log2(frac) * 2^s` lies in (-2^s, 0], which always fits in `i32`.
+    let fraction_bins =
+        i32::try_from(f64_to_i64_saturating(frac.ln() * factor)).unwrap_or(i32::MIN);
+    (exp << scale) + fraction_bins - 1
 }
 
 /// The number of scale reductions needed to fit `bin` within the window
@@ -91,16 +107,16 @@ pub fn get_bin(value: f64, scale: i8) -> i32 {
 /// scale; reaching the cap means the bin cannot be represented even at the
 /// minimum scale.
 #[inline]
-pub fn scale_delta(max_size: i32, bin: i32, start_bin: i32, length: i32) -> u32 {
+#[must_use]
+pub const fn scale_delta(max_size: i32, bin: i32, start_bin: i32, length: i32) -> u32 {
     if length == 0 {
         return 0;
     }
-    let mut low = start_bin;
-    let mut high = bin;
-    if start_bin >= bin {
-        low = bin;
-        high = start_bin + length - 1;
-    }
+    let (mut low, mut high) = if start_bin >= bin {
+        (bin, start_bin + length - 1)
+    } else {
+        (start_bin, bin)
+    };
     let mut count = 0u32;
     while high.saturating_sub(low) >= max_size {
         low >>= 1;
@@ -118,8 +134,15 @@ static SCALE_FACTORS: OnceLock<[f64; 21]> = OnceLock::new();
 /// Precomputed `LOG2_E * 2^scale` factors used by the bin formula.
 #[inline]
 fn scale_factors() -> &'static [f64; 21] {
-    SCALE_FACTORS
-        .get_or_init(|| std::array::from_fn(|i| std::f64::consts::LOG2_E * 2f64.powi(i as i32)))
+    SCALE_FACTORS.get_or_init(|| {
+        // Doubling is exact in f64, so entry `i` is exactly `LOG2_E * 2^i`.
+        let mut factor = std::f64::consts::LOG2_E;
+        std::array::from_fn(|_| {
+            let current = factor;
+            factor *= 2.0;
+            current
+        })
+    })
 }
 
 /// Break a positive float into `(frac, exp)` with `value == frac * 2^exp`
@@ -131,7 +154,7 @@ fn scale_factors() -> &'static [f64; 21] {
 /// infinities are clamped to `(1.0, 0)`; the caller's contract (see the
 /// module docs) removes them before this point.
 #[inline]
-pub fn frexp(value: f64) -> (f64, i32) {
+fn frexp(value: f64) -> (f64, i32) {
     let mut bits = value.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
 
@@ -158,6 +181,7 @@ pub fn frexp(value: f64) -> (f64, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferron_core::cast::u64_to_f64;
 
     #[test]
     fn golden_vectors() {
@@ -218,9 +242,9 @@ mod tests {
                 f64::from_bits(1u64 << (m + 1074))
             };
             for scale in 0..=EXPO_MAX_SCALE {
-                let expected = ((m << scale) - 1) as i64;
+                let expected = i64::from((m << scale) - 1);
                 assert_eq!(
-                    get_bin(value, scale) as i64,
+                    i64::from(get_bin(value, scale)),
                     expected,
                     "2^{m} at scale {scale}"
                 );
@@ -248,10 +272,10 @@ mod tests {
     /// The spec bucket bounds, computed with `powf` - independent of the
     /// `frexp` + `ln` path under test.
     fn spec_bounds(bin: i32, scale: i8) -> (f64, f64) {
-        let factor = 2f64.powi(scale as i32);
+        let factor = 2f64.powi(i32::from(scale));
         (
-            2f64.powf(bin as f64 / factor),
-            2f64.powf((bin + 1) as f64 / factor),
+            (f64::from(bin) / factor).exp2(),
+            (f64::from(bin + 1) / factor).exp2(),
         )
     }
 
@@ -285,7 +309,7 @@ mod tests {
                         p
                     }
                 }
-                3 => (rng.next() as f64) * 2f64.powi((rng.next() % 96) as i32 - 48),
+                3 => u64_to_f64(rng.next()) * 2f64.powi((rng.next() % 96) as i32 - 48),
                 4 => f64::from_bits(rng.next() % 0x000f_ffff_ffff_ffff),
                 _ => match round % 3 {
                     0 => f64::MAX,
@@ -314,23 +338,23 @@ mod tests {
             let start = (rng.next() % (1 << 30)) as i32 - (1 << 30);
             let length = 1 + (rng.next() % 4096) as i32;
             let (low, high) = if start >= bin {
-                (bin as i64, start as i64 + length as i64 - 1)
+                (i64::from(bin), i64::from(start) + i64::from(length) - 1)
             } else {
-                (start as i64, bin as i64)
+                (i64::from(start), i64::from(bin))
             };
             let delta = scale_delta(max_size, bin, start, length);
 
-            if high - low < max_size as i64 {
+            if high - low < i64::from(max_size) {
                 assert_eq!(delta, 0, "already fits: no rescale expected");
                 continue;
             }
             assert!(delta > 0, "span does not fit: expected delta > 0");
             assert!(
-                (high >> delta) - (low >> delta) < max_size as i64,
+                (high >> delta) - (low >> delta) < i64::from(max_size),
                 "delta {delta} is not sufficient for max_size {max_size}"
             );
             assert!(
-                (high >> (delta - 1)) - (low >> (delta - 1)) >= max_size as i64,
+                (high >> (delta - 1)) - (low >> (delta - 1)) >= i64::from(max_size),
                 "delta {delta} is not minimal for max_size {max_size}"
             );
         }

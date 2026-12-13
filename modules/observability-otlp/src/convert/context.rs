@@ -4,13 +4,15 @@ use crate::proto::opentelemetry::proto::trace::v1::Span;
 
 /// Decode a 32-char hex-ASCII trace ID into its 16 raw bytes.
 #[inline]
-pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
+#[must_use]
+pub fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
     decode_hex_id(hex_ascii, 16)
 }
 
 /// Decode a 16-char hex-ASCII span ID into its 8 raw bytes.
 #[inline]
-pub(crate) fn decode_span_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
+#[must_use]
+pub fn decode_span_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
     decode_hex_id(hex_ascii, 8)
 }
 
@@ -30,7 +32,7 @@ fn decode_hex_id(hex_ascii: &[u8], expected_len: usize) -> Option<Vec<u8>> {
 
 /// IDs requested for a new span via an incoming trace context.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RequestedIds {
+pub struct RequestedIds {
     pub(crate) trace_id: Option<[u8; 16]>,
     pub(crate) span_id: Option<[u8; 8]>,
 }
@@ -40,7 +42,8 @@ pub(crate) struct RequestedIds {
 /// The event does not carry its own span object, so the incoming trace
 /// context determines the span's own IDs (trace continuation).
 #[inline]
-pub(crate) fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
+#[must_use]
+pub fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
     RequestedIds {
         trace_id: decode_trace_id(&trace_context.trace_id).and_then(|v| v.try_into().ok()),
         span_id: decode_span_id(&trace_context.span_id).and_then(|v| v.try_into().ok()),
@@ -49,7 +52,8 @@ pub(crate) fn parse_requested_ids(trace_context: &EventTraceContext) -> Requeste
 
 /// Generate a random 16-byte trace ID (never all-zero).
 #[inline]
-pub(crate) fn generate_trace_id() -> [u8; 16] {
+#[must_use]
+pub fn generate_trace_id() -> [u8; 16] {
     loop {
         let id: [u8; 16] = rand::random();
         if id != [0; 16] {
@@ -60,7 +64,8 @@ pub(crate) fn generate_trace_id() -> [u8; 16] {
 
 /// Generate a random 8-byte span ID (never all-zero).
 #[inline]
-pub(crate) fn generate_span_id() -> [u8; 8] {
+#[must_use]
+pub fn generate_span_id() -> [u8; 8] {
     loop {
         let id: [u8; 8] = rand::random();
         if id != [0; 8] {
@@ -70,28 +75,26 @@ pub(crate) fn generate_span_id() -> [u8; 8] {
 }
 
 /// A started but not yet finished span, tracked for parent resolution.
-pub(crate) struct StoredSpan {
+pub struct StoredSpan {
     pub(crate) span: Span,
     pub(crate) baggage: Option<String>,
 }
 
+/// Most started spans kept per sink before the oldest is evicted (65536).
+const MAX_ACTIVE_SPANS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(65_535);
+
 /// Correlation context: tracks active spans per host sink instance.
 pub struct CorrelationContext {
-    /// Active spans: span_key -> started span
+    /// Active spans: `span_key` -> started span
     active_spans: lru::LruCache<String, StoredSpan>,
 }
 
 impl CorrelationContext {
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
         Self {
-            // 65536 is always non-zero, so the conversion to NonZeroUsize
-            // cannot panic.
-            active_spans: lru::LruCache::new(
-                65536
-                    .try_into()
-                    .expect("65536 -> NonZeroUsize shouldn't panic, but it did"),
-            ),
+            active_spans: lru::LruCache::new(MAX_ACTIVE_SPANS),
         }
     }
 
@@ -129,7 +132,7 @@ impl CorrelationContext {
     /// Peek at the span stored under `key`, without removing it.
     #[cfg(test)]
     #[inline]
-    pub fn get_span(&mut self, key: &str) -> Option<&Span> {
+    pub(crate) fn get_span(&mut self, key: &str) -> Option<&Span> {
         self.active_spans.get(key).map(|stored| &stored.span)
     }
 }

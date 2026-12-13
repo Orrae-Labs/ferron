@@ -21,8 +21,15 @@ type EndpointState = (
     Counter,
 );
 
+/// Build a response with a static plain body and no extra headers.
+fn plain_response(status: http::StatusCode, body: &'static [u8]) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(body)));
+    *response.status_mut() = status;
+    response
+}
+
 /// A middleware that enforces Bearer token authentication for the metrics endpoint.
-async fn bearer_auth_middleware(
+fn bearer_auth_middleware(
     request: &Request<Incoming>,
     auth_token: Option<&str>,
 ) -> Option<Response<Full<Bytes>>> {
@@ -33,32 +40,26 @@ async fn bearer_auth_middleware(
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
 
-    match auth_header {
-        Some(header_value) => {
-            if let Some(token) = header_value.strip_prefix("Bearer ") {
-                if token.as_bytes().ct_eq(required_token.as_bytes()).into() {
-                    return None;
-                }
-            }
-            Some(
-                http::Response::builder()
-                    .status(http::StatusCode::UNAUTHORIZED)
-                    .header(http::header::WWW_AUTHENTICATE, "Bearer")
-                    .body(Full::new(Bytes::from_static("Unauthorized".as_bytes())))
-                    .expect("invalid HTTP response state"),
-            )
-        }
-        None => Some(
-            http::Response::builder()
-                .status(http::StatusCode::UNAUTHORIZED)
-                .header(http::header::WWW_AUTHENTICATE, "Bearer")
-                .body(Full::new(Bytes::from_static("Unauthorized".as_bytes())))
-                .expect("invalid HTTP response state"),
-        ),
+    let token_matches = auth_header
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| token.as_bytes().ct_eq(required_token.as_bytes()).into());
+    if token_matches {
+        return None;
     }
+
+    let mut response = plain_response(http::StatusCode::UNAUTHORIZED, b"Unauthorized");
+    response.headers_mut().insert(
+        http::header::WWW_AUTHENTICATE,
+        http::HeaderValue::from_static("Bearer"),
+    );
+    Some(response)
 }
 
-pub async fn endpoint_listener_fn(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn endpoint_listener_fn(
     config: PrometheusBackendConfig,
     reload_token: CancellationToken,
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
@@ -84,13 +85,16 @@ pub async fn endpoint_listener_fn(
                 continue;
             };
 
-            let _ = sock.set_nodelay(true);
+            // Nagle only adds latency here; the connection works either way.
+            let _nodelay_is_best_effort = sock.set_nodelay(true);
 
             let auth_token = auth_token.clone();
             let endpoint_state = endpoint_state.clone();
 
             tokio::spawn(async move {
-                let _ = hyper::server::conn::http1::Builder::new()
+                // A failed connection affects only that scraper, and the
+                // endpoint's own counters already track scrape errors.
+                let _connection_result = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::default())
                     .serve_connection(
                         hyper_util::rt::TokioIo::new(sock),
@@ -104,7 +108,7 @@ pub async fn endpoint_listener_fn(
     };
 
     tokio::select! {
-        _ = reload_token.cancelled() => {
+        () = reload_token.cancelled() => {
             ferron_core::log_info!("Prometheus endpoint shutting down (reload)");
         }
         _ = server => {}
@@ -120,25 +124,20 @@ async fn request_fn(
     auth_token: Option<Arc<str>>,
     endpoint_state: EndpointState,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
-    if let Some(auth_res) = bearer_auth_middleware(&request, auth_token.as_deref()).await {
+    if let Some(auth_res) = bearer_auth_middleware(&request, auth_token.as_deref()) {
         return Ok(auth_res);
     }
 
     if request.uri().path() == "/metrics" {
         return Ok(endpoint_fn(endpoint_state).await.unwrap_or_else(|_| {
-            http::Response::builder()
-                .status(http::StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Full::new(Bytes::from_static(
-                    "Internal server error".as_bytes(),
-                )))
-                .expect("invalid HTTP response state")
+            plain_response(
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                b"Internal server error",
+            )
         }));
     }
 
-    Ok(http::Response::builder()
-        .status(http::StatusCode::NOT_FOUND)
-        .body(Full::new(Bytes::from_static("Not found".as_bytes())))
-        .expect("invalid HTTP response state"))
+    Ok(plain_response(http::StatusCode::NOT_FOUND, b"Not found"))
 }
 
 async fn endpoint_fn(
@@ -164,31 +163,28 @@ async fn endpoint_inner_fn(
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
     format: String,
 ) -> anyhow::Result<hyper::Response<Full<Bytes>>> {
-    match format.as_str() {
-        "protobuf" => {
-            let buffer = prometheus_client::encoding::prometheus_protobuf::encode_to_vec(
-                &*registry.read().await,
-            )?;
+    if format.as_str() == "protobuf" {
+        let buffer = prometheus_client::encoding::prometheus_protobuf::encode_to_vec(
+            &*registry.read().await,
+        )?;
 
-            Ok(http::Response::builder()
-                    .status(http::StatusCode::OK)
-                    .header(
-                        http::header::CONTENT_TYPE,
-                        "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encode=delimited",
-                    )
-                    .body(Full::new(Bytes::from_owner(buffer)))?)
-        }
-        _ => {
-            let mut buffer = String::new();
-            prometheus_client::encoding::text::encode(&mut buffer, &*registry.read().await)?;
-
-            Ok(http::Response::builder()
+        Ok(http::Response::builder()
                 .status(http::StatusCode::OK)
                 .header(
                     http::header::CONTENT_TYPE,
-                    "application/openmetrics-text; version=1.0.0; charset=utf-8",
+                    "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encode=delimited",
                 )
                 .body(Full::new(Bytes::from_owner(buffer)))?)
-        }
+    } else {
+        let mut buffer = String::new();
+        prometheus_client::encoding::text::encode(&mut buffer, &*registry.read().await)?;
+
+        Ok(http::Response::builder()
+            .status(http::StatusCode::OK)
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/openmetrics-text; version=1.0.0; charset=utf-8",
+            )
+            .body(Full::new(Bytes::from_owner(buffer)))?)
     }
 }

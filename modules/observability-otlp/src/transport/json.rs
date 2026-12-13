@@ -8,6 +8,10 @@ use serde_json::Value;
 /// `traceId`, `spanId`, and `parentSpanId` byte fields must be hex-encoded
 /// strings instead of base64 (see the OTLP specification, "JSON Protobuf
 /// Encoding"). [`hexify_id_fields`] rewrites those fields after serialization.
+///
+/// # Errors
+///
+/// Returns an error when `message` cannot be serialized to JSON.
 #[inline]
 pub fn request_to_json<T: serde::Serialize>(message: &T) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(message)?;
@@ -49,7 +53,11 @@ pub fn hexify_id_fields(value: &mut Value) {
                                 *field = Value::String(hex::encode_upper(bytes));
                             }
                         }
-                        other => hexify_id_fields(other),
+                        other @ (Value::Null
+                        | Value::Bool(_)
+                        | Value::Number(_)
+                        | Value::Array(_)
+                        | Value::Object(_)) => hexify_id_fields(other),
                     }
                 } else {
                     hexify_id_fields(field);
@@ -61,7 +69,7 @@ pub fn hexify_id_fields(value: &mut Value) {
                 hexify_id_fields(item);
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
@@ -96,8 +104,8 @@ mod tests {
             parent_span_id: hex_bytes("EEE19B7EC3C1B173"),
             name: "I'm a server span".to_string(),
             kind: span::SpanKind::Server as i32,
-            start_time_unix_nano: 1544712660000000000,
-            end_time_unix_nano: 1544712661000000000,
+            start_time_unix_nano: 1_544_712_660_000_000_000,
+            end_time_unix_nano: 1_544_712_661_000_000_000,
             ..Default::default()
         };
 
@@ -128,7 +136,7 @@ mod tests {
     #[test]
     fn exemplar_json_uses_hex_encoded_ids() {
         let exemplar = Exemplar {
-            time_unix_nano: 1544712660300000000,
+            time_unix_nano: 1_544_712_660_300_000_000,
             span_id: hex_bytes("EEE19B7EC3C1B174"),
             trace_id: hex_bytes("5B8EFFF798038103D269B633813FC60C"),
             value: Some(exemplar::Value::AsDouble(5.0)),
@@ -145,8 +153,8 @@ mod tests {
     #[test]
     fn log_record_json_uses_hex_encoded_ids() {
         let log_record = LogRecord {
-            time_unix_nano: 1544712660300000000,
-            observed_time_unix_nano: 1544712660300000000,
+            time_unix_nano: 1_544_712_660_300_000_000,
+            observed_time_unix_nano: 1_544_712_660_300_000_000,
             severity_number: 9,
             severity_text: "INFO".to_string(),
             trace_id: hex_bytes("5B8EFFF798038103D269B633813FC60C"),
@@ -241,8 +249,8 @@ mod tests {
                         parent_span_id: hex_bytes("EEE19B7EC3C1B173"),
                         name: "I'm a server span".to_string(),
                         kind: span::SpanKind::Server as i32,
-                        start_time_unix_nano: 1544712660000000000,
-                        end_time_unix_nano: 1544712661000000000,
+                        start_time_unix_nano: 1_544_712_660_000_000_000,
+                        end_time_unix_nano: 1_544_712_661_000_000_000,
                         attributes: vec![KeyValue {
                             key: "my.span.attr".to_string(),
                             value: Some(AnyValue {

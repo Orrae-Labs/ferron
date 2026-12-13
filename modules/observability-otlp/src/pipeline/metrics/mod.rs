@@ -2,7 +2,7 @@
 //!
 //! The [`MetricStore`] accumulates `MetricEvent`s into per-series aggregators
 //! keyed by `(metric name, attributes)`, mirroring the SDK instrument +
-//! attribute-set deduplication it replaces. A [`MetricReader`] background
+//! attribute-set deduplication it replaces. A `MetricReader` background
 //! task collects all series on a fixed interval (30 s, matching the SDK
 //! `PeriodicReader`) and exports them as one `ExportMetricsServiceRequest`.
 //!
@@ -22,11 +22,8 @@
 //! decoded from hex-ASCII to raw bytes and attached to the exported data
 //! point.
 
-pub(crate) mod bin;
-#[cfg(any(test, feature = "fuzz"))]
+pub mod bin;
 pub mod histogram;
-#[cfg(not(any(test, feature = "fuzz")))]
-mod histogram;
 mod tests;
 
 use std::collections::HashMap;
@@ -36,12 +33,13 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime};
 
 use dashmap::DashMap;
+use ferron_core::cast::u64_to_f64;
 use ferron_observability::baggage::{
     extract_promoted_keys, BaggageKeyPromotion, DistinctValueTracker, SignalSet,
 };
 use ferron_observability::{MetricEvent, MetricType, MetricValue};
 
-use self::histogram::*;
+pub use self::histogram::*;
 
 use crate::convert::{
     any_string, build_resource, build_scope, decode_span_id, decode_trace_id, kv,
@@ -81,12 +79,12 @@ enum Scalar {
 
 impl Scalar {
     #[inline]
-    fn of(value: MetricValue) -> Self {
+    const fn of(value: MetricValue) -> Self {
         match value {
-            MetricValue::F64(v) => Scalar::Double(v),
-            MetricValue::I64(v) => Scalar::Int(v),
-            MetricValue::U64(v) => Scalar::Uint(v),
-            _ => Scalar::Int(0),
+            MetricValue::F64(v) => Self::Double(v),
+            MetricValue::I64(v) => Self::Int(v),
+            MetricValue::U64(v) => Self::Uint(v),
+            _ => Self::Int(0),
         }
     }
 }
@@ -123,8 +121,8 @@ impl HistogramAgg {
     #[inline]
     fn record(&mut self, value: f64) {
         match self {
-            HistogramAgg::Expo(histogram) => histogram.record(value),
-            HistogramAgg::Explicit(histogram) => histogram.record(value),
+            Self::Expo(histogram) => histogram.record(value),
+            Self::Explicit(histogram) => histogram.record(value),
         }
     }
 }
@@ -136,44 +134,41 @@ impl Aggregate {
     #[inline]
     fn for_event(ty: &MetricType, value: MetricValue, native_histograms: bool) -> Option<Self> {
         match (ty, value) {
-            (MetricType::Counter, MetricValue::F64(_)) => Some(Aggregate::Sum {
+            (MetricType::Counter, MetricValue::F64(_)) => Some(Self::Sum {
                 value: Scalar::Double(0.0),
                 monotonic: true,
             }),
-            (MetricType::Counter, MetricValue::U64(_)) => Some(Aggregate::Sum {
+            (MetricType::Counter, MetricValue::U64(_)) => Some(Self::Sum {
                 value: Scalar::Uint(0),
                 monotonic: true,
             }),
-            (MetricType::UpDownCounter, MetricValue::F64(_)) => Some(Aggregate::Sum {
+            (MetricType::UpDownCounter, MetricValue::F64(_)) => Some(Self::Sum {
                 value: Scalar::Double(0.0),
                 monotonic: false,
             }),
-            (MetricType::UpDownCounter, MetricValue::I64(_)) => Some(Aggregate::Sum {
+            (MetricType::UpDownCounter, MetricValue::I64(_)) => Some(Self::Sum {
                 value: Scalar::Int(0),
                 monotonic: false,
             }),
-            (MetricType::Gauge, MetricValue::F64(_)) => Some(Aggregate::Gauge {
+            (MetricType::Gauge, MetricValue::F64(_)) => Some(Self::Gauge {
                 value: Scalar::Double(0.0),
             }),
-            (MetricType::Gauge, MetricValue::I64(_)) => Some(Aggregate::Gauge {
+            (MetricType::Gauge, MetricValue::I64(_)) => Some(Self::Gauge {
                 value: Scalar::Int(0),
             }),
-            (MetricType::Gauge, MetricValue::U64(_)) => Some(Aggregate::Gauge {
+            (MetricType::Gauge, MetricValue::U64(_)) => Some(Self::Gauge {
                 value: Scalar::Uint(0),
             }),
-            (MetricType::Histogram(buckets), MetricValue::F64(_))
-            | (MetricType::Histogram(buckets), MetricValue::U64(_)) => {
+            (MetricType::Histogram(buckets), MetricValue::F64(_) | MetricValue::U64(_)) => {
                 let aggregate = if native_histograms {
                     HistogramAgg::Expo(ExpoHistogram::new())
+                } else if let Some(buckets) = buckets.to_owned() {
+                    HistogramAgg::Explicit(ExplicitHistogram::with_buckets(buckets))
                 } else {
-                    if let Some(buckets) = buckets.to_owned() {
-                        HistogramAgg::Explicit(ExplicitHistogram::with_buckets(buckets))
-                    } else {
-                        // Use implicit default buckets
-                        HistogramAgg::Explicit(ExplicitHistogram::new())
-                    }
+                    // Use implicit default buckets
+                    HistogramAgg::Explicit(ExplicitHistogram::new())
                 };
-                Some(Aggregate::Histogram(aggregate))
+                Some(Self::Histogram(aggregate))
             }
             _ => None,
         }
@@ -183,7 +178,7 @@ impl Aggregate {
 /// The operation for one recorded value, mirroring the old `emit_metric`
 /// match arms exactly (including the instrument/value arms it never had).
 #[inline]
-fn op_for(aggregate: &Aggregate, ty: &MetricType, value: MetricValue) -> Op {
+const fn op_for(aggregate: &Aggregate, ty: &MetricType, value: MetricValue) -> Op {
     match (ty, aggregate, value) {
         (MetricType::Counter, Aggregate::Sum { .. }, MetricValue::F64(v)) => {
             Op::AddDouble { v, monotonic: true }
@@ -204,7 +199,7 @@ fn op_for(aggregate: &Aggregate, ty: &MetricType, value: MetricValue) -> Op {
             Op::RecordHistogram(v)
         }
         (MetricType::Histogram(_), Aggregate::Histogram(_), MetricValue::U64(v)) => {
-            Op::RecordHistogram(v as f64)
+            Op::RecordHistogram(u64_to_f64(v))
         }
         _ => Op::None,
     }
@@ -304,76 +299,66 @@ impl Series {
         true
     }
 
-    /// Export this series as one data point for the OTLP `Metric` grouping.
+    /// Export this series as one data point for the OTLP `Metric` grouping,
+    /// with its name, description and unit.
     #[inline]
-    fn export(&self, now: u64) -> (String, String, String, MetricKind, Point) {
+    fn export(&self, now: u64) -> (String, String, String, SeriesPoint) {
         let attributes = self.attributes.clone();
         let exemplars = self.exemplar.iter().cloned().map(exemplar_proto).collect();
-        match &self.aggregate {
-            Aggregate::Sum { value, monotonic } => (
-                self.name.clone(),
-                self.description.clone(),
-                self.unit.clone(),
-                MetricKind::Sum {
-                    monotonic: *monotonic,
-                },
-                Point::Number(NumberDataPoint {
+        let point = match &self.aggregate {
+            Aggregate::Sum { value, monotonic } => SeriesPoint::Sum {
+                monotonic: *monotonic,
+                point: NumberDataPoint {
                     attributes,
                     start_time_unix_nano: self.start_time,
                     time_unix_nano: now,
                     exemplars,
                     flags: 0,
                     value: Some(number_value(*value)),
-                }),
-            ),
-            Aggregate::Gauge { value } => (
-                self.name.clone(),
-                self.description.clone(),
-                self.unit.clone(),
-                MetricKind::Gauge,
-                Point::Number(NumberDataPoint {
-                    attributes,
-                    start_time_unix_nano: self.start_time,
-                    time_unix_nano: now,
-                    exemplars: Vec::new(),
-                    flags: 0,
-                    value: Some(number_value(*value)),
-                }),
-            ),
-            Aggregate::Histogram(histogram) => match histogram {
-                HistogramAgg::Expo(histogram) => {
-                    let point = histogram.to_proto(attributes, self.start_time, now, exemplars);
-                    (
-                        self.name.clone(),
-                        self.description.clone(),
-                        self.unit.clone(),
-                        MetricKind::ExponentialHistogram,
-                        Point::Exponential(point),
-                    )
-                }
-                HistogramAgg::Explicit(histogram) => {
-                    let point = histogram.to_proto(attributes, self.start_time, now, exemplars);
-                    (
-                        self.name.clone(),
-                        self.description.clone(),
-                        self.unit.clone(),
-                        MetricKind::Histogram,
-                        Point::Explicit(point),
-                    )
-                }
+                },
             },
-        }
+            Aggregate::Gauge { value } => SeriesPoint::Gauge(NumberDataPoint {
+                attributes,
+                start_time_unix_nano: self.start_time,
+                time_unix_nano: now,
+                exemplars: Vec::new(),
+                flags: 0,
+                value: Some(number_value(*value)),
+            }),
+            Aggregate::Histogram(HistogramAgg::Expo(histogram)) => SeriesPoint::Exponential(
+                histogram.to_proto(attributes, self.start_time, now, exemplars),
+            ),
+            Aggregate::Histogram(HistogramAgg::Explicit(histogram)) => SeriesPoint::Explicit(
+                histogram.to_proto(attributes, self.start_time, now, exemplars),
+            ),
+        };
+        (
+            self.name.clone(),
+            self.description.clone(),
+            self.unit.clone(),
+            point,
+        )
     }
 }
 
 #[inline]
-fn number_value(
+const fn saturating_i64(value: u64) -> i64 {
+    if value > i64::MAX.unsigned_abs() {
+        i64::MAX
+    } else {
+        value.cast_signed()
+    }
+}
+
+#[inline]
+const fn number_value(
     value: Scalar,
 ) -> crate::proto::opentelemetry::proto::metrics::v1::number_data_point::Value {
     match value {
         Scalar::Double(v) => number_data_point::Value::AsDouble(v),
         Scalar::Int(v) => number_data_point::Value::AsInt(v),
-        Scalar::Uint(v) => number_data_point::Value::AsInt(v as i64),
+        // OTLP has no unsigned number; values above `i64::MAX` saturate.
+        Scalar::Uint(v) => number_data_point::Value::AsInt(saturating_i64(v)),
     }
 }
 
@@ -389,7 +374,7 @@ fn exemplar_proto(
         value: Some(match exemplar.value {
             Scalar::Double(v) => exemplar::Value::AsDouble(v),
             Scalar::Int(v) => exemplar::Value::AsInt(v),
-            Scalar::Uint(v) => exemplar::Value::AsInt(v as i64),
+            Scalar::Uint(v) => exemplar::Value::AsInt(saturating_i64(v)),
         }),
     }
 }
@@ -404,11 +389,85 @@ enum MetricKind {
     Histogram,
 }
 
-/// The serialized form of one data point.
-enum Point {
-    Number(NumberDataPoint),
+/// The serialized form of one series' data point, tagged with the metric
+/// kind it belongs to.
+enum SeriesPoint {
+    Gauge(NumberDataPoint),
+    Sum {
+        monotonic: bool,
+        point: NumberDataPoint,
+    },
     Exponential(ExponentialHistogramDataPoint),
     Explicit(HistogramDataPoint),
+}
+
+impl SeriesPoint {
+    #[inline]
+    const fn kind(&self) -> MetricKind {
+        match self {
+            Self::Gauge(_) => MetricKind::Gauge,
+            Self::Sum { monotonic, .. } => MetricKind::Sum {
+                monotonic: *monotonic,
+            },
+            Self::Exponential(_) => MetricKind::ExponentialHistogram,
+            Self::Explicit(_) => MetricKind::Histogram,
+        }
+    }
+}
+
+/// The points of one metric group, typed by the group's kind so a group can
+/// only hold points of one representation.
+enum GroupPoints {
+    Gauge(Vec<NumberDataPoint>),
+    Sum {
+        monotonic: bool,
+        points: Vec<NumberDataPoint>,
+    },
+    Exponential(Vec<ExponentialHistogramDataPoint>),
+    Explicit(Vec<HistogramDataPoint>),
+}
+
+impl GroupPoints {
+    #[inline]
+    fn new(point: SeriesPoint) -> Self {
+        match point {
+            SeriesPoint::Gauge(point) => Self::Gauge(vec![point]),
+            SeriesPoint::Sum { monotonic, point } => Self::Sum {
+                monotonic,
+                points: vec![point],
+            },
+            SeriesPoint::Exponential(point) => Self::Exponential(vec![point]),
+            SeriesPoint::Explicit(point) => Self::Explicit(vec![point]),
+        }
+    }
+
+    /// Add a point of this group's kind. A point of another kind is handed
+    /// back unchanged.
+    #[inline]
+    fn push(&mut self, point: SeriesPoint) -> Option<SeriesPoint> {
+        match (&mut *self, point) {
+            (Self::Gauge(points), SeriesPoint::Gauge(point))
+            | (Self::Sum { points, .. }, SeriesPoint::Sum { point, .. }) => {
+                points.push(point);
+                None
+            }
+            (Self::Exponential(points), SeriesPoint::Exponential(point)) => {
+                points.push(point);
+                None
+            }
+            (Self::Explicit(points), SeriesPoint::Explicit(point)) => {
+                points.push(point);
+                None
+            }
+            (
+                Self::Gauge(_) | Self::Sum { .. } | Self::Exponential(_) | Self::Explicit(_),
+                other @ (SeriesPoint::Gauge(_)
+                | SeriesPoint::Sum { .. }
+                | SeriesPoint::Exponential(_)
+                | SeriesPoint::Explicit(_)),
+            ) => Some(other),
+        }
+    }
 }
 
 /// An in-progress group of points that share a metric name and representation.
@@ -416,38 +475,38 @@ struct MetricGroup {
     name: String,
     description: String,
     unit: String,
-    kind: MetricKind,
-    points: Vec<Point>,
+    points: GroupPoints,
 }
 
 impl MetricGroup {
     #[inline]
     fn finish(self) -> Metric {
-        let data = match self.kind {
-            MetricKind::Gauge => {
+        let data = match self.points {
+            GroupPoints::Gauge(data_points) => {
                 crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Gauge(Gauge {
-                    data_points: self.points.into_iter().map(point_number).collect(),
+                    data_points,
                 })
             }
-            MetricKind::Sum { monotonic } => {
-                crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Sum(Sum {
-                    data_points: self.points.into_iter().map(point_number).collect(),
-                    aggregation_temporality: AggregationTemporality::Cumulative as i32,
-                    is_monotonic: monotonic,
-                })
-            }
-            MetricKind::ExponentialHistogram => {
+            GroupPoints::Sum {
+                monotonic,
+                points: data_points,
+            } => crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Sum(Sum {
+                data_points,
+                aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                is_monotonic: monotonic,
+            }),
+            GroupPoints::Exponential(data_points) => {
                 crate::proto::opentelemetry::proto::metrics::v1::metric::Data::ExponentialHistogram(
                     ExponentialHistogram {
-                        data_points: self.points.into_iter().map(point_exponential).collect(),
+                        data_points,
                         aggregation_temporality: AggregationTemporality::Cumulative as i32,
                     },
                 )
             }
-            MetricKind::Histogram => {
+            GroupPoints::Explicit(data_points) => {
                 crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Histogram(
                     Histogram {
-                        data_points: self.points.into_iter().map(point_explicit).collect(),
+                        data_points,
                         aggregation_temporality: AggregationTemporality::Cumulative as i32,
                     },
                 )
@@ -463,40 +522,10 @@ impl MetricGroup {
     }
 }
 
-#[inline]
-fn point_number(point: Point) -> NumberDataPoint {
-    match point {
-        Point::Number(point) => point,
-        Point::Exponential(_) | Point::Explicit(_) => {
-            unreachable!("point kind does not match metric group")
-        }
-    }
-}
-
-#[inline]
-fn point_exponential(point: Point) -> ExponentialHistogramDataPoint {
-    match point {
-        Point::Exponential(point) => point,
-        Point::Number(_) | Point::Explicit(_) => {
-            unreachable!("point kind does not match metric group")
-        }
-    }
-}
-
-#[inline]
-fn point_explicit(point: Point) -> HistogramDataPoint {
-    match point {
-        Point::Explicit(point) => point,
-        Point::Number(_) | Point::Exponential(_) => {
-            unreachable!("point kind does not match metric group")
-        }
-    }
-}
-
 /// The per-series accumulator registry, shared by the event loop (recorder)
 /// and the reader task (collector).
 #[derive(Clone)]
-pub(crate) struct MetricStore {
+pub struct MetricStore {
     inner: Arc<MetricStoreInner>,
 }
 
@@ -514,7 +543,7 @@ impl MetricStore {
     fn new(capture_exemplars: bool, native_histograms: bool) -> Self {
         Self {
             inner: Arc::new(MetricStoreInner {
-                series: Default::default(),
+                series: DashMap::default(),
                 capture_exemplars,
                 native_histograms,
             }),
@@ -533,11 +562,11 @@ impl MetricStore {
         promotions: &[BaggageKeyPromotion],
         tracker: &mut DistinctValueTracker,
     ) {
-        let aggregate =
-            match Aggregate::for_event(&event.ty, event.value, self.inner.native_histograms) {
-                Some(aggregate) => aggregate,
-                None => return,
-            };
+        let Some(aggregate) =
+            Aggregate::for_event(&event.ty, event.value, self.inner.native_histograms)
+        else {
+            return;
+        };
         let attributes = attributes_for(event, promotions, tracker);
         let key = series_key(event.name, &attributes);
         let now = nanos(SystemTime::now());
@@ -570,32 +599,35 @@ impl MetricStore {
     #[inline]
     fn collect(&self) -> Option<(Vec<Metric>, usize)> {
         let mut group_index: HashMap<(String, MetricKind), usize, foldhash::fast::RandomState> =
-            Default::default();
+            HashMap::default();
         let mut groups: Vec<MetricGroup> = Vec::new();
         let mut points = 0;
 
         let now = nanos(SystemTime::now());
         let mut is_empty = true;
 
-        for metric in self.inner.series.iter() {
+        for metric in &self.inner.series {
             is_empty = false;
-            let (name, description, unit, kind, point) = metric.export(now);
-            let key = (name.clone(), kind);
-            let index = match group_index.get(&key) {
-                Some(&index) => index,
-                None => {
-                    group_index.insert(key.clone(), groups.len());
-                    groups.push(MetricGroup {
-                        name,
-                        description,
-                        unit,
-                        kind,
-                        points: Vec::new(),
-                    });
-                    groups.len() - 1
-                }
+            let (name, description, unit, point) = metric.export(now);
+            let key = (name.clone(), point.kind());
+            let new_group_point = match group_index
+                .get(&key)
+                .and_then(|&index| groups.get_mut(index))
+            {
+                Some(group) => group.points.push(point),
+                None => Some(point),
             };
-            groups[index].points.push(point);
+            // The kind is part of the key, so an existing group always takes
+            // the point; a point it handed back would get its own group.
+            if let Some(point) = new_group_point {
+                group_index.insert(key, groups.len());
+                groups.push(MetricGroup {
+                    name,
+                    description,
+                    unit,
+                    points: GroupPoints::new(point),
+                });
+            }
             points += 1;
         }
 
@@ -695,12 +727,12 @@ fn series_key(name: &str, attributes: &[KeyValue]) -> String {
                         key.push('a');
                         key.push_str(&v.values.len().to_string());
                     }
-                    any_value::Value::KvlistValue(_) => {}
                     any_value::Value::BytesValue(v) => {
                         key.push('B');
                         key.push_str(&v.len().to_string());
                     }
-                    _ => {}
+                    any_value::Value::KvlistValue(_) | any_value::Value::StringValueStrindex(_) => {
+                    }
                 }
             }
         }
@@ -710,7 +742,7 @@ fn series_key(name: &str, attributes: &[KeyValue]) -> String {
 
 /// Export one batch of metrics. Implemented by the real transport and by
 /// mocks in tests.
-pub(crate) trait MetricExporter: Send + Sync {
+pub trait MetricExporter: Send + Sync {
     /// Export one collection round.
     fn export_metrics<'a>(
         &'a self,
@@ -719,7 +751,7 @@ pub(crate) trait MetricExporter: Send + Sync {
 }
 
 /// A pending export of one metric collection.
-pub(crate) type ExportMetricsFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
+type ExportMetricsFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
 
 impl MetricExporter for OtlpTransport {
     #[inline]
@@ -727,7 +759,7 @@ impl MetricExporter for OtlpTransport {
         &'a self,
         request: &'a ExportMetricsServiceRequest,
     ) -> ExportMetricsFuture<'a> {
-        Box::pin(OtlpTransport::export_metrics(self, request))
+        Box::pin(Self::export_metrics(self, request))
     }
 }
 
@@ -779,7 +811,7 @@ impl MetricReader {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => break,
+                () = cancel.cancelled() => break,
                 _ = interval.tick() => self.flush().await,
             }
         }
@@ -789,7 +821,7 @@ impl MetricReader {
 
 /// Handle to a spawned metric reader: the shared store (for the event loop
 /// to record into) and a completion signal for shutdown.
-pub(crate) struct MetricPipeline {
+pub struct MetricPipeline {
     pub(crate) store: MetricStore,
     done: tokio::sync::oneshot::Receiver<()>,
 }
@@ -816,7 +848,8 @@ impl MetricPipeline {
         };
         tokio::spawn(async move {
             reader.run(cancel).await;
-            let _ = done_tx.send(());
+            // The receiver is gone only when nobody waits for the drain.
+            let _receiver_gone = done_tx.send(());
         });
         Self {
             store,
@@ -827,6 +860,8 @@ impl MetricPipeline {
     /// Wait for the reader task to finish its final collection.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        let _ = self.done.await;
+        // An error means the task ended without signalling (it panicked or
+        // was aborted); either way it is done.
+        let _task_ended_without_signal = self.done.await;
     }
 }

@@ -1,30 +1,34 @@
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
-/// Default StatsD server port.
-pub const DEFAULT_STATSD_PORT: u16 = 8125;
+/// Default `StatsD` server port.
+const DEFAULT_STATSD_PORT: u16 = 8125;
 
-/// Default StatsD server host.
-pub const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
+/// Default `StatsD` server host.
+const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
 
-/// Shared configuration for a StatsD backend instance
+/// Shared configuration for a `StatsD` backend instance
 #[derive(Clone, Debug)]
-pub struct StatsdBackendConfig {
-    /// Hostname or IP address of the StatsD server.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StatsdBackendConfig {
+    /// Hostname or IP address of the `StatsD` server.
     pub host: String,
-    /// UDP port of the StatsD server.
+    /// UDP port of the `StatsD` server.
     pub port: u16,
     /// Optional prefix prepended to every metric name with a `.` separator.
     pub prefix: Option<String>,
-    /// Whether DogStatsD extensions (tags and the `h` histogram type) are enabled.
+    /// Whether `DogStatsD` extensions (tags and the `h` histogram type) are enabled.
     pub datadog: bool,
-    /// Baggage key promotions turned into DogStatsD tags for metric events.
+    /// Baggage key promotions turned into `DogStatsD` tags for metric events.
     pub baggage_promotions: Vec<BaggageKeyPromotion>,
 }
 
 impl StatsdBackendConfig {
-    /// Parse the StatsD backend configuration from a ServerConfigurationBlock
-    pub fn parse_config(config: &ServerConfigurationBlock) -> Self {
+    /// Parse the `StatsD` backend configuration from a `ServerConfigurationBlock`
+    pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
         let host = config
             .get_value("host")
             .and_then(|v| v.as_str())
@@ -33,19 +37,21 @@ impl StatsdBackendConfig {
 
         let port = config
             .get_value("port")
-            .and_then(|v| v.as_number())
-            .map(|n| n.clamp(1, u16::MAX as i64) as u16)
-            .unwrap_or(DEFAULT_STATSD_PORT);
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .map_or(DEFAULT_STATSD_PORT, |n| {
+                // After the clamp the value always fits; the fallback is never taken.
+                u16::try_from(n.clamp(1, i64::from(u16::MAX))).unwrap_or(u16::MAX)
+            });
 
         let prefix = config
             .get_value("prefix")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         let datadog = config
             .get_value("datadog")
-            .and_then(|v| v.as_boolean())
+            .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
             .unwrap_or(false);
 
         let baggage_promotions = parse_baggage_promotions(config);
@@ -60,9 +66,9 @@ impl StatsdBackendConfig {
     }
 }
 
-/// Parse the `baggage` directive from the StatsD config block.
+/// Parse the `baggage` directive from the `StatsD` config block.
 ///
-/// Each `key` entry promotes a W3C Baggage key into a DogStatsD tag. The
+/// Each `key` entry promotes a W3C Baggage key into a `DogStatsD` tag. The
 /// promoted key only applies to metrics, so the signal set is fixed to
 /// `METRICS`.
 fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKeyPromotion> {
@@ -88,7 +94,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
         let attribute_name = children
             .and_then(|c| c.get_value("attribute"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         let max_distinct = children
             .and_then(|c| c.get_value("max_distinct"))
@@ -99,7 +105,9 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            .map(|n| n as usize);
+            // A negative limit used to wrap to a huge value, so it saturates to
+            // `usize::MAX` (no practical limit) as before.
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),

@@ -10,6 +10,17 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
+/// Signed difference `current - previous` of two gauge readings, saturating at
+/// the `i64` bounds instead of wrapping.
+#[cfg(any(target_os = "linux", windows))]
+fn signed_delta(current: u64, previous: u64) -> i64 {
+    if current >= previous {
+        i64::try_from(current - previous).unwrap_or(i64::MAX)
+    } else {
+        i64::try_from(previous - current).map_or(i64::MIN, |decrease| -decrease)
+    }
+}
+
 /// Module loader for the process metrics collector.
 ///
 /// This module discovers available observability providers from the registry,
@@ -58,7 +69,7 @@ impl ProcessMetricsModule {
 }
 
 impl Module for ProcessMetricsModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "metrics-process"
     }
 
@@ -99,5 +110,23 @@ async fn run_metrics_collection(
     {
         let _ = event_sink; // Suppress unused variable warning
         cancel_token.cancelled().await;
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::signed_delta;
+
+    #[test]
+    fn signed_delta_is_the_difference_inside_i64() {
+        assert_eq!(signed_delta(10, 3), 7);
+        assert_eq!(signed_delta(3, 10), -7);
+        assert_eq!(signed_delta(5, 5), 0);
+    }
+
+    #[test]
+    fn signed_delta_saturates_instead_of_wrapping() {
+        assert_eq!(signed_delta(u64::MAX, 0), i64::MAX);
+        assert_eq!(signed_delta(0, u64::MAX), i64::MIN);
     }
 }

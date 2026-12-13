@@ -1,19 +1,32 @@
-mod config;
-#[cfg(feature = "fuzz")]
-pub mod pipeline;
-#[cfg(not(feature = "fuzz"))]
-mod pipeline;
-#[cfg(feature = "fuzz")]
-pub mod proto;
-#[cfg(not(feature = "fuzz"))]
-pub(crate) mod proto;
-#[cfg(feature = "fuzz")]
-pub mod transport;
-#[cfg(not(feature = "fuzz"))]
-mod transport;
-mod validator;
+#![forbid(unsafe_code)]
 
-mod convert;
+pub mod config;
+pub mod pipeline;
+#[expect(
+    clippy::allow_attributes,
+    clippy::doc_markdown,
+    clippy::missing_const_for_fn,
+    clippy::missing_errors_doc,
+    clippy::must_use_candidate,
+    clippy::too_long_first_doc_paragraph,
+    clippy::too_many_lines,
+    clippy::use_self,
+    clippy::useless_borrows_in_formatting,
+    rustdoc::invalid_html_tags,
+    reason = "prost and pbjson generate this module in build.rs; it is not edited by hand"
+)]
+#[cfg_attr(
+    test,
+    expect(
+        clippy::default_trait_access,
+        reason = "the test-only tonic server code is generated in build.rs"
+    )
+)]
+pub mod proto;
+pub mod transport;
+pub mod validator;
+
+pub mod convert;
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -131,8 +144,9 @@ impl TracePipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = if let Some(signal) = &config.traces {
-            match OtlpTransport::from_config(config) {
+        let pipeline = config.traces.as_ref().map_or_else(
+            || None,
+            |signal| match OtlpTransport::from_config(config) {
                 Ok(transport) => {
                     let exporter: Arc<dyn TraceExporter> = Arc::new(transport);
                     Some(TracePipeline::spawn_with_config(
@@ -158,10 +172,8 @@ impl TracePipelineEntry {
                     }
                     None
                 }
-            }
-        } else {
-            None
-        };
+            },
+        );
         Self {
             pipeline,
             correlation: CorrelationContext::new(),
@@ -187,8 +199,9 @@ impl LogPipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = if let Some(signal) = &config.logs {
-            match OtlpTransport::from_config(config) {
+        let pipeline = config.logs.as_ref().map_or_else(
+            || None,
+            |signal| match OtlpTransport::from_config(config) {
                 Ok(transport) => {
                     let exporter: Arc<dyn LogExporter> = Arc::new(transport);
                     Some(LogPipeline::spawn_with_config(
@@ -214,10 +227,8 @@ impl LogPipelineEntry {
                     }
                     None
                 }
-            }
-        } else {
-            None
-        };
+            },
+        );
         Self {
             pipeline,
             baggage_promotions: config.baggage_promotions.clone(),
@@ -241,8 +252,9 @@ impl MetricPipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = if let Some(signal) = &config.metrics {
-            match OtlpTransport::from_config(config) {
+        let pipeline = config.metrics.as_ref().map_or_else(
+            || None,
+            |signal| match OtlpTransport::from_config(config) {
                 Ok(transport) => {
                     let exporter: Arc<dyn MetricExporter> = Arc::new(transport);
                     Some(MetricPipeline::spawn_with_config(
@@ -271,10 +283,8 @@ impl MetricPipelineEntry {
                     }
                     None
                 }
-            }
-        } else {
-            None
-        };
+            },
+        );
         Self {
             pipeline,
             baggage_promotions: config.baggage_promotions.clone(),
@@ -283,9 +293,74 @@ impl MetricPipelineEntry {
     }
 }
 
+/// Hand one event to the pipeline for its signal.
+fn route_event(
+    msg: &ConfiguredEvent,
+    config: &OtlpBackendConfig,
+    registry: &Registry,
+    trace: &mut TracePipelineEntry,
+    log: &LogPipelineEntry,
+    metrics: &mut MetricPipelineEntry,
+) {
+    match &*msg.event {
+        Event::Log(log_event) => {
+            if let Some(pipeline) = &log.pipeline {
+                let record = build_log_record(
+                    log_event,
+                    &log.baggage_promotions,
+                    config.log_style,
+                    SystemTime::now(),
+                );
+                pipeline.buffer.push("ferron", record);
+            }
+        }
+        Event::Metric(metric_event) => {
+            if let Some(metric) = &metrics.pipeline {
+                metric.store.record(
+                    metric_event,
+                    &metrics.baggage_promotions,
+                    &mut metrics.baggage_tracker,
+                );
+            }
+        }
+        Event::Trace(trace_event) => {
+            let now = SystemTime::now();
+            let finished = match trace_event {
+                TraceEvent::StartSpan { .. } => start_span(
+                    trace_event,
+                    &mut trace.correlation,
+                    &trace.baggage_promotions,
+                    &trace.control_plane_metadata,
+                    now,
+                ),
+                TraceEvent::EndSpan { .. } => end_span(trace_event, &mut trace.correlation, now),
+            };
+            if let Some(span) = finished {
+                if let Some(pipeline) = &trace.pipeline {
+                    pipeline.buffer.push(span);
+                }
+            }
+        }
+        Event::Access(access_event) => {
+            if let Some(pipeline) = &log.pipeline {
+                let record = build_access_log_record(
+                    access_event,
+                    &msg.log_config,
+                    registry,
+                    &log.baggage_promotions,
+                    config.log_style,
+                    &log.control_plane_metadata,
+                    SystemTime::now(),
+                );
+                pipeline.buffer.push("ferron.access", record);
+            }
+        }
+    }
+}
+
 impl Module for OtlpObservabilityModule {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "observability-otlp"
     }
 
@@ -310,20 +385,20 @@ impl Module for OtlpObservabilityModule {
                 String,
                 TracePipelineEntry,
                 foldhash::fast::RandomState,
-            > = Default::default();
+            > = HashMap::default();
             // Per-config log pipelines
             let mut log_pipelines: HashMap<String, LogPipelineEntry, foldhash::fast::RandomState> =
-                Default::default();
+                HashMap::default();
             // Per-config metric pipelines
             let mut metric_pipelines: HashMap<
                 String,
                 MetricPipelineEntry,
                 foldhash::fast::RandomState,
-            > = Default::default();
+            > = HashMap::default();
 
             while let Some(msg) = tokio::select! {
                 result = rx.recv() => result.ok(),
-                _ = cancel_token.cancelled() => None,
+                () = cancel_token.cancelled() => None,
             } {
                 ferron_core::admin::ADMIN_METRICS
                     .observability_event_queue_len
@@ -352,62 +427,7 @@ impl Module for OtlpObservabilityModule {
                     MetricPipelineEntry::init(&config, cancel_token.clone(), event_sink.as_deref())
                 });
 
-                match &*msg.event {
-                    Event::Log(log_event) => {
-                        if let Some(pipeline) = &log.pipeline {
-                            let record = build_log_record(
-                                log_event,
-                                &log.baggage_promotions,
-                                config.log_style,
-                                SystemTime::now(),
-                            );
-                            pipeline.buffer.push("ferron", record);
-                        }
-                    }
-                    Event::Metric(metric_event) => {
-                        if let Some(metric) = &metrics.pipeline {
-                            metric.store.record(
-                                metric_event,
-                                &metrics.baggage_promotions,
-                                &mut metrics.baggage_tracker,
-                            );
-                        }
-                    }
-                    Event::Trace(trace_event) => {
-                        let now = SystemTime::now();
-                        let finished = match trace_event {
-                            TraceEvent::StartSpan { .. } => start_span(
-                                trace_event,
-                                &mut trace.correlation,
-                                &trace.baggage_promotions,
-                                &trace.control_plane_metadata,
-                                now,
-                            ),
-                            TraceEvent::EndSpan { .. } => {
-                                end_span(trace_event, &mut trace.correlation, now)
-                            }
-                        };
-                        if let Some(span) = finished {
-                            if let Some(pipeline) = &trace.pipeline {
-                                pipeline.buffer.push(span);
-                            }
-                        }
-                    }
-                    Event::Access(access_event) => {
-                        if let Some(pipeline) = &log.pipeline {
-                            let record = build_access_log_record(
-                                access_event,
-                                &msg.log_config,
-                                &registry,
-                                &log.baggage_promotions,
-                                config.log_style,
-                                &log.control_plane_metadata,
-                                SystemTime::now(),
-                            );
-                            pipeline.buffer.push("ferron.access", record);
-                        }
-                    }
-                }
+                route_event(&msg, &config, &registry, trace, log, metrics);
             }
 
             // Shutdown trace pipelines: flush remaining spans.
@@ -464,52 +484,40 @@ fn batch_config(signal: &SignalConfig) -> BatchConfig {
 /// Create a cache key from the signal configs
 #[inline]
 fn config_cache_key(config: &OtlpBackendConfig) -> String {
-    let logs_key = config
-        .logs
-        .as_ref()
-        .map(|s| {
-            format!(
-                "{}|{}|{}|{:?}|{:?}|{}",
-                s.endpoint,
-                s.protocol,
-                s.authorization.as_deref().unwrap_or(""),
-                s.export_interval,
-                s.export_batch_size,
-                s.gzip
-            )
-        })
-        .unwrap_or_default();
-    let metrics_key = config
-        .metrics
-        .as_ref()
-        .map(|s| {
-            format!(
-                "{}|{}|{}|{:?}|{}|{:?}|{:?}",
-                s.endpoint,
-                s.protocol,
-                s.authorization.as_deref().unwrap_or(""),
-                s.read_interval,
-                s.gzip,
-                s.exemplars,
-                s.native_histograms
-            )
-        })
-        .unwrap_or_default();
-    let traces_key = config
-        .traces
-        .as_ref()
-        .map(|s| {
-            format!(
-                "{}|{}|{}|{:?}|{:?}|{}",
-                s.endpoint,
-                s.protocol,
-                s.authorization.as_deref().unwrap_or(""),
-                s.export_interval,
-                s.export_batch_size,
-                s.gzip
-            )
-        })
-        .unwrap_or_default();
+    let logs_key = config.logs.as_ref().map_or_default(|s| {
+        format!(
+            "{}|{}|{}|{:?}|{:?}|{}",
+            s.endpoint,
+            s.protocol,
+            s.authorization.as_deref().unwrap_or(""),
+            s.export_interval,
+            s.export_batch_size,
+            s.gzip
+        )
+    });
+    let metrics_key = config.metrics.as_ref().map_or_default(|s| {
+        format!(
+            "{}|{}|{}|{:?}|{}|{:?}|{:?}",
+            s.endpoint,
+            s.protocol,
+            s.authorization.as_deref().unwrap_or(""),
+            s.read_interval,
+            s.gzip,
+            s.exemplars,
+            s.native_histograms
+        )
+    });
+    let traces_key = config.traces.as_ref().map_or_default(|s| {
+        format!(
+            "{}|{}|{}|{:?}|{:?}|{}",
+            s.endpoint,
+            s.protocol,
+            s.authorization.as_deref().unwrap_or(""),
+            s.export_interval,
+            s.export_batch_size,
+            s.gzip
+        )
+    });
     format!(
         "{}|{}|{}|{}|{}|{}",
         config.service_name,
@@ -530,7 +538,7 @@ struct OtlpObservabilityProvider {
 
 impl Provider<ObservabilityContext> for OtlpObservabilityProvider {
     #[inline]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "otlp"
     }
 

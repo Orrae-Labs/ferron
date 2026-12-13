@@ -21,6 +21,7 @@ pub enum LogStyle {
 /// Parse a `log_style` directive value into a [`LogStyle`]. Returns `None` if
 /// the value is not a recognized log style.
 #[inline]
+#[must_use]
 pub fn parse_log_style(value: &str) -> Option<LogStyle> {
     match value.to_ascii_lowercase().as_str() {
         "legacy" => Some(LogStyle::Legacy),
@@ -64,7 +65,7 @@ pub struct OtlpBackendConfig {
 }
 
 impl OtlpBackendConfig {
-    /// Parse the OTLP backend configuration from a ServerConfigurationBlock
+    /// Parse the OTLP backend configuration from a `ServerConfigurationBlock`
     #[inline]
     pub fn parse_config(config: &ServerConfigurationBlock) -> Self {
         let service_name = config
@@ -87,7 +88,7 @@ impl OtlpBackendConfig {
         let authorization = config
             .get_value("authorization")
             .and_then(|v| v.as_str())
-            .map(|v| v.to_string());
+            .map(std::string::ToString::to_string);
 
         Self {
             service_name,
@@ -105,7 +106,7 @@ impl OtlpBackendConfig {
 impl SignalConfig {
     /// Parse a single signal sub-block (logs, metrics, or traces)
     #[inline]
-    fn parse_config(parent: &ServerConfigurationBlock, name: &str) -> Option<SignalConfig> {
+    fn parse_config(parent: &ServerConfigurationBlock, name: &str) -> Option<Self> {
         let entries = parent.directives.get(name)?;
         let entry = entries.first()?;
         let endpoint = entry.args.first().and_then(|v| v.as_str())?.to_string();
@@ -144,16 +145,18 @@ impl SignalConfig {
 
         let export_interval = children
             .get_value("export_interval")
-            .and_then(|v| v.as_duration());
+            .and_then(ferron_core::config::ServerConfigurationValue::as_duration);
 
         let export_batch_size = children
             .get_value("export_batch_size")
-            .and_then(|v| v.as_number())
-            .map(|n| n as usize);
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            // A negative size used to wrap to a huge value; it now saturates to
+            // `usize::MAX` the same way on every pointer width.
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         let read_interval = children
             .get_value("read_interval")
-            .and_then(|v| v.as_duration());
+            .and_then(ferron_core::config::ServerConfigurationValue::as_duration);
 
         let gzip = children.get_flag("gzip");
 
@@ -161,13 +164,13 @@ impl SignalConfig {
             .directives
             .get("exemplars")
             .and_then(|entries| entries.first())
-            .map(|entry| entry.get_flag());
+            .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         let native_histograms = children
             .directives
             .get("native_histograms")
             .and_then(|entries| entries.first())
-            .map(|entry| entry.get_flag());
+            .map(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
 
         Some(Self {
             endpoint,
@@ -219,7 +222,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
         let attribute_name = children
             .and_then(|c| c.get_value("attribute"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
 
         let signals = children.and_then(parse_signal_set);
 
@@ -232,7 +235,9 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            .map(|n| n as usize);
+            // A negative limit used to wrap to a huge value, so it saturates to
+            // `usize::MAX` (no practical limit) as before.
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {
             baggage_key: baggage_key.to_string(),
@@ -245,7 +250,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     promotions
 }
 
-/// Parse a `signals` directive value into a SignalSet.
+/// Parse a `signals` directive value into a `SignalSet`.
 /// The value can be a single signal name or multiple args.
 #[inline]
 fn parse_signal_set(children: &ServerConfigurationBlock) -> Option<SignalSet> {

@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ferron_core::cast::{f64_to_u64_saturating, u64_to_f64};
+
 use crate::config::OtlpBackendConfig;
 use crate::config::SignalConfig;
 use crate::proto::opentelemetry::proto::collector::{
@@ -13,9 +15,9 @@ use super::grpc::SignalKind;
 use super::http::HttpSignal;
 
 /// Default cap on the exponential backoff delay between retries.
-pub const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
+const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// Upper bound for a server-provided retry hint (`Retry-After` / `RetryInfo`).
-pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Max size of a request body sent to the OTLP receiver (spec recommendation).
 pub const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
 /// Max size of a response body accepted from the OTLP receiver (spec
@@ -63,13 +65,14 @@ impl Default for RetryConfig {
     }
 }
 
-/// Run a single export attempt up to `max_attempts` times, waiting between
-/// attempts according to the backoff policy. `attempt` returns the outcome of
+/// Run a single export attempt up to `max_attempts` times.
+///
+/// Attempts are spaced according to the backoff policy. `attempt` returns the outcome of
 /// one try; a server-provided retry hint (`Retry-After` for HTTP,
 /// `RetryInfo.retry_delay` for gRPC) overrides the exponential backoff for
 /// that attempt.
 #[inline]
-pub(crate) async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
+pub async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ExportResult>,
@@ -80,8 +83,9 @@ where
         attempt_number += 1;
         let result = attempt().await;
         match &result {
-            ExportResult::Success | ExportResult::PartialSuccess { .. } => return result,
-            ExportResult::Failure {
+            ExportResult::Success
+            | ExportResult::PartialSuccess { .. }
+            | ExportResult::Failure {
                 retryable: false, ..
             } => return result,
             ExportResult::Failure {
@@ -92,10 +96,10 @@ where
                 if attempt_number >= config.max_attempts {
                     return result;
                 }
-                let delay = match retry_after {
-                    Some(delay) => (*delay).min(MAX_RETRY_AFTER),
-                    None => jittered(backoff).min(config.max_backoff),
-                };
+                let delay = retry_after.as_ref().map_or_else(
+                    || jittered(backoff).min(config.max_backoff),
+                    |delay| (*delay).min(MAX_RETRY_AFTER),
+                );
                 tokio::time::sleep(delay).await;
                 backoff = (backoff * 2).min(config.max_backoff);
             }
@@ -107,21 +111,20 @@ where
 /// avoid thundering-herd retries from many clients at once.
 #[inline]
 fn jittered(base: Duration) -> Duration {
-    let nanos = base.as_nanos() as u64;
+    let nanos = u64::try_from(base.as_nanos()).unwrap_or(u64::MAX);
     if nanos == 0 {
         return base;
     }
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(nanos);
+        .map_or(nanos, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     let mut x = seed ^ nanos.rotate_left(17);
     // xorshift64 pass
     x ^= x << 13;
     x ^= x >> 7;
     x ^= x << 17;
-    let factor = 0.5 + (x % 1000) as f64 / 1000.0;
-    Duration::from_nanos((nanos as f64 * factor) as u64)
+    let factor = 0.5 + u64_to_f64(x % 1000) / 1000.0;
+    Duration::from_nanos(f64_to_u64_saturating(u64_to_f64(nanos) * factor))
 }
 
 /// One transport instance for all three configured OTLP signals. Each signal
@@ -143,6 +146,12 @@ enum SignalTransport {
 impl OtlpTransport {
     /// Build transports for every configured signal from the OTLP backend
     /// configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a signal names an unsupported protocol, or when
+    /// its gRPC channel or HTTP client cannot be built (for example an invalid
+    /// endpoint URI, authorization header, or TLS setup).
     #[inline]
     pub fn from_config(config: &OtlpBackendConfig) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let retry = RetryConfig::default();
@@ -171,36 +180,39 @@ impl OtlpTransport {
 
     /// Export a batch of log records.
     #[inline]
-    pub async fn export_logs(&self, request: &ExportLogsServiceRequest) -> ExportResult {
+    pub(crate) async fn export_logs(&self, request: &ExportLogsServiceRequest) -> ExportResult {
         match &self.logs {
             Some(SignalTransport::Grpc(t)) => t.export_logs(request, &self.retry).await,
             Some(SignalTransport::Http(t)) => t.export_logs(request, &self.retry).await,
-            None => self.signal_not_configured("logs"),
+            None => Self::signal_not_configured("logs"),
         }
     }
 
     /// Export a batch of metric data points.
     #[inline]
-    pub async fn export_metrics(&self, request: &ExportMetricsServiceRequest) -> ExportResult {
+    pub(crate) async fn export_metrics(
+        &self,
+        request: &ExportMetricsServiceRequest,
+    ) -> ExportResult {
         match &self.metrics {
             Some(SignalTransport::Grpc(t)) => t.export_metrics(request, &self.retry).await,
             Some(SignalTransport::Http(t)) => t.export_metrics(request, &self.retry).await,
-            None => self.signal_not_configured("metrics"),
+            None => Self::signal_not_configured("metrics"),
         }
     }
 
     /// Export a batch of spans.
     #[inline]
-    pub async fn export_traces(&self, request: &ExportTraceServiceRequest) -> ExportResult {
+    pub(crate) async fn export_traces(&self, request: &ExportTraceServiceRequest) -> ExportResult {
         match &self.traces {
             Some(SignalTransport::Grpc(t)) => t.export_traces(request, &self.retry).await,
             Some(SignalTransport::Http(t)) => t.export_traces(request, &self.retry).await,
-            None => self.signal_not_configured("traces"),
+            None => Self::signal_not_configured("traces"),
         }
     }
 
     #[inline]
-    fn signal_not_configured(&self, signal: &str) -> ExportResult {
+    fn signal_not_configured(signal: &str) -> ExportResult {
         ExportResult::Failure {
             retryable: false,
             retry_after: None,

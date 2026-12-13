@@ -17,7 +17,8 @@ use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 /// human-readable message and the attributes are not exposed (only the
 /// `log.target` attribute is kept).
 #[inline]
-pub(crate) fn build_log_record(
+#[must_use]
+pub fn build_log_record(
     event: &LogEvent,
     promotions: &[BaggageKeyPromotion],
     log_style: LogStyle,

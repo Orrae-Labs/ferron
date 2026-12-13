@@ -5,7 +5,7 @@
 //! finished log records into the [`LogBuffer`], tagged with their
 //! instrumentation scope name (`"ferron"` for application logs,
 //! `"ferron.access"` for access logs, matching the SDK loggers they replace).
-//! The [`BatchLogExporter`] task flushes the buffer when it reaches
+//! The `BatchLogExporter` task flushes the buffer when it reaches
 //! `batch_size` or when `interval` elapses, wraps each batch into an
 //! `ExportLogsServiceRequest` (resource + one scope group per scope), and
 //! exports it through the transport. On shutdown the buffer is drained
@@ -37,12 +37,14 @@ use super::BatchConfig;
 /// per-record `String` is a single allocation.
 type TaggedRecord = (String, LogRecord);
 
-/// Bounded queue of finished log records, shared between the event loop
-/// (pusher) and the exporter task (drainer). The queue is bounded at
+/// Bounded queue of finished log records.
+///
+/// It is shared between the event loop (pusher) and the exporter task
+/// (drainer). The queue is bounded at
 /// `queue_capacity`; a new record is dropped (newest dropped) when the
 /// queue is full, and the dropped counter is incremented.
 #[derive(Clone)]
-pub(crate) struct LogBuffer {
+pub struct LogBuffer {
     inner: Arc<LogBufferInner>,
 }
 
@@ -72,7 +74,7 @@ impl LogBuffer {
         if records.push((scope.to_string(), record)).is_err() {
             self.record_dropped(1);
             return false;
-        };
+        }
         self.inner.notify.notify_one();
         true
     }
@@ -130,18 +132,18 @@ fn warn_once() {
 
 /// Export a batch of log records. Implemented by the real transport and by
 /// mocks in tests.
-pub(crate) trait LogExporter: Send + Sync {
+pub trait LogExporter: Send + Sync {
     /// Export one batch, applying retry/backoff internally.
     fn export_logs<'a>(&'a self, request: &'a ExportLogsServiceRequest) -> ExportLogsFuture<'a>;
 }
 
 /// A pending export of one batch.
-pub(crate) type ExportLogsFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
+type ExportLogsFuture<'a> = Pin<Box<dyn Future<Output = ExportResult> + Send + 'a>>;
 
 impl LogExporter for OtlpTransport {
     #[inline]
     fn export_logs<'a>(&'a self, request: &'a ExportLogsServiceRequest) -> ExportLogsFuture<'a> {
-        Box::pin(OtlpTransport::export_logs(self, request))
+        Box::pin(Self::export_logs(self, request))
     }
 }
 
@@ -175,7 +177,7 @@ impl BatchLogExporter {
     #[inline]
     async fn export(&self, records: Vec<TaggedRecord>) {
         let mut grouped: BTreeMap<String, Vec<LogRecord>> = BTreeMap::new();
-        let mut count = 0;
+        let mut count: u64 = 0;
         for (scope, record) in records {
             grouped.entry(scope).or_default().push(record);
             count += 1;
@@ -203,7 +205,7 @@ impl BatchLogExporter {
         match result {
             Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
             Ok(ExportResult::Failure { .. }) | Err(_) => {
-                self.buffer.record_dropped(count as u64);
+                self.buffer.record_dropped(count);
             }
         }
     }
@@ -215,9 +217,9 @@ impl BatchLogExporter {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => break,
+                () = cancel.cancelled() => break,
                 _ = interval.tick() => self.flush().await,
-                _ = self.buffer.inner.notify.notified() => {
+                () = self.buffer.inner.notify.notified() => {
                     if self.buffer.len() >= self.config.batch_size {
                         self.flush().await;
                     }
@@ -230,7 +232,7 @@ impl BatchLogExporter {
 
 /// Handle to a spawned batch log exporter: the shared buffer (for the event
 /// loop to push into) and a completion signal for shutdown draining.
-pub(crate) struct LogPipeline {
+pub struct LogPipeline {
     pub(crate) buffer: LogBuffer,
     done: oneshot::Receiver<()>,
 }
@@ -253,7 +255,8 @@ impl LogPipeline {
         };
         tokio::spawn(async move {
             task.run(cancel).await;
-            let _ = done_tx.send(());
+            // The receiver is gone only when nobody waits for the drain.
+            let _receiver_gone = done_tx.send(());
         });
         Self {
             buffer,
@@ -264,7 +267,9 @@ impl LogPipeline {
     /// Wait for the exporter task to finish its shutdown drain.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        let _ = self.done.await;
+        // An error means the task ended without signalling (it panicked or
+        // was aborted); either way it is done.
+        let _task_ended_without_signal = self.done.await;
     }
 }
 
@@ -336,7 +341,7 @@ mod tests {
                 self.requests.lock().await.push(request.clone());
                 let gate = self.gate.lock().await.take();
                 if let Some(released) = gate {
-                    let _ = released.await;
+                    let _gate_sender_dropped = released.await;
                 }
                 if self.fail.load(Ordering::Relaxed) {
                     ExportResult::Failure {
@@ -389,7 +394,7 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         // ceil(40 / 16) = 3 export calls, each at most 16 records.
         assert_eq!(requests.len(), 3);
         let records_per_call: Vec<usize> = requests
@@ -415,7 +420,7 @@ mod tests {
 
         wait_until(|| async { mock.request_count().await == 1 }).await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         let resource_logs = &requests[0].resource_logs[0];
         let service_name = resource_logs
             .resource
@@ -451,7 +456,7 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         let scope_logs = &requests[0].resource_logs[0].scope_logs;
         let names: Vec<&str> = scope_logs
             .iter()
@@ -489,7 +494,7 @@ mod tests {
         }
         assert_eq!(pipeline.buffer.dropped(), 2);
 
-        let _ = block_tx.send(());
+        let _exporter_gone = block_tx.send(());
         cancel.cancel();
         pipeline.wait_done().await;
 
@@ -556,6 +561,10 @@ mod tests {
 
     #[tokio::test]
     async fn exports_log_style_bodies_and_attributes_at_wire_level() {
+        #[inline]
+        fn body(record: &LogRecord) -> &crate::proto::opentelemetry::proto::common::v1::AnyValue {
+            record.body.as_ref().unwrap()
+        }
         let mock = Arc::new(MockExporter::default());
         let (pipeline, cancel) = spawn_test(mock.clone(), test_config());
 
@@ -591,13 +600,9 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        let requests = mock.requests.lock().await;
+        let requests = mock.requests.lock().await.clone();
         let records = &requests[0].resource_logs[0].scope_logs[0].log_records;
         assert_eq!(records.len(), 2);
-        #[inline]
-        fn body(record: &LogRecord) -> &crate::proto::opentelemetry::proto::common::v1::AnyValue {
-            record.body.as_ref().unwrap()
-        }
         let crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(
             modern_body,
         ) = body(&records[0]).value.as_ref().unwrap()

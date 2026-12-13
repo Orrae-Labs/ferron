@@ -9,18 +9,21 @@ use super::{any_int, any_string, kv};
 /// attributes to distinguish between concurrent and sequential process
 /// lifetimes.
 #[inline]
-pub(crate) fn build_resource(service_name: String) -> Resource {
+#[must_use]
+pub fn build_resource(service_name: String) -> Resource {
     let pid = std::process::id();
     let start_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
 
     Resource {
         attributes: vec![
             kv("service.name", any_string(service_name)),
-            kv("process.pid", any_int(pid as i64)),
-            kv("process.start_time", any_int(start_time as i64)),
+            kv("process.pid", any_int(i64::from(pid))),
+            kv(
+                "process.start_time",
+                any_int(i64::try_from(start_time).unwrap_or(i64::MAX)),
+            ),
         ],
         dropped_attributes_count: 0,
         entity_refs: Vec::new(),
@@ -30,7 +33,8 @@ pub(crate) fn build_resource(service_name: String) -> Resource {
 /// Build the instrumentation scope for a signal (matches the SDK's `"ferron"`
 /// and `"ferron.access"` logger and tracer names).
 #[inline]
-pub(crate) fn build_scope(name: &str) -> InstrumentationScope {
+#[must_use]
+pub fn build_scope(name: &str) -> InstrumentationScope {
     InstrumentationScope {
         name: name.to_string(),
         version: String::new(),

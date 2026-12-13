@@ -9,14 +9,18 @@ use ferron_observability::{
 /// Runs the background admin API metrics collection loop.
 ///
 /// Collects metrics every 1 second and emits them through the composite event sink.
-pub async fn collect_admin_metrics(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn collect_admin_metrics(
     event_sink: Arc<CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
     loop {
         tokio::select! {
-            _ = cancel_token.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            () = cancel_token.cancelled() => break,
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
 
         emit_metrics(&event_sink, &ADMIN_METRICS);
@@ -117,11 +121,7 @@ fn emit_reload_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
             name: "ferron.admin.reload.successful",
             attributes: vec![],
             ty: MetricType::Gauge,
-            value: MetricValue::U64(if reload_metrics.last_reload_error.is_some() {
-                0
-            } else {
-                1
-            }),
+            value: MetricValue::U64(u64::from(reload_metrics.last_reload_error.is_none())),
             unit: Some("{enabled}"),
             description: Some("Whether the last configuration reload was successful."),
             trace_context: None,
@@ -156,11 +156,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
         name: "ferron.admin.runtime.io_uring_supported",
         attributes: vec![],
         ty: MetricType::Gauge,
-        value: MetricValue::U64(if runtime_metrics.io_uring_supported {
-            1
-        } else {
-            0
-        }),
+        value: MetricValue::U64(u64::from(runtime_metrics.io_uring_supported)),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is supported."),
         trace_context: None,
@@ -170,11 +166,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
         name: "ferron.admin.runtime.io_uring_runtime_enabled",
         attributes: vec![],
         ty: MetricType::Gauge,
-        value: MetricValue::U64(if runtime_metrics.io_uring_runtime_enabled {
-            1
-        } else {
-            0
-        }),
+        value: MetricValue::U64(u64::from(runtime_metrics.io_uring_runtime_enabled)),
         unit: Some("{enabled}"),
         description: Some("Whether io_uring is enabled at runtime."),
         trace_context: None,
@@ -183,11 +175,11 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
 
 fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     {
-        let config_mtime = metrics.config_mtime.read();
-        let mtime_epoch = config_mtime
+        let mtime_epoch = metrics
+            .config_mtime
+            .read()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+            .map_or(0.0, |d| d.as_secs_f64());
 
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.config_mtime",
@@ -206,16 +198,11 @@ fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) 
         name: "ferron.admin.config_drift",
         attributes: vec![],
         ty: MetricType::Gauge,
-        value: MetricValue::U64(
-            if metrics
+        value: MetricValue::U64(u64::from(
+            metrics
                 .config_drift
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                1
-            } else {
-                0
-            },
-        ),
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )),
         unit: Some("{drift}"),
         description: Some("Whether configuration drift is detected (1 = drift, 0 = no drift)."),
         trace_context: None,

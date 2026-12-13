@@ -122,7 +122,7 @@ async fn sums_and_gauges_export_cumulative_points() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let count = metrics
         .iter()
@@ -182,7 +182,7 @@ async fn monotonic_counter_drops_negative_deltas() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Sum(sum) =
         metrics[0].data.as_ref().unwrap()
@@ -215,7 +215,7 @@ async fn rejected_first_sample_does_not_create_phantom_series() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     assert!(
         requests.is_empty(),
         "a series whose samples were all rejected must not be exported"
@@ -271,7 +271,7 @@ async fn exponential_histogram_accumulates_magnitude_statistics() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let histogram = metrics
         .iter()
@@ -293,7 +293,7 @@ async fn exponential_histogram_accumulates_magnitude_statistics() {
     // min/max include the zero-valued samples (the SDK records them too).
     assert_eq!(point.min, Some(0.0));
     assert_eq!(point.max, Some(1_000_000_000.0));
-    assert!(point.scale > 0 && point.scale <= EXPO_MAX_SCALE as i32);
+    assert!(point.scale > 0 && point.scale <= i32::from(EXPO_MAX_SCALE));
     // count must equal the zero-count plus the union of the two bucket sets.
     let bucket_total = point
         .positive
@@ -346,7 +346,7 @@ async fn explicit_histogram_exports_fixed_buckets() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let histogram = metrics
         .iter()
@@ -399,7 +399,7 @@ async fn negative_and_positive_buckets_are_kept_separate() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let crate::proto::opentelemetry::proto::metrics::v1::metric::Data::ExponentialHistogram(data) =
         metrics[0].data.as_ref().unwrap()
@@ -451,7 +451,7 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let sum_point = first_sum_point(metrics, "hits");
     assert_eq!(sum_point.exemplars.len(), 1);
@@ -472,11 +472,8 @@ async fn exemplars_disabled_do_not_attach_samples() {
 
     let mut event = event("hits", MetricType::Counter, MetricValue::U64(2));
     event.trace_context = Some(::ferron_observability::EventTraceContext {
-        trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            .as_bytes()
-            .try_into()
-            .unwrap(),
-        span_id: "bbbbbbbbbbbbbbbb".as_bytes().try_into().unwrap(),
+        trace_id: *b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        span_id: *b"bbbbbbbbbbbbbbbb",
         baggage: None,
         tracestate: None,
         sampled: None,
@@ -487,10 +484,10 @@ async fn exemplars_disabled_do_not_attach_samples() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let sum_point = first_sum_point(metrics, "hits");
-    assert!(sum_point.exemplars.is_empty());
+    assert_eq!(sum_point.exemplars, []);
 }
 
 #[tokio::test]
@@ -513,10 +510,10 @@ async fn zero_trace_ids_do_not_produce_exemplars() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[0].resource_metrics[0].scope_metrics[0].metrics;
     let point = first_sum_point(metrics, "hits");
-    assert!(point.exemplars.is_empty());
+    assert_eq!(point.exemplars, []);
 }
 
 #[tokio::test]
@@ -586,7 +583,7 @@ async fn failed_export_retains_points_and_reexports_them() {
     cancel.cancel();
     pipeline.wait_done().await;
 
-    let requests = mock.requests.lock().await;
+    let requests = mock.requests.lock().await.clone();
     let metrics = &requests[1].resource_metrics[0].scope_metrics[0].metrics;
     assert_eq!(metrics.len(), 2);
     let count = metrics.iter().find(|metric| metric.name == "a").unwrap();

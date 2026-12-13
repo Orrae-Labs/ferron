@@ -15,7 +15,7 @@ use std::time::Duration;
 pub const DEFAULT_BATCH_SIZE: usize = 512;
 /// Default upper bound on buffered finished items. New items are dropped
 /// when the buffer is full (mirrors the SDK batch processor default queue).
-pub const DEFAULT_QUEUE_CAPACITY: usize = 2048;
+const DEFAULT_QUEUE_CAPACITY: usize = 2048;
 /// Default interval at which a partially full buffer is flushed.
 pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Default upper bound on one export round (including transport retries).

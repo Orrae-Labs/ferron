@@ -19,9 +19,8 @@ pub(crate) fn sanitize_label_value(s: &str) -> String {
 /// Convert metric event attributes into typed OTLP key-values, sanitizing
 /// string label values to prevent telemetry poisoning.
 #[inline]
-pub(crate) fn metric_key_values(
-    attributes: &[(&'static str, MetricAttributeValue)],
-) -> Vec<KeyValue> {
+#[must_use]
+pub fn metric_key_values(attributes: &[(&'static str, MetricAttributeValue)]) -> Vec<KeyValue> {
     attributes
         .iter()
         .map(|(key, value)| metric_kv(key, value))

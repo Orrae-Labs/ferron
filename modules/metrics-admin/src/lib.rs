@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 use ferron_core::loader::ModuleLoader;
@@ -50,7 +52,7 @@ impl AdminMetricsModule {
 }
 
 impl Module for AdminMetricsModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "metrics-admin"
     }
 

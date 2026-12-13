@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod config;
 mod validator;
 
@@ -26,11 +28,11 @@ use crate::config::StatsdBackendConfig;
 
 static FAILED_DATAGRAM_SEND: Once = Once::new();
 
-/// Maximum length of a UDP datagram carrying StatsD metrics. 1432 bytes stays
+/// Maximum length of a UDP datagram carrying `StatsD` metrics. 1432 bytes stays
 /// safely below the typical 1500-byte MTU even with IP and UDP headers.
 const MAX_DATAGRAM_LEN: usize = 1432;
 
-/// The StatsD event sink that forwards metric events through the channel
+/// The `StatsD` event sink that forwards metric events through the channel
 struct StatsdEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
     log_config: Arc<ServerConfigurationBlock>,
@@ -65,20 +67,20 @@ impl EventSink for StatsdEventSink {
     }
 }
 
-/// Parse the StatsD backend configuration from a ServerConfigurationBlock
+/// Parse the `StatsD` backend configuration from a `ServerConfigurationBlock`
 fn parse_statsd_config(config: &ServerConfigurationBlock) -> StatsdBackendConfig {
     StatsdBackendConfig::parse_config(config)
 }
 
 /// Format the full metric name by prepending the configured prefix.
 fn format_metric_name(event: &MetricEvent, config: &StatsdBackendConfig) -> String {
-    match &config.prefix {
-        Some(prefix) => format!("{}.{}", prefix, event.name),
-        None => event.name.to_string(),
-    }
+    config.prefix.as_ref().map_or_else(
+        || event.name.to_string(),
+        |prefix| format!("{}.{}", prefix, event.name),
+    )
 }
 
-/// Format a numeric metric value for the StatsD protocol.
+/// Format a numeric metric value for the `StatsD` protocol.
 ///
 /// Returns `None` when the value cannot be represented (NaN or infinity).
 fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
@@ -86,7 +88,7 @@ fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
         MetricValue::U64(v) => v.to_string(),
         MetricValue::I64(v) => {
             if signed_delta && v > 0 {
-                format!("+{}", v)
+                format!("+{v}")
             } else {
                 v.to_string()
             }
@@ -96,7 +98,7 @@ fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
                 return None;
             }
             if signed_delta && v > 0.0 {
-                format!("+{}", v)
+                format!("+{v}")
             } else {
                 v.to_string()
             }
@@ -106,9 +108,9 @@ fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
     Some(rendered)
 }
 
-/// Sanitize a tag value for the DogStatsD tag syntax.
+/// Sanitize a tag value for the `DogStatsD` tag syntax.
 ///
-/// Control characters and the DogStatsD reserved characters (`,`, `#`, `:`)
+/// Control characters and the `DogStatsD` reserved characters (`,`, `#`, `:`)
 /// are replaced with `?`.
 fn sanitize_tag_value(s: &str) -> String {
     let s = s.trim();
@@ -125,14 +127,14 @@ fn sanitize_tag_value(s: &str) -> String {
     cleaned
 }
 
-/// Render the metric attributes as DogStatsD tags (`|#key:value,key:value`).
+/// Render the metric attributes as `DogStatsD` tags (`|#key:value,key:value`).
 ///
 /// Returns `None` when there are no attributes. Control plane metadata is
 /// included with the `ferron_control_plane_` key prefix. Promoted W3C Baggage
 /// keys are added as tags using `tracker` to cap distinct values.
 fn format_tags(
     event: &MetricEvent,
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     promotions: &[BaggageKeyPromotion],
     tracker: &mut DistinctValueTracker,
 ) -> Option<String> {
@@ -177,7 +179,7 @@ fn format_tags(
     if let Some(metadata) = control_plane_metadata {
         for (key, value) in metadata.iter() {
             tags.push((
-                format!("ferron_control_plane_{}", key),
+                format!("ferron_control_plane_{key}"),
                 sanitize_tag_value(value),
             ));
         }
@@ -199,14 +201,14 @@ fn format_tags(
     Some(out)
 }
 
-/// Format a metric event as a StatsD datagram string.
+/// Format a metric event as a `StatsD` datagram string.
 ///
 /// Returns `None` when the event cannot be represented (for example, a
 /// non-finite histogram or gauge value).
 fn format_metric_datagram(
     event: &MetricEvent,
     config: &StatsdBackendConfig,
-    control_plane_metadata: &Option<Arc<BTreeMap<String, String>>>,
+    control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     tracker: &mut DistinctValueTracker,
 ) -> Option<String> {
     let name = format_metric_name(event, config);
@@ -229,12 +231,12 @@ fn format_metric_datagram(
 
     let scaled = match event.value {
         MetricValue::F64(v) => MetricValue::F64(v * scale),
-        other => other,
+        other @ (MetricValue::U64(_) | MetricValue::I64(_) | _) => other,
     };
 
     let value = format_value(scaled, signed_delta)?;
 
-    let mut datagram = format!("{}:{}|{}", name, value, type_suffix);
+    let mut datagram = format!("{name}:{value}|{type_suffix}");
 
     if config.datadog {
         if let Some(tags) = format_tags(
@@ -256,7 +258,7 @@ struct StatsdObservabilityModule {
 }
 
 impl Module for StatsdObservabilityModule {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "observability-statsd"
     }
 
@@ -279,7 +281,7 @@ impl Module for StatsdObservabilityModule {
     }
 }
 
-/// Consume metric events from the channel and send them to the StatsD server
+/// Consume metric events from the channel and send them to the `StatsD` server
 /// as UDP datagrams. The UDP socket is recreated when the target address
 /// changes (for example, after a configuration reload).
 async fn run_statsd_consumer(
@@ -297,7 +299,7 @@ async fn run_statsd_consumer(
             };
             result
         } => result.ok(),
-        _ = cancel_token.cancelled() => None,
+        () = cancel_token.cancelled() => None,
     } {
         ferron_core::admin::ADMIN_METRICS
             .observability_event_queue_len
@@ -312,20 +314,17 @@ async fn run_statsd_consumer(
         };
 
         if needs_socket {
-            let addr = match resolve_target(&config.host, config.port).await {
-                Some(addr) => addr,
-                None => {
-                    ferron_core::log_warn!(
-                        "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
-                        config.host,
-                        config.port
-                    );
-                    continue;
-                }
+            let Some(addr) = resolve_target(&config.host, config.port).await else {
+                ferron_core::log_warn!(
+                    "Failed to resolve StatsD server address `{}:{}`, dropping metric event",
+                    config.host,
+                    config.port
+                );
+                continue;
             };
             match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
                 Ok(socket) => match socket.connect(addr).await {
-                    Ok(_) => {
+                    Ok(()) => {
                         sender = Some((config.host.clone(), config.port, socket, addr));
                     }
                     Err(err) => {
@@ -355,7 +354,7 @@ async fn run_statsd_consumer(
         let Some(datagram) = format_metric_datagram(
             metric_event,
             &config,
-            &msg.control_plane_metadata,
+            msg.control_plane_metadata.as_ref(),
             &mut baggage_tracker,
         ) else {
             continue;
@@ -376,7 +375,7 @@ async fn run_statsd_consumer(
                     "Failed to send StatsD datagram to {} (further errors suppressed): {}",
                     socket
                         .peer_addr()
-                        .map_or("<unknown address>".into(), |s| s.to_string()),
+                        .map_or_else(|_| "<unknown address>".into(), |s| s.to_string()),
                     err
                 );
             });
@@ -384,12 +383,11 @@ async fn run_statsd_consumer(
     }
 }
 
-/// Resolve a StatsD server host and port into a socket address.
+/// Resolve a `StatsD` server host and port into a socket address.
 async fn resolve_target(host: &str, port: u16) -> Option<SocketAddr> {
-    match tokio::net::lookup_host((host, port)).await {
-        Ok(mut addrs) => addrs.next(),
-        Err(_) => None,
-    }
+    tokio::net::lookup_host((host, port))
+        .await
+        .map_or(None, |mut addrs| addrs.next())
 }
 
 struct StatsdObservabilityProvider {
@@ -397,7 +395,7 @@ struct StatsdObservabilityProvider {
 }
 
 impl Provider<ObservabilityContext> for StatsdObservabilityProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "statsd"
     }
 
@@ -556,7 +554,7 @@ mod tests {
         StatsdBackendConfig {
             host: "127.0.0.1".to_string(),
             port: 8125,
-            prefix: prefix.map(|s| s.to_string()),
+            prefix: prefix.map(std::string::ToString::to_string),
             datadog,
             baggage_promotions: Vec::new(),
         }
@@ -592,7 +590,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -611,7 +609,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -630,7 +628,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -649,7 +647,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &pos,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -665,7 +663,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &neg,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -681,7 +679,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &zero,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -700,7 +698,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -719,7 +717,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -738,7 +736,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, true),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -757,7 +755,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(Some("myapp"), false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -776,7 +774,7 @@ mod tests {
         assert!(format_metric_datagram(
             &nan,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new()
         )
         .is_none());
@@ -791,7 +789,7 @@ mod tests {
         assert!(format_metric_datagram(
             &inf,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new()
         )
         .is_none());
@@ -809,7 +807,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, false),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -832,7 +830,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, true),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -857,7 +855,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, true),
-            &metadata,
+            metadata.as_ref(),
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -882,7 +880,7 @@ mod tests {
         let datagram = format_metric_datagram(
             &event,
             &config(None, true),
-            &None,
+            None,
             &mut DistinctValueTracker::new(),
         )
         .unwrap();
@@ -922,7 +920,7 @@ mod tests {
         });
 
         let mut tracker = DistinctValueTracker::new();
-        let datagram = format_metric_datagram(&event, &cfg, &None, &mut tracker).unwrap();
+        let datagram = format_metric_datagram(&event, &cfg, None, &mut tracker).unwrap();
         assert_eq!(
             datagram,
             "ferron.test.counter:1|c|#ferron.host:localhost,tenant.id:acme"
@@ -962,7 +960,7 @@ mod tests {
         });
 
         let mut tracker = DistinctValueTracker::new();
-        let datagram = format_metric_datagram(&event, &cfg, &None, &mut tracker).unwrap();
+        let datagram = format_metric_datagram(&event, &cfg, None, &mut tracker).unwrap();
         assert_eq!(datagram, "ferron.test.counter:1|c");
     }
 
@@ -994,7 +992,7 @@ mod tests {
             "port".to_string(),
             vec![ferron_core::config::ServerConfigurationDirectiveEntry {
                 args: vec![ferron_core::config::ServerConfigurationValue::Number(
-                    target.port() as i64,
+                    i64::from(target.port()),
                     None,
                 )],
                 children: None,

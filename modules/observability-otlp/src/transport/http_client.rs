@@ -88,6 +88,11 @@ pub struct HyperOtelClient {
 impl HyperOtelClient {
     /// Build an HTTP client using hyper-util + hyper-rustls with the
     /// appropriate TLS config for OTLP HTTP exporters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the TLS protocol versions cannot be set up for
+    /// the crypto provider, or when no root certificates can be loaded.
     #[inline]
     pub fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
         use hyper_rustls::HttpsConnectorBuilder;
@@ -139,17 +144,16 @@ impl HyperOtelClient {
 
                 #[inline]
                 fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                    use rustls::SignatureScheme::*;
                     vec![
-                        ECDSA_NISTP384_SHA384,
-                        ECDSA_NISTP256_SHA256,
-                        ED25519,
-                        RSA_PSS_SHA512,
-                        RSA_PSS_SHA384,
-                        RSA_PSS_SHA256,
-                        RSA_PKCS1_SHA512,
-                        RSA_PKCS1_SHA384,
-                        RSA_PKCS1_SHA256,
+                        rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+                        rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+                        rustls::SignatureScheme::ED25519,
+                        rustls::SignatureScheme::RSA_PSS_SHA512,
+                        rustls::SignatureScheme::RSA_PSS_SHA384,
+                        rustls::SignatureScheme::RSA_PSS_SHA256,
+                        rustls::SignatureScheme::RSA_PKCS1_SHA512,
+                        rustls::SignatureScheme::RSA_PKCS1_SHA384,
+                        rustls::SignatureScheme::RSA_PKCS1_SHA256,
                     ]
                 }
             }
@@ -185,6 +189,12 @@ impl HyperOtelClient {
 
     /// Send a request and collect the full response body, capping the body
     /// size at `max_response_size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::TooLargeResponse`] when the body exceeds
+    /// `max_response_size`, and [`ClientError::Transport`] when the request
+    /// times out, fails, or its body cannot be read.
     #[inline]
     pub async fn send(
         &self,
@@ -218,7 +228,7 @@ impl HyperOtelClient {
 
         let mut response = http::Response::builder().status(status);
 
-        for (key, value) in headers.iter() {
+        for (key, value) in &headers {
             response = response.header(key.as_str(), value.clone());
         }
 
@@ -230,6 +240,11 @@ impl HyperOtelClient {
 
 /// Build a tonic Channel with matching TLS config for use with OTLP gRPC
 /// exporters. Uses native certificate store with webpki-roots fallback.
+///
+/// # Errors
+///
+/// Returns an error when the TLS configuration cannot be built, no root
+/// certificates can be loaded, or `endpoint` is not a valid URI.
 #[inline]
 pub fn build_tonic_channel(
     endpoint: &str,
@@ -281,23 +296,22 @@ pub fn build_tonic_channel(
             }
             #[inline]
             fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme::*;
                 vec![
-                    ECDSA_NISTP384_SHA384,
-                    ECDSA_NISTP256_SHA256,
-                    ED25519,
-                    RSA_PSS_SHA512,
-                    RSA_PSS_SHA384,
-                    RSA_PSS_SHA256,
-                    RSA_PKCS1_SHA512,
-                    RSA_PKCS1_SHA384,
-                    RSA_PKCS1_SHA256,
+                    rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+                    rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+                    rustls::SignatureScheme::ED25519,
+                    rustls::SignatureScheme::RSA_PSS_SHA512,
+                    rustls::SignatureScheme::RSA_PSS_SHA384,
+                    rustls::SignatureScheme::RSA_PSS_SHA256,
+                    rustls::SignatureScheme::RSA_PKCS1_SHA512,
+                    rustls::SignatureScheme::RSA_PKCS1_SHA384,
+                    rustls::SignatureScheme::RSA_PKCS1_SHA256,
                 ]
             }
         }
         rustls::ClientConfig::builder_with_provider(crypto)
             .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
             .with_no_client_auth()
@@ -305,7 +319,7 @@ pub fn build_tonic_channel(
         let root_store = build_root_cert_store()?;
         rustls::ClientConfig::builder_with_provider(crypto)
             .with_safe_default_protocol_versions()
-            .expect("failed to initialize Rustls client builder")
+            .map_err(|e| format!("Failed to build TLS config: {e}"))?
             .with_root_certificates(root_store)
             .with_no_client_auth()
     };

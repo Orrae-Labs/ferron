@@ -6,6 +6,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::signed_delta;
+
+use ferron_core::cast::{u64_to_f64, usize_to_f64};
 use ferron_observability::{
     CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
 };
@@ -52,10 +55,10 @@ fn read_process_state() -> Option<ProcessStateSnapshot> {
         }
     };
 
-    let tps = procfs::ticks_per_second() as f64;
+    let tps = u64_to_f64(procfs::ticks_per_second());
     Some(ProcessStateSnapshot {
-        cpu_user_time: stat.utime as f64 / tps,
-        cpu_system_time: stat.stime as f64 / tps,
+        cpu_user_time: u64_to_f64(stat.utime) / tps,
+        cpu_system_time: u64_to_f64(stat.stime) / tps,
         rss: stat.rss * procfs::page_size(),
         vms: stat.vsize,
         fds_open: process.fd_count().unwrap_or(0),
@@ -74,7 +77,11 @@ struct ProcessStateSnapshot {
 /// Runs the background process metrics collection loop.
 ///
 /// Collects metrics every 1 second and emits them through the composite event sink.
-pub async fn collect_process_metrics(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn collect_process_metrics(
     event_sink: Arc<CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
@@ -84,8 +91,8 @@ pub async fn collect_process_metrics(
 
     loop {
         tokio::select! {
-            _ = cancel_token.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            () = cancel_token.cancelled() => break,
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
 
         let Some(snapshot) = read_process_state() else {
@@ -94,13 +101,16 @@ pub async fn collect_process_metrics(
 
         let cpu_user_time_increase = snapshot.cpu_user_time - state.previous_cpu_user_time;
         let cpu_system_time_increase = snapshot.cpu_system_time - state.previous_cpu_system_time;
-        let fd_increase = snapshot.fds_open as i64 - state.previous_fds_open as i64;
+        let fd_increase = signed_delta(
+            u64::try_from(snapshot.fds_open).unwrap_or(u64::MAX),
+            u64::try_from(state.previous_fds_open).unwrap_or(u64::MAX),
+        );
         state.previous_cpu_user_time = snapshot.cpu_user_time;
         state.previous_cpu_system_time = snapshot.cpu_system_time;
         state.previous_fds_open = snapshot.fds_open;
 
-        let rss_diff = snapshot.rss as i64 - state.previous_rss as i64;
-        let vms_diff = snapshot.vms as i64 - state.previous_vms as i64;
+        let rss_diff = signed_delta(snapshot.rss, state.previous_rss);
+        let vms_diff = signed_delta(snapshot.vms, state.previous_vms);
         state.previous_rss = snapshot.rss;
         state.previous_vms = snapshot.vms;
 
@@ -112,25 +122,27 @@ pub async fn collect_process_metrics(
             continue;
         }
 
-        let cpu_user_utilization = cpu_user_time_increase / (elapsed * parallelism as f64);
-        let cpu_system_utilization = cpu_system_time_increase / (elapsed * parallelism as f64);
+        let cpu_user_utilization = cpu_user_time_increase / (elapsed * usize_to_f64(parallelism));
+        let cpu_system_utilization =
+            cpu_system_time_increase / (elapsed * usize_to_f64(parallelism));
 
         emit_metrics(
             &event_sink,
-            cpu_user_time_increase,
-            cpu_system_time_increase,
-            cpu_user_utilization,
-            cpu_system_utilization,
-            rss_diff,
-            vms_diff,
-            fd_increase,
+            &MetricDeltas {
+                cpu_user_time_increase,
+                cpu_system_time_increase,
+                cpu_user_utilization,
+                cpu_system_utilization,
+                rss_diff,
+                vms_diff,
+                fd_increase,
+            },
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_metrics(
-    event_sink: &CompositeEventSink,
+/// Values computed for one collection interval.
+struct MetricDeltas {
     cpu_user_time_increase: f64,
     cpu_system_time_increase: f64,
     cpu_user_utilization: f64,
@@ -138,7 +150,18 @@ fn emit_metrics(
     rss_diff: i64,
     vms_diff: i64,
     fd_increase: i64,
-) {
+}
+
+fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
+    let &MetricDeltas {
+        cpu_user_time_increase,
+        cpu_system_time_increase,
+        cpu_user_utilization,
+        cpu_system_utilization,
+        rss_diff,
+        vms_diff,
+        fd_increase,
+    } = deltas;
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.cpu.time",
         attributes: vec![("cpu.mode", MetricAttributeValue::String("user".to_string()))],

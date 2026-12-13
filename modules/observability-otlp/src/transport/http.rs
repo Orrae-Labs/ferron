@@ -23,7 +23,7 @@ const USER_AGENT: &str = concat!("Ferron/", env!("CARGO_PKG_VERSION"));
 
 /// Gzip-compress a fully buffered request body.
 #[inline]
-fn gzip_compress(body: &[u8]) -> Bytes {
+fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {
     use std::io::Write;
 
     use flate2::write::GzEncoder;
@@ -33,13 +33,10 @@ fn gzip_compress(body: &[u8]) -> Bytes {
     // and `async-compression` would be useful for streams, but redundant for buffered data,
     // so use `flate2` directly.
     let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
-    encoder
-        .write_all(body)
-        .expect("writing into a Vec must not fail");
-    encoder
-        .finish()
-        .expect("gzip compression must not fail")
-        .into()
+    // Writing into a `Vec` does not fail, so neither call returns an error
+    // in practice.
+    encoder.write_all(body)?;
+    Ok(encoder.finish()?.into())
 }
 
 /// HTTP statuses that are retryable per the OTLP specification.
@@ -63,6 +60,11 @@ pub struct HttpSignal {
 
 impl HttpSignal {
     /// Build an HTTP transport for one signal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the TLS client configuration cannot be built or
+    /// `authorization` is not a valid header value.
     #[inline]
     pub fn new(
         _kind: SignalKind,
@@ -147,7 +149,7 @@ impl HttpSignal {
     where
         Req: Message + Default + serde::Serialize,
         Resp: Message + Default + serde::de::DeserializeOwned,
-        F: Fn(&Resp) -> (u64, String),
+        F: Fn(&Resp) -> (u64, String) + Sync,
     {
         let body = match self.encode(request) {
             Ok(body) => body,
@@ -168,7 +170,7 @@ impl HttpSignal {
     /// Encode the request body: OTLP JSON (pbjson + hex-ID handling) or
     /// binary protobuf, optionally gzip-compressed.
     #[inline]
-    fn encode<T>(&self, request: &T) -> Result<Bytes, serde_json::Error>
+    fn encode<T>(&self, request: &T) -> Result<Bytes, Box<dyn Error + Send + Sync>>
     where
         T: serde::Serialize + Message + Default,
     {
@@ -178,14 +180,14 @@ impl HttpSignal {
             request.encode_to_vec()
         };
         if self.gzip {
-            Ok(gzip_compress(&body))
+            Ok(gzip_compress(&body)?)
         } else {
             Ok(body.into())
         }
     }
 
     #[inline]
-    fn content_type(&self) -> &'static str {
+    const fn content_type(&self) -> &'static str {
         if self.json {
             CONTENT_TYPE_JSON
         } else {
@@ -199,7 +201,7 @@ impl HttpSignal {
     async fn single_attempt<Resp, F>(&self, body: &Bytes, extract_rejected: &F) -> ExportResult
     where
         Resp: Message + Default + serde::de::DeserializeOwned,
-        F: Fn(&Resp) -> (u64, String),
+        F: Fn(&Resp) -> (u64, String) + Sync,
     {
         let mut request = match hyper::Request::builder()
             .method(http::Method::POST)
@@ -305,10 +307,16 @@ fn partial_success_count<T>(partial: Option<&T>) -> (u64, String)
 where
     T: PartialSuccess,
 {
-    match partial {
-        Some(partial) => (partial.rejected() as u64, partial.message().to_string()),
-        None => (0, String::new()),
-    }
+    partial.map_or_else(
+        || (0, String::new()),
+        // A negative count is invalid; it counts as nothing rejected.
+        |partial| {
+            (
+                u64::try_from(partial.rejected()).unwrap_or(0),
+                partial.message().to_string(),
+            )
+        },
+    )
 }
 
 /// Accessors for the generated `Export*PartialSuccess` messages.
@@ -374,7 +382,7 @@ fn parse_retry_after(headers: &http::HeaderMap) -> Option<Duration> {
 mod tests {
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
@@ -425,7 +433,7 @@ mod tests {
                     },
                 );
                 tokio::spawn(async move {
-                    let _ = hyper::server::conn::http1::Builder::new()
+                    let _connection_result = hyper::server::conn::http1::Builder::new()
                         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
                         .await;
                 });
@@ -477,21 +485,23 @@ mod tests {
 
     #[tokio::test]
     async fn http_protobuf_traces_roundtrip_with_content_type() {
-        let captured = Arc::new(Mutex::new(None::<CapturedRequest>));
+        let (captured_tx, captured_rx) = std::sync::mpsc::channel::<CapturedRequest>();
         let handler = {
-            let captured = captured.clone();
+            let captured_tx = captured_tx.clone();
             move |req: http::Request<Bytes>| {
-                *captured.lock().unwrap() = Some(CapturedRequest {
-                    content_type: req
-                        .headers()
-                        .get(http::header::CONTENT_TYPE)
-                        .map(|v| v.to_str().unwrap().to_string()),
-                    authorization: req
-                        .headers()
-                        .get(http::header::AUTHORIZATION)
-                        .map(|v| v.to_str().unwrap().to_string()),
-                    body: req.into_body(),
-                });
+                captured_tx
+                    .send(CapturedRequest {
+                        content_type: req
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        authorization: req
+                            .headers()
+                            .get(http::header::AUTHORIZATION)
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        body: req.into_body(),
+                    })
+                    .unwrap();
                 http::Response::builder()
                     .status(StatusCode::OK)
                     .body(Full::new(Bytes::new()))
@@ -513,7 +523,7 @@ mod tests {
         let result = signal.export_traces(&request, &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
-        let captured = captured.lock().unwrap().take().unwrap();
+        let captured = captured_rx.try_recv().unwrap();
         assert_eq!(
             captured.content_type.as_deref(),
             Some(CONTENT_TYPE_PROTOBUF)
@@ -527,21 +537,23 @@ mod tests {
     async fn http_gzip_compresses_body_and_sets_content_encoding() {
         use std::io::Read;
 
-        let captured = Arc::new(Mutex::new(None::<CapturedRequest>));
+        let (captured_tx, captured_rx) = std::sync::mpsc::channel::<CapturedRequest>();
         let handler = {
-            let captured = captured.clone();
+            let captured_tx = captured_tx.clone();
             move |req: http::Request<Bytes>| {
-                *captured.lock().unwrap() = Some(CapturedRequest {
-                    content_type: req
-                        .headers()
-                        .get(http::header::CONTENT_TYPE)
-                        .map(|v| v.to_str().unwrap().to_string()),
-                    authorization: req
-                        .headers()
-                        .get(http::header::CONTENT_ENCODING)
-                        .map(|v| v.to_str().unwrap().to_string()),
-                    body: req.into_body(),
-                });
+                captured_tx
+                    .send(CapturedRequest {
+                        content_type: req
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        authorization: req
+                            .headers()
+                            .get(http::header::CONTENT_ENCODING)
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        body: req.into_body(),
+                    })
+                    .unwrap();
                 http::Response::builder()
                     .status(StatusCode::OK)
                     .body(Full::new(Bytes::new()))
@@ -563,30 +575,32 @@ mod tests {
         let result = signal.export_traces(&request, &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
-        let captured = captured.lock().unwrap().take().unwrap();
+        let captured = captured_rx.try_recv().unwrap();
         assert_eq!(captured.authorization.as_deref(), Some("gzip"));
         assert_eq!(&captured.body[..2], &[0x1F, 0x8B], "gzip magic bytes");
-        let mut decoder = flate2::read::GzDecoder::new(captured.body.as_ref());
-        let mut decoded = Vec::new();
-        decoder.read_to_end(&mut decoded).unwrap();
-        let decoded = ExportTraceServiceRequest::decode(decoded.as_ref()).unwrap();
+        let mut gzip_reader = flate2::read::GzDecoder::new(captured.body.as_ref());
+        let mut decompressed = Vec::new();
+        gzip_reader.read_to_end(&mut decompressed).unwrap();
+        let decoded = ExportTraceServiceRequest::decode(decompressed.as_ref()).unwrap();
         assert_eq!(decoded, request);
     }
 
     #[tokio::test]
     async fn http_json_roundtrip_with_hex_ids_and_partial_success() {
-        let captured = Arc::new(Mutex::new(None::<CapturedRequest>));
+        let (captured_tx, captured_rx) = std::sync::mpsc::channel::<CapturedRequest>();
         let handler = {
-            let captured = captured.clone();
+            let captured_tx = captured_tx.clone();
             move |req: http::Request<Bytes>| {
-                *captured.lock().unwrap() = Some(CapturedRequest {
-                    content_type: req
-                        .headers()
-                        .get(http::header::CONTENT_TYPE)
-                        .map(|v| v.to_str().unwrap().to_string()),
-                    authorization: None,
-                    body: req.into_body(),
-                });
+                captured_tx
+                    .send(CapturedRequest {
+                        content_type: req
+                            .headers()
+                            .get(http::header::CONTENT_TYPE)
+                            .map(|v| v.to_str().unwrap().to_string()),
+                        authorization: None,
+                        body: req.into_body(),
+                    })
+                    .unwrap();
                 http::Response::builder()
                     .status(StatusCode::OK)
                     .body(Full::new(Bytes::from_static(
@@ -617,7 +631,7 @@ mod tests {
                 message: "nope".to_string()
             }
         );
-        let captured = captured.lock().unwrap().take().unwrap();
+        let captured = captured_rx.try_recv().unwrap();
         assert_eq!(captured.content_type.as_deref(), Some(CONTENT_TYPE_JSON));
         let json: serde_json::Value = serde_json::from_slice(&captured.body).unwrap();
         // OTLP JSON deviations: hex IDs and integer enums.

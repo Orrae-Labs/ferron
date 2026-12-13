@@ -80,7 +80,7 @@ impl GrpcSignalClient {
 
 /// Adds the configured `authorization` metadata value to every gRPC request.
 #[derive(Debug, Clone)]
-pub struct AuthInterceptor(pub Option<MetadataValue<tonic::metadata::Ascii>>);
+struct AuthInterceptor(pub Option<MetadataValue<tonic::metadata::Ascii>>);
 
 impl tonic::service::Interceptor for AuthInterceptor {
     #[inline]
@@ -99,6 +99,12 @@ impl tonic::service::Interceptor for AuthInterceptor {
 
 impl GrpcSignal {
     /// Connect to the OTLP receiver over gRPC for one signal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the endpoint is not a valid URI, the TLS client
+    /// configuration cannot be built, or `authorization` is not a valid ASCII
+    /// metadata value.
     #[inline]
     pub fn new(
         kind: SignalKind,
@@ -109,7 +115,7 @@ impl GrpcSignal {
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let channel = build_tonic_channel(endpoint, no_verify)?;
         let authorization = authorization
-            .map(|value| value.parse::<MetadataValue<tonic::metadata::Ascii>>())
+            .map(str::parse::<MetadataValue<tonic::metadata::Ascii>>)
             .transpose()?;
         let interceptor = AuthInterceptor(authorization);
         let client = match kind {
@@ -149,13 +155,13 @@ impl GrpcSignal {
                 Ok(response) => match response.into_inner().partial_success {
                     Some(partial) if partial.rejected_log_records > 0 => {
                         ExportResult::PartialSuccess {
-                            rejected: partial.rejected_log_records as u64,
+                            rejected: partial.rejected_log_records.unsigned_abs(),
                             message: partial.error_message,
                         }
                     }
                     _ => ExportResult::Success,
                 },
-                Err(status) => failure_from_status(status),
+                Err(status) => failure_from_status(&status),
             }
         })
         .await
@@ -181,13 +187,13 @@ impl GrpcSignal {
                 Ok(response) => match response.into_inner().partial_success {
                     Some(partial) if partial.rejected_data_points > 0 => {
                         ExportResult::PartialSuccess {
-                            rejected: partial.rejected_data_points as u64,
+                            rejected: partial.rejected_data_points.unsigned_abs(),
                             message: partial.error_message,
                         }
                     }
                     _ => ExportResult::Success,
                 },
-                Err(status) => failure_from_status(status),
+                Err(status) => failure_from_status(&status),
             }
         })
         .await
@@ -212,12 +218,12 @@ impl GrpcSignal {
             match client.export(request.clone()).await {
                 Ok(response) => match response.into_inner().partial_success {
                     Some(partial) if partial.rejected_spans > 0 => ExportResult::PartialSuccess {
-                        rejected: partial.rejected_spans as u64,
+                        rejected: partial.rejected_spans.unsigned_abs(),
                         message: partial.error_message,
                     },
                     _ => ExportResult::Success,
                 },
-                Err(status) => failure_from_status(status),
+                Err(status) => failure_from_status(&status),
             }
         })
         .await
@@ -229,7 +235,7 @@ impl GrpcSignal {
 /// only when the status carries a `google.rpc.RetryInfo` detail; its
 /// `retry_delay` is surfaced as the retry hint.
 #[inline]
-fn failure_from_status(status: tonic::Status) -> ExportResult {
+fn failure_from_status(status: &tonic::Status) -> ExportResult {
     let (retryable, retry_after) = match status.code() {
         tonic::Code::Cancelled
         | tonic::Code::DeadlineExceeded
@@ -238,10 +244,20 @@ fn failure_from_status(status: tonic::Status) -> ExportResult {
         | tonic::Code::Unavailable
         | tonic::Code::DataLoss => (true, None),
         tonic::Code::ResourceExhausted => match decode_retry_info(status.details()) {
-            Some(retry_delay) => (true, retry_delay),
-            None => (false, None),
+            RetryInfoDetail::Absent => (false, None),
+            RetryInfoDetail::NoDelay => (true, None),
+            RetryInfoDetail::Delay(delay) => (true, Some(delay)),
         },
-        _ => (false, None),
+        tonic::Code::Ok
+        | tonic::Code::Unknown
+        | tonic::Code::InvalidArgument
+        | tonic::Code::NotFound
+        | tonic::Code::AlreadyExists
+        | tonic::Code::PermissionDenied
+        | tonic::Code::FailedPrecondition
+        | tonic::Code::Unimplemented
+        | tonic::Code::Internal
+        | tonic::Code::Unauthenticated => (false, None),
     };
     ExportResult::Failure {
         retryable,
@@ -250,24 +266,42 @@ fn failure_from_status(status: tonic::Status) -> ExportResult {
     }
 }
 
+/// What a status' `google.rpc.RetryInfo` detail says about retrying.
+enum RetryInfoDetail {
+    /// No (decodable) `RetryInfo` detail.
+    Absent,
+    /// A `RetryInfo` detail without a positive delay.
+    NoDelay,
+    /// A `RetryInfo` detail with this delay.
+    Delay(Duration),
+}
+
 /// Decode `google.rpc.RetryInfo` from the `grpc-status-details-bin` value
-/// (a serialized `google.rpc.Status`). Returns `Some(retry_delay)` when a
-/// `RetryInfo` detail is present (the delay is `None` if the server did not
-/// specify one), or `None` when no `RetryInfo` is present.
+/// (a serialized `google.rpc.Status`).
 #[inline]
-fn decode_retry_info(details: &[u8]) -> Option<Option<Duration>> {
-    let status = rpc::Status::decode(details).ok()?;
-    for detail in status.details {
-        if detail.type_url.ends_with("google.rpc.RetryInfo") {
-            let info = rpc::RetryInfo::decode(detail.value.as_slice()).ok()?;
-            let delay = info
-                .retry_delay
-                .filter(|d| d.seconds > 0 || d.nanos > 0)
-                .map(|d| Duration::new(d.seconds.max(0) as u64, d.nanos.max(0) as u32));
-            return Some(delay);
-        }
-    }
-    None
+fn decode_retry_info(details: &[u8]) -> RetryInfoDetail {
+    let Ok(status) = rpc::Status::decode(details) else {
+        return RetryInfoDetail::Absent;
+    };
+    let Some(detail) = status
+        .details
+        .into_iter()
+        .find(|detail| detail.type_url.ends_with("google.rpc.RetryInfo"))
+    else {
+        return RetryInfoDetail::Absent;
+    };
+    let Ok(info) = rpc::RetryInfo::decode(detail.value.as_slice()) else {
+        return RetryInfoDetail::Absent;
+    };
+    info.retry_delay
+        .filter(|d| d.seconds > 0 || d.nanos > 0)
+        // Negative parts count as zero.
+        .map_or(RetryInfoDetail::NoDelay, |d| {
+            RetryInfoDetail::Delay(Duration::new(
+                u64::try_from(d.seconds).unwrap_or(0),
+                u32::try_from(d.nanos).unwrap_or(0),
+            ))
+        })
 }
 
 /// Minimal `google.rpc` / `google.protobuf` types needed to decode
@@ -275,7 +309,7 @@ fn decode_retry_info(details: &[u8]) -> Option<Option<Duration>> {
 /// subset does not include these, so they are hand-written with prost derives.
 mod rpc {
     #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Status {
+    pub(super) struct Status {
         #[prost(int32, tag = "1")]
         pub code: i32,
         #[prost(string, tag = "2")]
@@ -285,7 +319,7 @@ mod rpc {
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Any {
+    pub(super) struct Any {
         #[prost(string, tag = "1")]
         pub type_url: String,
         #[prost(bytes = "vec", tag = "2")]
@@ -293,7 +327,7 @@ mod rpc {
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct Duration {
+    pub(super) struct Duration {
         #[prost(int64, tag = "1")]
         pub seconds: i64,
         #[prost(int32, tag = "2")]
@@ -301,7 +335,7 @@ mod rpc {
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
-    pub struct RetryInfo {
+    pub(super) struct RetryInfo {
         #[prost(message, optional, tag = "1")]
         pub retry_delay: Option<Duration>,
     }
@@ -424,8 +458,8 @@ mod tests {
     #[inline]
     fn status_with_retry_info(retry_delay: Option<Duration>) -> Vec<u8> {
         let retry_delay = retry_delay.map(|delay| rpc::Duration {
-            seconds: delay.as_secs() as i64,
-            nanos: delay.subsec_nanos() as i32,
+            seconds: i64::try_from(delay.as_secs()).unwrap(),
+            nanos: i32::try_from(delay.subsec_nanos()).unwrap(),
         });
         let detail = rpc::Any {
             type_url: "type.googleapis.com/google.rpc.RetryInfo".to_string(),

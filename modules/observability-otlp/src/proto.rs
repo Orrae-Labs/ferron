@@ -1,7 +1,3 @@
-#![allow(rustdoc::invalid_html_tags)]
-#![allow(clippy::all)]
-#![allow(dead_code)]
-
 pub mod opentelemetry {
     pub mod proto {
         pub mod common {
