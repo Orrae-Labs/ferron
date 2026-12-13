@@ -81,16 +81,16 @@ mod tests {
         let registry = Registry::new();
 
         if local_available {
-            registry.register_provider::<TlsContext<'static>, _>(|| {
+            registry.register_provider::<TlsContext, _>(|| {
                 use ferron_core::providers::Provider;
                 struct MockLocalProvider;
-                impl Provider<TlsContext<'static>> for MockLocalProvider {
+                impl Provider<TlsContext> for MockLocalProvider {
                     fn name(&self) -> &'static str {
                         "local"
                     }
                     fn execute(
                         &self,
-                        _ctx: &mut TlsContext<'static>,
+                        _ctx: &mut TlsContext,
                     ) -> Result<(), Box<dyn std::error::Error>> {
                         Ok(())
                     }
@@ -100,16 +100,16 @@ mod tests {
         }
 
         if acme_available {
-            registry.register_provider::<TlsContext<'static>, _>(|| {
+            registry.register_provider::<TlsContext, _>(|| {
                 use ferron_core::providers::Provider;
                 struct MockAcmeProvider;
-                impl Provider<TlsContext<'static>> for MockAcmeProvider {
+                impl Provider<TlsContext> for MockAcmeProvider {
                     fn name(&self) -> &'static str {
                         "acme"
                     }
                     fn execute(
                         &self,
-                        _ctx: &mut TlsContext<'static>,
+                        _ctx: &mut TlsContext,
                     ) -> Result<(), Box<dyn std::error::Error>> {
                         Ok(())
                     }

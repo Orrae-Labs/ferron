@@ -75,7 +75,7 @@ impl TlsLocalProvider {
     }
 }
 
-impl Provider<TlsContext<'_>> for TlsLocalProvider {
+impl Provider<TlsContext> for TlsLocalProvider {
     fn name(&self) -> &'static str {
         "local"
     }
@@ -83,7 +83,7 @@ impl Provider<TlsContext<'_>> for TlsLocalProvider {
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
         // Parse TLS configuration from the config block
         // We reuse the standard TlsServerConfig for crypto/mTLS settings
-        let tls_config = TlsServerConfig::from_config(ctx.config);
+        let tls_config = TlsServerConfig::from_config(&ctx.config);
 
         // Provision the local certificate (CA + leaf)
         let certified_key = provision_local_cert(&self.cache, &ctx.domain, event_sink().as_ref())?;
@@ -91,7 +91,7 @@ impl Provider<TlsContext<'_>> for TlsLocalProvider {
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
+        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
 
         // Install the certificate via a custom resolver since we have a CertifiedKey
         let mut config_with_tickets =

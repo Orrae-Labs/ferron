@@ -20,7 +20,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 /// [`TlsManualProvider::execute`].
 static EVENT_SINK: OnceLock<Arc<CompositeEventSink>> = OnceLock::new();
 
-fn resolve_host(ctx: &TlsContext<'_>) -> String {
+fn resolve_host(ctx: &TlsContext) -> String {
     ctx.domain
         .host
         .clone()
@@ -42,18 +42,18 @@ impl TlsResolver for TlsManualResolver {
 
 pub struct TlsManualProvider;
 
-impl Provider<TlsContext<'_>> for TlsManualProvider {
+impl Provider<TlsContext> for TlsManualProvider {
     fn name(&self) -> &'static str {
         "manual"
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(ctx.config);
+        let tls_config = TlsServerConfig::from_config(&ctx.config);
 
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
+        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
 
         let certs = load_certs(&tls_config.cert_path.ok_or_else(|| {
             std::io::Error::new(

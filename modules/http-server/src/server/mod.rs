@@ -1055,22 +1055,8 @@ impl BasicHttpModule {
             )
         })?;
 
-        // SAFETY: `TlsContext` must be `'static` for the provider registry, but
-        // `children` lives until the end of this function, after the provider
-        // has run and `tls_resolver_ctx` is gone. The TLS providers read the
-        // block while they run and keep owned copies of what they need, so the
-        // reference does not outlive `children`.
-        #[expect(
-            unsafe_code,
-            reason = "the provider registry requires `TlsContext<'static>`; changing that is a change to ferron-tls and ferron-core"
-        )]
-        let config: &'static ServerConfigurationBlock = unsafe {
-            std::mem::transmute::<&ServerConfigurationBlock, &'static ServerConfigurationBlock>(
-                &children,
-            )
-        };
         let mut tls_resolver_ctx = TlsContext {
-            config,
+            config: children.clone(),
             alpn: {
                 let alpn_protocols = host_tls.http_connection_options.alpn_protocols();
                 (!alpn_protocols.is_empty()).then_some(alpn_protocols)

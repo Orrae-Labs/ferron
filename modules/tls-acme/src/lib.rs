@@ -300,7 +300,7 @@ fn get_or_init_task_state() -> Arc<AcmeTaskState> {
 /// Implements `Provider<TlsContext>` to handle `tls { provider acme; ... }` blocks.
 pub struct TlsAcmeProvider;
 
-impl Provider<TlsContext<'_>> for TlsAcmeProvider {
+impl Provider<TlsContext> for TlsAcmeProvider {
     fn name(&self) -> &'static str {
         "acme"
     }
@@ -315,13 +315,13 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
         let port: u16 = ctx.port;
 
         // Resolve DNS client from nested dns { } block if present
-        let dns_client = resolve_dns_client_from_config(ctx.config)?;
+        let dns_client = resolve_dns_client_from_config(&ctx.config)?;
 
         let task_state = get_or_init_task_state();
         let generation = task_state.staging_generation();
 
         let acme_result = parse_acme_config(
-            ctx.config,
+            &ctx.config,
             &domain,
             port,
             shared_handles(&task_state, &generation),
@@ -329,7 +329,7 @@ impl Provider<TlsContext<'_>> for TlsAcmeProvider {
         )
         .map_err(|e| format!("Failed to parse ACME config: {e}"))?;
 
-        let tls_config = ferron_tls::config::TlsServerConfig::from_config(ctx.config);
+        let tls_config = ferron_tls::config::TlsServerConfig::from_config(&ctx.config);
         let tls_config_builder = ferron_tls::builder::build_server_config_builder(
             &tls_config.crypto,
             &tls_config.client_auth,
@@ -421,14 +421,14 @@ fn shared_handles(
 }
 
 /// Reads the ALPN, OCSP and session ticket settings for this listener.
-fn serving_options(ctx: &TlsContext<'_>) -> TlsServingOptions {
-    let ocsp_config = ferron_tls::config::OcspConfig::from_config(ctx.config);
+fn serving_options(ctx: &TlsContext) -> TlsServingOptions {
+    let ocsp_config = ferron_tls::config::OcspConfig::from_config(&ctx.config);
     let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
     TlsServingOptions {
         alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
         ocsp_config,
         ocsp_handle,
-        ticketer: ferron_tls::builder::build_ticketer(ctx.config),
+        ticketer: ferron_tls::builder::build_ticketer(&ctx.config),
     }
 }
 
@@ -1039,7 +1039,7 @@ pub struct TlsAcmeModuleLoader;
 
 impl ModuleLoader for TlsAcmeModuleLoader {
     fn register_providers(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_provider::<TlsContext<'_>, _>(|| Arc::new(TlsAcmeProvider))
+        registry.with_provider::<TlsContext, _>(|| Arc::new(TlsAcmeProvider))
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {

@@ -140,20 +140,20 @@ pub struct TlsHttpProvider {
     tx: async_channel::Sender<TlsHttpTaskData>,
 }
 
-impl Provider<TlsContext<'_>> for TlsHttpProvider {
+impl Provider<TlsContext> for TlsHttpProvider {
     fn name(&self) -> &'static str {
         "http"
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        let tls_config = TlsServerConfig::from_config(ctx.config);
-        let http_config = TlsHttpConfig::from_config(ctx.config)
+        let tls_config = TlsServerConfig::from_config(&ctx.config);
+        let http_config = TlsHttpConfig::from_config(&ctx.config)
             .map_err(|e| std::io::Error::other(format!("Invalid `tls-http` configuration: {e}")))?;
 
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
-        let ticketer = ferron_tls::builder::build_ticketer(ctx.config);
+        let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
         let error_message = Arc::new(parking_lot::RwLock::new(None));
 
         let host = ctx

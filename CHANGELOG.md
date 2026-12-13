@@ -35,6 +35,7 @@
 #### Module API
 
 - **`DnsContext` owns its configuration block**: `ferron_dns::DnsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. DNS providers implement `Provider<DnsContext>`. This removes an unsafe `'static` cast in the ACME module.
+- **`TlsContext` owns its configuration block**: `ferron_tls::TlsContext` no longer has a lifetime parameter, and `config` is a `ServerConfigurationBlock` instead of a reference. TLS providers implement `Provider<TlsContext>`. This removes an unsafe `'static` transmute in the HTTP server module.
 
 ### Fixed
 

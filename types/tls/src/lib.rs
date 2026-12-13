@@ -54,9 +54,9 @@ pub struct TlsConnectionParams {
 /// A TLS provider reads the configuration block, ALPN protocols, host
 /// filters, and port to produce a [`TlsResolver`] that rustls calls
 /// during each TLS handshake.
-pub struct TlsContext<'a> {
+pub struct TlsContext {
     /// The server configuration block for the TLS provider.
-    pub config: &'a ServerConfigurationBlock,
+    pub config: ServerConfigurationBlock,
     /// ALPN protocol negotiation values (e.g. `["h2", "http/1.1"]`).
     pub alpn: Option<Vec<Vec<u8>>>,
     /// Host filter rules for this TLS configuration.
