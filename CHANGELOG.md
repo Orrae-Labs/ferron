@@ -86,6 +86,10 @@
 
 - **No map lock held while checking a password**: `basic_auth` kept a lock on its shared brute-force engine map while it verified the password. A slow password hash could then block another request on the same thread that needed the same part of the map.
 
+#### Observability
+
+- **`max_distinct` with no value no longer crashes validation**: in a Prometheus or StatsD `baggage` key, `max_distinct` without an argument made `ferron validate` and startup panic with an index out of bounds error. It now reports "expected exactly 1 argument".
+
 ## Ferron 3.0.0-rc.11
 
 **Released in November 8, 2026**
