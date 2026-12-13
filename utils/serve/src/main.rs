@@ -118,7 +118,7 @@ pub fn generate_config(cli: &Cli) -> String {
         config.push_str("  index");
         for idx in &cli.index {
             config.push_str(" \"");
-            config.push_str(&idx.replace('"', "\\\""));
+            config.push_str(&escape_backslash_and_quote(idx));
             config.push('"');
         }
         config.push('\n');
@@ -211,6 +211,15 @@ mod tests {
 
     fn cli(args: &[&str]) -> Cli {
         Cli::parse_from(std::iter::once("ferron-serve").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn index_names_escape_backslashes_and_quotes() {
+        let config = generate_config(&cli(&["-i", "a\\b.html", "q\"x.html"]));
+        assert!(
+            config.contains("  index \"a\\\\b.html\" \"q\\\"x.html\"\n"),
+            "{config}"
+        );
     }
 
     #[test]

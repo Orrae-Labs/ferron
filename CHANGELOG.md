@@ -135,6 +135,7 @@
 #### CLI utilities
 
 - **`ferron-serve --disable-brute-protection` starts**: the option wrote `brute_force_protection { enabled false }`, which fails configuration validation, so the server did not start. It now writes `brute_force_protection false`.
+- **`ferron-serve` index names with backslashes**: a `\` in an `--index` name was written to the generated configuration unescaped, which changed the name or broke the string. It is now escaped.
 
 ## Ferron 3.0.0-rc.11
 
