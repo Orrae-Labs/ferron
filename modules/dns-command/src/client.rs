@@ -10,13 +10,17 @@ use ferron_dns::{DnsClient, DnsProviderError, DnsRecord, DnsRecordType};
 /// The program is run directly (no shell). Record details are passed through
 /// environment variables. The program must exit with status `0` to signal
 /// success.
-pub struct CommandDnsClient {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CommandDnsClient {
     program: String,
     min_ttl: u32,
 }
 
 impl CommandDnsClient {
-    pub fn new(program: String, min_ttl: u32) -> Self {
+    pub(crate) const fn new(program: String, min_ttl: u32) -> Self {
         Self { program, min_ttl }
     }
 
@@ -59,8 +63,7 @@ impl CommandDnsClient {
                 self.program,
                 output
                     .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signal".to_string())
+                    .map_or_else(|| "signal".to_string(), |c| c.to_string())
             )))
         }
     }
@@ -94,6 +97,7 @@ impl DnsClient for CommandDnsClient {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 
@@ -107,7 +111,6 @@ mod tests {
     /// held open for writing would be inherited by a child another test thread
     /// forks at that moment, and until that child execs, running the script
     /// fails with `ETXTBSY` ("Text file busy").
-    #[cfg(unix)]
     fn write_script(body: &str) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sh");
@@ -127,7 +130,6 @@ mod tests {
         (dir, program)
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn update_record_passes_env_and_succeeds() {
         let dir = tempfile::tempdir().unwrap();
@@ -152,10 +154,8 @@ mod tests {
             contents.trim(),
             "add|_acme-challenge.example.com|TXT|token-value|120"
         );
-        let _ = std::fs::remove_file(&log);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn delete_record_omits_value_and_ttl() {
         let dir = tempfile::tempdir().unwrap();
@@ -173,10 +173,8 @@ mod tests {
 
         let contents = std::fs::read_to_string(&log).unwrap();
         assert_eq!(contents.trim(), "delete|TXT||");
-        let _ = std::fs::remove_file(&log);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn non_zero_exit_is_an_error() {
         let (_script_dir, script) = write_script("exit 3");

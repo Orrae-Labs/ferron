@@ -5,6 +5,8 @@
 //! exit with status `0` to signal success. This lets operators delegate DNS
 //! updates to any DNS server or automation that Ferron does not support natively.
 
+#![forbid(unsafe_code)]
+
 mod client;
 
 use std::collections::HashMap;
@@ -42,7 +44,7 @@ impl ModuleLoader for CommandDnsModuleLoader {
 struct CommandDnsProvider;
 
 impl Provider<DnsContext<'static>> for CommandDnsProvider {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "command"
     }
 
@@ -58,9 +60,8 @@ impl Provider<DnsContext<'static>> for CommandDnsProvider {
         let min_ttl = ctx
             .config
             .get_value("min_ttl")
-            .and_then(|v| v.as_number())
-            .filter(|v| *v >= 0)
-            .map(|v| v as u32)
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+            .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(60);
 
         ctx.client = Some(Arc::new(client::CommandDnsClient::new(program, min_ttl)));

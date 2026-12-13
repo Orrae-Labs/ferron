@@ -9,7 +9,7 @@ use ferron_dns::DnsContext;
 use crate::client::DnsStalwartClient;
 use crate::providers::util::required_string;
 
-pub struct Rfc2136DnsProvider;
+pub(super) struct Rfc2136DnsProvider;
 
 impl Provider<DnsContext<'static>> for Rfc2136DnsProvider {
     fn name(&self) -> &'static str {
@@ -25,7 +25,7 @@ impl Provider<DnsContext<'static>> for Rfc2136DnsProvider {
         let resolve = |scheme: &str| -> Result<_, anyhow::Error> {
             let host = url
                 .authority()
-                .map(|a| a.as_str())
+                .map(hyper::http::uri::Authority::as_str)
                 .ok_or_else(|| anyhow::anyhow!("Missing RFC 2136 server address hostname"))?;
             let addr = host
                 .to_socket_addrs()
@@ -39,7 +39,7 @@ impl Provider<DnsContext<'static>> for Rfc2136DnsProvider {
             }
         };
 
-        let addr = match url.scheme().map(|s| s.as_str()) {
+        let addr = match url.scheme().map(hyper::http::uri::Scheme::as_str) {
             Some(s @ ("tcp" | "udp")) => resolve(s)?,
             _ => Err(anyhow::anyhow!("Invalid RFC 2136 server address scheme"))?,
         };

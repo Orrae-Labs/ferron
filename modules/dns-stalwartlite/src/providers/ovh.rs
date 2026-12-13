@@ -8,7 +8,7 @@ use ferron_dns::DnsContext;
 use crate::client::DnsStalwartClient;
 use crate::providers::util::required_string;
 
-pub struct OvhDnsProvider;
+pub(super) struct OvhDnsProvider;
 
 impl Provider<DnsContext<'static>> for OvhDnsProvider {
     fn name(&self) -> &'static str {

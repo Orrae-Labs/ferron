@@ -7,7 +7,7 @@ use ferron_dns::DnsContext;
 use crate::client::DnsStalwartClient;
 use crate::providers::util::required_string;
 
-pub struct PorkbunDnsProvider;
+pub(super) struct PorkbunDnsProvider;
 
 impl Provider<DnsContext<'static>> for PorkbunDnsProvider {
     fn name(&self) -> &'static str {

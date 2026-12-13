@@ -8,7 +8,7 @@ use ferron_dns::DnsContext;
 use crate::client::DnsStalwartClient;
 use crate::providers::util::{opt_bool, opt_string, required_string};
 
-pub struct Route53DnsProvider;
+pub(super) struct Route53DnsProvider;
 
 impl Provider<DnsContext<'static>> for Route53DnsProvider {
     fn name(&self) -> &'static str {

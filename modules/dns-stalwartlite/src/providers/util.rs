@@ -2,27 +2,33 @@ use std::collections::HashMap;
 
 use ferron_dns::DnsContext;
 
-pub fn required_string(ctx: &DnsContext, key: &str, provider: &str) -> anyhow::Result<String> {
+pub(super) fn required_string(
+    ctx: &DnsContext,
+    key: &str,
+    provider: &str,
+) -> anyhow::Result<String> {
     ctx.config
         .get_value(key)
         .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
         .ok_or_else(|| anyhow::anyhow!("Missing or invalid `{key}` for '{provider}' DNS provider"))
 }
 
-pub fn opt_string(ctx: &DnsContext, key: &str) -> Option<String> {
+pub(super) fn opt_string(ctx: &DnsContext, key: &str) -> Option<String> {
     ctx.config
         .get_value(key)
         .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
 }
 
-pub fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
-    ctx.config.get_value(key).and_then(|v| v.as_boolean())
+pub(super) fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
+    ctx.config
+        .get_value(key)
+        .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
 }
 
 #[macro_export]
 macro_rules! dns_provider {
     ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr) => {
-        pub struct $struct;
+        pub(super) struct $struct;
 
         impl ::ferron_core::providers::Provider<::ferron_dns::DnsContext<'static>> for $struct {
             fn name(&self) -> &'static str {

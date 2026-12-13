@@ -7,7 +7,11 @@ use ferron_core::config::{
     ServerConfigurationValue,
 };
 
-pub struct DnsStalwartConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct DnsStalwartConfigurationValidator;
 
 impl ConfigurationValidator for DnsStalwartConfigurationValidator {
     fn validate_block(
@@ -36,16 +40,10 @@ fn validate_provider(
 
     match provider {
         // Simple single-credential providers
-        "bunny" => {
+        "bunny" | "cloudflare" => {
             req_str(config, ctx, provider, "api_key")?;
         }
-        "cloudflare" => {
-            req_str(config, ctx, provider, "api_key")?;
-        }
-        "desec" => {
-            req_str(config, ctx, provider, "auth_token")?;
-        }
-        "digitalocean" => {
+        "desec" | "digitalocean" => {
             req_str(config, ctx, provider, "auth_token")?;
         }
 
@@ -135,7 +133,7 @@ fn validate_provider(
     Ok(())
 }
 
-/// Validate that a required string directive is present and is a String or InterpolatedString.
+/// Validate that a required string directive is present and is a String or `InterpolatedString`.
 fn req_str(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -144,8 +142,10 @@ fn req_str(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     ctx.used_directives.insert(key.to_string());
     match config.get_value(key) {
-        Some(ServerConfigurationValue::String(_, _))
-        | Some(ServerConfigurationValue::InterpolatedString(_, _)) => Ok(()),
+        Some(
+            ServerConfigurationValue::String(_, _)
+            | ServerConfigurationValue::InterpolatedString(_, _),
+        ) => Ok(()),
         _ => Err(ConfigurationValidationError::from(format!(
             "Missing or invalid directive '{key}' for '{provider}' DNS provider"
         ))
@@ -153,7 +153,7 @@ fn req_str(
     }
 }
 
-/// Register an optional string directive (String or InterpolatedString).
+/// Register an optional string directive (String or `InterpolatedString`).
 fn opt_str(ctx: &mut ConfigurationValidatorContext, key: &str) {
     ctx.used_directives.insert(key.to_string());
 }

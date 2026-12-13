@@ -8,7 +8,7 @@ use ferron_dns::DnsContext;
 use crate::client::DnsStalwartClient;
 use crate::providers::util::{opt_bool, opt_string, required_string};
 
-pub struct GoogleCloudDnsProvider;
+pub(super) struct GoogleCloudDnsProvider;
 
 impl Provider<DnsContext<'static>> for GoogleCloudDnsProvider {
     fn name(&self) -> &'static str {
