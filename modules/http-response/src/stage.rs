@@ -19,7 +19,7 @@ use ferron_observability::{
     MetricValue, TraceAttributeValue,
 };
 use http::header::LOCATION;
-use http::{HeaderMap, HeaderValue, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Response};
 use http_body_util::{BodyExt, Empty, Full};
 use rustc_hash::FxBuildHasher;
 
@@ -140,7 +140,7 @@ impl HttpResponseStage {
                 attributes: vec![
                     (
                         "http.response.status_code",
-                        MetricAttributeValue::I64(i64::from(rule.status_code)),
+                        MetricAttributeValue::I64(i64::from(rule.status_code.as_u16())),
                     ),
                     (
                         "ferron.rule_id",
@@ -160,7 +160,7 @@ impl HttpResponseStage {
             );
             ctx.get_span_attributes().insert(
                 "http.response.status_code",
-                TraceAttributeValue::I64(i64::from(rule.status_code)),
+                TraceAttributeValue::I64(i64::from(rule.status_code.as_u16())),
             );
             custom_access_log_fields(ctx).insert(
                 "ferron.response.action".into(),
@@ -184,7 +184,11 @@ impl HttpResponseStage {
         if let Some(name) = rule.name.as_deref().filter(|name| !name.is_empty()) {
             return name.to_string();
         }
-        format!("status-{}-rule-{}", rule.status_code, rule_index + 1)
+        format!(
+            "status-{}-rule-{}",
+            rule.status_code.as_u16(),
+            rule_index + 1
+        )
     }
 
     /// Returns the part of `path` the rule matched, or `None` when it does not match.
@@ -213,10 +217,8 @@ impl HttpResponseStage {
         rule: &StatusRule,
         request_path: &str,
     ) -> Result<HttpResponse, PipelineError> {
-        let status_code = StatusCode::from_u16(rule.status_code)
-            .map_err(|e| PipelineError::custom(e.to_string()))?;
-
-        if (300..400).contains(&rule.status_code)
+        let status_code = rule.status_code;
+        if status_code.is_redirection()
             && let Some(location) = &rule.location
         {
             let location = rule.regex.as_ref().map_or_else(
@@ -283,7 +285,7 @@ impl HttpResponseStage {
 
             Ok(HttpResponse::Custom(response))
         } else {
-            Ok(HttpResponse::BuiltinError(rule.status_code, None))
+            Ok(HttpResponse::BuiltinError(status_code.as_u16(), None))
         }
     }
 }
@@ -403,7 +405,7 @@ mod tests {
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
     };
     use ferron_observability::CompositeEventSink;
-    use http::Request;
+    use http::{Request, StatusCode};
     use rustc_hash::FxHashMap;
 
     fn make_value_number(n: i64) -> ServerConfigurationValue {
@@ -766,7 +768,7 @@ mod tests {
     #[test]
     fn rule_matches_without_url_or_regex() {
         let rule = StatusRule {
-            status_code: 403,
+            status_code: StatusCode::FORBIDDEN,
             name: None,
             url: None,
             regex: None,
@@ -780,7 +782,7 @@ mod tests {
     #[test]
     fn rule_matches_url_exact() {
         let rule = StatusRule {
-            status_code: 404,
+            status_code: StatusCode::NOT_FOUND,
             name: None,
             url: Some("/missing".to_string()),
             regex: None,
@@ -823,7 +825,7 @@ mod tests {
     #[test]
     fn rule_id_prefers_explicit_name() {
         let rule = StatusRule {
-            status_code: 410,
+            status_code: StatusCode::GONE,
             name: Some("api-v1-deprecated".to_string()),
             url: None,
             regex: None,
@@ -836,7 +838,7 @@ mod tests {
     #[test]
     fn rule_id_falls_back_to_code_and_position() {
         let rule = StatusRule {
-            status_code: 410,
+            status_code: StatusCode::GONE,
             name: None,
             url: Some("/old".to_string()),
             regex: None,
@@ -852,7 +854,7 @@ mod tests {
     #[test]
     fn rule_id_ignores_empty_name() {
         let rule = StatusRule {
-            status_code: 403,
+            status_code: StatusCode::FORBIDDEN,
             name: Some(String::new()),
             url: None,
             regex: None,

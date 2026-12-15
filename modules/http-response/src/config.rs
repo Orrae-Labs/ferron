@@ -7,6 +7,7 @@ use cidr::IpCidr;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_http::HttpContext;
+use http::StatusCode;
 use regex::Regex;
 
 use crate::ResponseEngine;
@@ -17,7 +18,7 @@ use crate::ResponseEngine;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct StatusRule {
-    pub status_code: u16,
+    pub status_code: StatusCode,
     /// Optional operator-chosen identifier, surfaced as `ferron.rule_id`.
     /// Must be a plain (non-interpolated) string so metric labels stay bounded.
     pub name: Option<String>,
@@ -165,7 +166,8 @@ impl StatusRule {
                 .args
                 .first()
                 .and_then(ServerConfigurationValue::as_number)
-                .and_then(|n| n.try_into().ok())
+                .and_then(|n| u16::try_from(n).ok())
+                .and_then(|code| StatusCode::from_u16(code).ok())
             else {
                 continue;
             };
