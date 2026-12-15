@@ -22,8 +22,52 @@ pub(crate) struct SetVarRule {
     pub variable: String,
     /// Value to assign when the pattern matches (default: `"1"`).
     pub value: String,
-    /// When `true`, sets the variable when the pattern does **not** match.
-    pub negate: bool,
+    pub polarity: MatchPolarity,
+}
+
+/// Whether a `set_var` rule sets its variable when the pattern matches or when it does not
+/// (`negate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum MatchPolarity {
+    OnMatch,
+    OnNoMatch,
+}
+
+impl MatchPolarity {
+    const fn from_negate(negate: bool) -> Self {
+        if negate {
+            Self::OnNoMatch
+        } else {
+            Self::OnMatch
+        }
+    }
+
+    const fn applies(self, matched: bool) -> bool {
+        match self {
+            Self::OnMatch => matched,
+            Self::OnNoMatch => !matched,
+        }
+    }
+}
+
+struct SetVarOptions {
+    value: String,
+    case_insensitive: bool,
+    polarity: MatchPolarity,
+}
+
+impl Default for SetVarOptions {
+    fn default() -> Self {
+        Self {
+            value: "1".to_string(),
+            case_insensitive: false,
+            polarity: MatchPolarity::OnMatch,
+        }
+    }
 }
 
 /// A parsed `log_field` rule from configuration.
@@ -114,13 +158,14 @@ fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetV
     let pattern_str = pattern_str.as_str()?.to_string();
     let variable = variable.as_str()?.to_string();
 
-    let mut value = "1".to_string();
-    let mut case_insensitive = false;
-    let mut negate = false;
-
-    if let Some(children) = &entry.children {
-        parse_set_var_block(children, &mut value, &mut case_insensitive, &mut negate);
-    }
+    let SetVarOptions {
+        value,
+        case_insensitive,
+        polarity,
+    } = entry
+        .children
+        .as_ref()
+        .map_or_else(SetVarOptions::default, parse_set_var_block);
 
     let pattern = RegexBuilder::new(&pattern_str)
         .case_insensitive(case_insensitive)
@@ -132,32 +177,31 @@ fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetV
         pattern,
         variable,
         value,
-        negate,
+        polarity,
     })
 }
 
 /// Parse the optional block inside a `set_var` directive.
-fn parse_set_var_block(
-    block: &ServerConfigurationBlock,
-    value: &mut String,
-    case_insensitive: &mut bool,
-    negate: &mut bool,
-) {
-    if let Some(entries) = block.directives.get("value")
-        && let Some(entry) = entries.first()
-        && let Some(v) = entry.args.first().and_then(|v| v.as_str())
-    {
-        *value = v.to_string();
-    }
-    if let Some(entries) = block.directives.get("case_insensitive")
-        && let Some(entry) = entries.first()
-    {
-        *case_insensitive = entry.get_flag();
-    }
-    if let Some(entries) = block.directives.get("negate")
-        && let Some(entry) = entries.first()
-    {
-        *negate = entry.get_flag();
+fn parse_set_var_block(block: &ServerConfigurationBlock) -> SetVarOptions {
+    let first_entry = |name: &str| {
+        block
+            .directives
+            .get(name)
+            .and_then(|entries| entries.first())
+    };
+    let defaults = SetVarOptions::default();
+    SetVarOptions {
+        value: first_entry("value")
+            .and_then(|entry| entry.args.first())
+            .and_then(ServerConfigurationValue::as_str)
+            .map_or(defaults.value, str::to_string),
+        case_insensitive: first_entry("case_insensitive").map_or(
+            defaults.case_insensitive,
+            ServerConfigurationDirectiveEntry::get_flag,
+        ),
+        polarity: first_entry("negate").map_or(defaults.polarity, |entry| {
+            MatchPolarity::from_negate(entry.get_flag())
+        }),
     }
 }
 
@@ -175,7 +219,7 @@ pub(crate) fn evaluate_set_var_rules(
     for rule in rules {
         let source_value = variables.resolve(&rule.source).unwrap_or_default();
         let matched = rule.pattern.is_match(&source_value);
-        if rule.negate != matched {
+        if rule.polarity.applies(matched) {
             results.push((rule.variable.clone(), rule.value.clone()));
         }
     }
