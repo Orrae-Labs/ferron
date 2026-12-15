@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::{env, io};
 use winresource::WindowsResource;
 
