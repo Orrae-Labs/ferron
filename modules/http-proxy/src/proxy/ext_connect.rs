@@ -2,9 +2,9 @@
 
 use std::future::Future;
 
-use ferron_http::{trace_context::current_event_trace_context, HttpContext};
+use ferron_http::{HttpContext, trace_context::current_event_trace_context};
 use futures_util::TryStreamExt;
-use http_body_util::{combinators::UnsyncBoxBody, BodyExt};
+use http_body_util::{BodyExt, combinators::UnsyncBoxBody};
 
 use crate::connections::PooledConnection;
 

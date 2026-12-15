@@ -19,10 +19,10 @@ mod validator;
 #[doc(hidden)]
 pub mod fuzz {
     pub use crate::config::P2cEwmaParams;
-    pub use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
     pub use crate::types::ConnectionsTrackState;
+    pub use crate::types::upstream::{DnsResolutionStatus, ResolvedUpstream, UpstreamInner};
     pub use crate::upstream::lb::p2c_ewma::{
-        compute_score, get_decayed_ewma, is_warming_up, update_ewma, EwmaStateMap,
+        EwmaStateMap, compute_score, get_decayed_ewma, is_warming_up, update_ewma,
     };
     pub use crate::upstream::lb::selector::select_backend_index;
     pub use crate::upstream::lb::{
@@ -30,8 +30,8 @@ pub mod fuzz {
     };
 }
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
@@ -42,17 +42,17 @@ use types::retry_budget::SharedRetryBudget;
 
 use crate::per_config::{PerConfigCache, TaskRegistry};
 use crate::stage::ReverseProxyStage;
-use crate::types::upstream::Upstream;
 use crate::types::ConnectionsTrackState;
+use crate::types::upstream::Upstream;
 use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::validator::ProxyConfigurationValidator;
 
 // Re-export low-level send_net_io types for benchmarking and external tools
+use ferron_core::Module;
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::runtime::Runtime;
-use ferron_core::Module;
 use ferron_http::HttpContext;
 #[cfg(unix)]
 pub use send_net_io::SendUnixStreamPoll;
@@ -283,20 +283,18 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             .and_then(|entries| entries.first())
             .and_then(|e| e.args.first())
             .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
+            && configured_limit > 0
         {
-            if configured_limit > 0 {
-                let new_limit = usize::try_from(configured_limit).unwrap_or(usize::MAX);
-                let old_limit =
-                    GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-                GLOBAL_CONCURRENT_CONNECTIONS
-                    .store(new_limit, std::sync::atomic::Ordering::Relaxed);
+            let new_limit = usize::try_from(configured_limit).unwrap_or(usize::MAX);
+            let old_limit =
+                GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+            GLOBAL_CONCURRENT_CONNECTIONS.store(new_limit, std::sync::atomic::Ordering::Relaxed);
 
-                if old_limit != new_limit {
-                    if let Some(ref state) = self.state {
-                        let cm = state.get_conn_manager();
-                        cm.update_global_limit(new_limit);
-                    }
-                }
+            if old_limit != new_limit
+                && let Some(ref state) = self.state
+            {
+                let cm = state.get_conn_manager();
+                cm.update_global_limit(new_limit);
             }
         }
 

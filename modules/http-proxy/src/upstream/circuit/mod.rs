@@ -2,14 +2,14 @@
 
 mod tests;
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::config::CircuitBreakerConfig;
 use crate::types::circuit::{
-    CircuitBreakerState, CircuitBreakerStateMap, CIRCUIT_BREAKER_STATUS_CLOSED,
-    CIRCUIT_BREAKER_STATUS_HALFOPEN, CIRCUIT_BREAKER_STATUS_OPEN,
+    CIRCUIT_BREAKER_STATUS_CLOSED, CIRCUIT_BREAKER_STATUS_HALFOPEN, CIRCUIT_BREAKER_STATUS_OPEN,
+    CircuitBreakerState, CircuitBreakerStateMap,
 };
 use crate::types::flapping::FlappingStateMap;
 use crate::types::upstream::ResolvedUpstream;
@@ -440,13 +440,11 @@ pub(crate) fn emit_circuit_metric(
             MetricAttributeValue::String(unix_path.clone()),
         ));
     }
-    if metrics_resolved_ip {
-        if let Some(ref resolved_ip) = upstream.connect_to {
-            attributes.push((
-                "ferron.proxy.backend_resolved_ip",
-                MetricAttributeValue::String(resolved_ip.to_string()),
-            ));
-        }
+    if metrics_resolved_ip && let Some(ref resolved_ip) = upstream.connect_to {
+        attributes.push((
+            "ferron.proxy.backend_resolved_ip",
+            MetricAttributeValue::String(resolved_ip.to_string()),
+        ));
     }
     // Keep the attribute set identical to the one the per-request proxy metrics
     // use, otherwise the same metric name is exported as two distinct series.
@@ -489,13 +487,11 @@ fn emit_circuit_transition_metric(
             MetricAttributeValue::String(unix_path.clone()),
         ));
     }
-    if metrics_resolved_ip {
-        if let Some(ref resolved_ip) = upstream.connect_to {
-            attributes.push((
-                "ferron.proxy.backend_resolved_ip",
-                MetricAttributeValue::String(resolved_ip.to_string()),
-            ));
-        }
+    if metrics_resolved_ip && let Some(ref resolved_ip) = upstream.connect_to {
+        attributes.push((
+            "ferron.proxy.backend_resolved_ip",
+            MetricAttributeValue::String(resolved_ip.to_string()),
+        ));
     }
     // Keep the attribute set identical to the one the per-request proxy metrics
     // use, otherwise the same metric name is exported as two distinct series.
@@ -788,35 +784,34 @@ impl<'a> CircuitBreakerHalfOpenTimeoutGuard<'a> {
 impl Drop for CircuitBreakerHalfOpenTimeoutGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(state_map) = self.state {
-            if let Some(state) = state_map.get(self.upstream) {
-                if state.status.load(Ordering::Relaxed) == CIRCUIT_BREAKER_STATUS_HALFOPEN {
-                    state.half_open_in_flight.store(false, Ordering::Relaxed);
-                    let (log_attributes, upstream_id) =
-                        crate::upstream::health_upstream_attrs(self.upstream);
-                    self.event_sink.emit(ferron_observability::Event::Log(
-                        ferron_observability::LogEvent {
-                            level: ferron_observability::LogLevel::Warn,
-                            message: format!(
-                                "Upstream {upstream_id} half-open trial timed out, releasing slot"
-                            ),
-                            summary: "Upstream half-open trial timed out".into(),
-                            target: crate::LOG_TARGET,
-                            attributes: log_attributes,
-                            trace_context: self.event_trace_context.clone(),
-                        },
-                    ));
-                    emit_circuit_metric(
-                        &self.event_sink,
-                        self.upstream,
-                        "ferron.proxy.circuit.half_open_timeouts",
-                        ferron_observability::MetricType::Counter,
-                        ferron_observability::MetricValue::U64(1),
-                        self.event_trace_context.clone(),
-                        self.metrics_resolved_ip,
-                    );
-                }
-            }
+        if let Some(state_map) = self.state
+            && let Some(state) = state_map.get(self.upstream)
+            && state.status.load(Ordering::Relaxed) == CIRCUIT_BREAKER_STATUS_HALFOPEN
+        {
+            state.half_open_in_flight.store(false, Ordering::Relaxed);
+            let (log_attributes, upstream_id) =
+                crate::upstream::health_upstream_attrs(self.upstream);
+            self.event_sink.emit(ferron_observability::Event::Log(
+                ferron_observability::LogEvent {
+                    level: ferron_observability::LogLevel::Warn,
+                    message: format!(
+                        "Upstream {upstream_id} half-open trial timed out, releasing slot"
+                    ),
+                    summary: "Upstream half-open trial timed out".into(),
+                    target: crate::LOG_TARGET,
+                    attributes: log_attributes,
+                    trace_context: self.event_trace_context.clone(),
+                },
+            ));
+            emit_circuit_metric(
+                &self.event_sink,
+                self.upstream,
+                "ferron.proxy.circuit.half_open_timeouts",
+                ferron_observability::MetricType::Counter,
+                ferron_observability::MetricValue::U64(1),
+                self.event_trace_context.clone(),
+                self.metrics_resolved_ip,
+            );
         }
     }
 }

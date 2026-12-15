@@ -677,7 +677,7 @@ mod tests {
         let snapshot = POOL_STATS.snapshot();
         let snapshot_for_upstream = snapshot
             .iter()
-            .find(|p| Arc::ptr_eq(&p.0 .1, upstream))
+            .find(|p| Arc::ptr_eq(&p.0.1, upstream))
             .expect("snapshot for tested upstream not found");
         snapshot_for_upstream.1
     }

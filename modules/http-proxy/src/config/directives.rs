@@ -102,7 +102,7 @@ fn parse_cookie_affinity(
                             return Err(format!(
                                 "Invalid samesite mode: {mode}, must be strict, lax, or none"
                             )
-                            .into())
+                            .into());
                         }
                     };
                 }
@@ -144,10 +144,10 @@ pub(super) fn parse_affinity_entry(
             let mut variable: Option<String> = None;
             if let Some(block) = &entry.children {
                 for (name, entries) in block.directives.iter() {
-                    if name.as_str() == "variable" {
-                        if let Some(name) = first_str(entries) {
-                            variable = Some(name.to_string());
-                        }
+                    if name.as_str() == "variable"
+                        && let Some(name) = first_str(entries)
+                    {
+                        variable = Some(name.to_string());
                     }
                 }
             }
@@ -158,7 +158,7 @@ pub(super) fn parse_affinity_entry(
             return Err(format!(
                 "Invalid affinity type: {affinity_name}, must be cookie, header, ip, or hash"
             )
-            .into())
+            .into());
         }
     };
 

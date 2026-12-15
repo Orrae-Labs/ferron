@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use arrayvec::ArrayString;
-use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::HttpContext;
+use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use http::header::{HeaderName, HeaderValue};
 use http::{Request, Uri};
 
@@ -120,19 +120,18 @@ pub(super) fn construct_proxy_request(
 
     strip_hop_by_hop_headers(&mut parts.headers, extended_connect);
 
-    if extended_connect {
-        if let Some(upgraded) = parts
+    if extended_connect
+        && let Some(upgraded) = parts
             .headers
             .remove(http::header::UPGRADE)
             .as_ref()
             .and_then(|hv| hv.to_str().ok())
-        {
-            // Convert to HTTP/1.x upgrade to HTTP/2 extended CONNECT
-            parts
-                .extensions
-                .insert(hyper::ext::Protocol::from(upgraded));
-            parts.method = http::Method::CONNECT;
-        }
+    {
+        // Convert to HTTP/1.x upgrade to HTTP/2 extended CONNECT
+        parts
+            .extensions
+            .insert(hyper::ext::Protocol::from(upgraded));
+        parts.method = http::Method::CONNECT;
     }
 
     let client_ip = ctx.remote_address.map(|a| a.ip());
@@ -193,19 +192,19 @@ pub(super) fn set_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: 
 
 #[inline]
 pub(super) fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
-    if let Some(existing) = headers.get("x-forwarded-for") {
-        if let Ok(existing_str) = existing.to_str() {
-            let mut buf = String::with_capacity(existing_str.len() + client_ip_str.len() + 2);
-            buf.push_str(existing_str);
-            buf.push(',');
-            buf.push(' ');
-            buf.push_str(client_ip_str);
-            // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
-            let buf = bytes::Bytes::from_owner(buf);
-            if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
-                headers.insert("x-forwarded-for", hv);
-                return;
-            }
+    if let Some(existing) = headers.get("x-forwarded-for")
+        && let Ok(existing_str) = existing.to_str()
+    {
+        let mut buf = String::with_capacity(existing_str.len() + client_ip_str.len() + 2);
+        buf.push_str(existing_str);
+        buf.push(',');
+        buf.push(' ');
+        buf.push_str(client_ip_str);
+        // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
+        let buf = bytes::Bytes::from_owner(buf);
+        if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
+            headers.insert("x-forwarded-for", hv);
+            return;
         }
     }
     if let Ok(hv) = HeaderValue::from_str(client_ip_str) {
@@ -236,19 +235,19 @@ pub(super) fn append_forwarded(
     local_ip_str: &str,
 ) {
     let element_buf = build_forwarded_element(client_ip_str, proto, local_ip_str);
-    if let Some(existing) = headers.get("forwarded") {
-        if let Ok(existing_str) = existing.to_str() {
-            let mut buf = String::with_capacity(existing_str.len() + element_buf.len() + 2);
-            buf.push_str(existing_str);
-            buf.push(',');
-            buf.push(' ');
-            buf.push_str(&element_buf);
-            // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
-            let buf = bytes::Bytes::from_owner(buf);
-            if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
-                headers.insert("forwarded", hv);
-                return;
-            }
+    if let Some(existing) = headers.get("forwarded")
+        && let Ok(existing_str) = existing.to_str()
+    {
+        let mut buf = String::with_capacity(existing_str.len() + element_buf.len() + 2);
+        buf.push_str(existing_str);
+        buf.push(',');
+        buf.push(' ');
+        buf.push_str(&element_buf);
+        // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str
+        let buf = bytes::Bytes::from_owner(buf);
+        if let Ok(hv) = HeaderValue::from_maybe_shared(buf) {
+            headers.insert("forwarded", hv);
+            return;
         }
     }
     // Convert to Bytes to avoid additional heap allocations in HeaderValue::from_str

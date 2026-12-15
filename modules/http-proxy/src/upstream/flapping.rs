@@ -120,13 +120,11 @@ pub(crate) fn emit_flapping_metric(
             MetricAttributeValue::String(unix_path.clone()),
         ));
     }
-    if metrics_resolved_ip {
-        if let Some(ref resolved_ip) = upstream.connect_to {
-            attributes.push((
-                "ferron.proxy.backend_resolved_ip",
-                MetricAttributeValue::String(resolved_ip.to_string()),
-            ));
-        }
+    if metrics_resolved_ip && let Some(ref resolved_ip) = upstream.connect_to {
+        attributes.push((
+            "ferron.proxy.backend_resolved_ip",
+            MetricAttributeValue::String(resolved_ip.to_string()),
+        ));
     }
     // Keep the attribute set identical to the one the per-request proxy metrics
     // use, otherwise the same metric name is exported as two distinct series.

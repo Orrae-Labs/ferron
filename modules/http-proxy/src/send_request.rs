@@ -387,17 +387,17 @@ impl PoolReturnInfo {
 impl Drop for PoolReturnInfo {
     #[inline]
     fn drop(&mut self) {
-        if let Some(wrapper) = self.wrapper.take() {
-            if let Some(ref key) = self.key {
-                // Return the connection to the thread-local pool.
-                // This is safe because we're on the same thread that pulled it.
-                crate::connections::return_connection_to_pool(
-                    key,
-                    wrapper,
-                    self.local_limit_key.as_ref(),
-                    self.is_unix,
-                );
-            }
+        if let Some(wrapper) = self.wrapper.take()
+            && let Some(ref key) = self.key
+        {
+            // Return the connection to the thread-local pool.
+            // This is safe because we're on the same thread that pulled it.
+            crate::connections::return_connection_to_pool(
+                key,
+                wrapper,
+                self.local_limit_key.as_ref(),
+                self.is_unix,
+            );
         }
     }
 }

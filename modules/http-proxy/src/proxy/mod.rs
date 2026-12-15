@@ -15,22 +15,22 @@ use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::StatusCode;
 use parking_lot::RwLock;
 
+use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
 use crate::connections::ConnectionManager;
 use crate::proxy::affinity::extract_affinity_key;
+use crate::types::ConnectionsTrackState;
 use crate::types::circuit::CircuitBreakerStateMap;
 use crate::types::error::ProxyError;
 use crate::types::flapping::FlappingStateMap;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::retry_budget::SharedRetryBudget;
 use crate::types::upstream::ResolvedUpstream;
-use crate::types::ConnectionsTrackState;
 use crate::upstream::circuit::{CircuitBreaker, CircuitBreakerHalfOpenTimeoutGuard};
 use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
 use crate::upstream::{
-    record_backend_response, record_backend_transport_failure, BackendSet, SelectionOutcome,
+    BackendSet, SelectionOutcome, record_backend_response, record_backend_transport_failure,
 };
-use crate::ProxyMetrics;
 
 use self::affinity::maybe_set_affinity_cookie;
 
@@ -242,17 +242,16 @@ fn finish_success(
         }
     }
 
-    if metrics.upstream_time_secs > 0.0 {
-        if let (LoadBalancerAlgorithmInner::P2cEwma(ewma_params), Some(ewma_state)) =
+    if metrics.upstream_time_secs > 0.0
+        && let (LoadBalancerAlgorithmInner::P2cEwma(ewma_params), Some(ewma_state)) =
             (scope.shared.algorithm, scope.shared.ewma_state)
-        {
-            crate::upstream::lb::p2c_ewma::update_ewma(
-                ewma_state,
-                upstream,
-                metrics.upstream_time_secs,
-                ewma_params,
-            );
-        }
+    {
+        crate::upstream::lb::p2c_ewma::update_ewma(
+            ewma_state,
+            upstream,
+            metrics.upstream_time_secs,
+            ewma_params,
+        );
     }
 
     let resp = if scope.cookie_set {

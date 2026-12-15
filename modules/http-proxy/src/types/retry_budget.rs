@@ -5,8 +5,8 @@
 //! consume tokens. When the budget is exhausted, retries are refused with a fast
 //! 503 response to preserve upstream infrastructure.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ferron_core::cast::u64_to_f64;

@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use ferron_core::config::parse_duration;
 use ferron_core::config::validator::{
-    entry_span, first_entry_span, ConfigurationValidationError, ConfigurationValidator,
-    ConfigurationValidatorContext,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    entry_span, first_entry_span,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
@@ -26,27 +26,25 @@ impl ConfigurationValidator for ProxyConfigurationValidator {
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
-        if is_global {
-            if let Some(entries) = config.directives.get("proxy_concurrent_conns") {
-                used_directives.insert("proxy_concurrent_conns".to_string());
-                for e in entries {
-                    if let Some(limit) = e
-                        .args
-                        .first()
-                        .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-                    {
-                        if limit < 0 {
-                            return Err(ConfigurationValidationError::from(
-                                "Invalid `proxy_concurrent_conns` — must be non-negative",
-                            )
-                            .with_span(entry_span(e)));
-                        }
-                    } else {
+        if is_global && let Some(entries) = config.directives.get("proxy_concurrent_conns") {
+            used_directives.insert("proxy_concurrent_conns".to_string());
+            for e in entries {
+                if let Some(limit) = e
+                    .args
+                    .first()
+                    .and_then(ferron_core::config::ServerConfigurationValue::as_number)
+                {
+                    if limit < 0 {
                         return Err(ConfigurationValidationError::from(
-                            "Invalid `proxy_concurrent_conns` — expected a number",
+                            "Invalid `proxy_concurrent_conns` — must be non-negative",
                         )
                         .with_span(entry_span(e)));
                     }
+                } else {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `proxy_concurrent_conns` — expected a number",
+                    )
+                    .with_span(entry_span(e)));
                 }
             }
         }
@@ -91,33 +89,31 @@ fn validate_lb_algorithm(
     sub: &mut std::collections::HashSet<String>,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     ferron_core::validate_nested!(block, used(sub), algorithm, args(1) => [ServerConfigurationValue::String(_, _)]);
-    if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.first()) {
-        if algorithm
+    if let Some(algorithm) = block.directives.get("algorithm").and_then(|a| a.first())
+        && algorithm
             .args
             .first()
             .is_some_and(|v| v.as_str() == Some("p2c_ewma"))
-        {
-            if let Some(algo_children) = &algorithm.children {
-                let mut sub = std::collections::HashSet::new();
-                ferron_core::validate_nested!(algo_children, used(sub), alpha, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
-                ferron_core::validate_nested!(algo_children, used(sub), connection_penalty, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
-                if block.directives.contains_key("decay_half_life") {
-                    sub.insert("decay_half_life".to_string());
-                }
-                validate_duration(block, "decay_half_life")?;
-                if block.directives.contains_key("default_ewma") {
-                    sub.insert("default_ewma".to_string());
-                }
-                validate_duration(block, "default_ewma")?;
-
-                ferron_core::check_unused_subdirectives!(
-                    block,
-                    sub,
-                    &mut ctx.diagnostics,
-                    ctx.scope.clone()
-                );
-            }
+        && let Some(algo_children) = &algorithm.children
+    {
+        let mut sub = std::collections::HashSet::new();
+        ferron_core::validate_nested!(algo_children, used(sub), alpha, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
+        ferron_core::validate_nested!(algo_children, used(sub), connection_penalty, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _)]);
+        if block.directives.contains_key("decay_half_life") {
+            sub.insert("decay_half_life".to_string());
         }
+        validate_duration(block, "decay_half_life")?;
+        if block.directives.contains_key("default_ewma") {
+            sub.insert("default_ewma".to_string());
+        }
+        validate_duration(block, "default_ewma")?;
+
+        ferron_core::check_unused_subdirectives!(
+            block,
+            sub,
+            &mut ctx.diagnostics,
+            ctx.scope.clone()
+        );
     }
 
     Ok(())

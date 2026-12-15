@@ -1,14 +1,15 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::HttpContext;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::HttpContext;
 use ferron_observability::TraceAttributeValue;
 use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
 use parking_lot::RwLock;
 
+use crate::ProxyState;
 use crate::config::ProxyConfig;
 use crate::metrics::ProxyMetrics;
 use crate::types::circuit::circuit_breaker_state_label;
@@ -19,7 +20,6 @@ use crate::upstream::circuit::emit_circuit_metric;
 use crate::upstream::flapping::emit_flapping_metric;
 use crate::upstream::lb::p2c_ewma;
 use crate::upstream::lb::{ConsistentHashRing, LoadBalancerAlgorithmInner};
-use crate::ProxyState;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -564,8 +564,7 @@ fn emit_retry_metrics(
                 name: "ferron.proxy.retry.final",
                 ty: MetricType::Gauge,
                 unit: "{request}",
-                description:
-                    "Indicates the request succeeded after a retry (1) or required no retries (0).",
+                description: "Indicates the request succeeded after a retry (1) or required no retries (0).",
             },
             retry_attrs,
             MetricValue::U64(1),
@@ -593,8 +592,7 @@ fn emit_retry_metrics(
                 name: "ferron.proxy.retry.budget_exhausted",
                 ty: MetricType::Counter,
                 unit: "{request}",
-                description:
-                    "Number of requests where retry was refused due to retry budget exhaustion.",
+                description: "Number of requests where retry was refused due to retry budget exhaustion.",
             },
             upstream_attrs.clone(),
             MetricValue::U64(1),

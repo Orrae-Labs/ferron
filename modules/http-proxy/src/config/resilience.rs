@@ -19,15 +19,16 @@ pub(super) fn parse_expected_status(
         return Ok(ExpectedStatusCodes::SuccessfulOrRedirect);
     }
 
-    if let Some((start_str, end_str)) = s.split_once('-') {
-        if let (Ok(start), Ok(end)) = (
+    if let Some((start_str, end_str)) = s.split_once('-')
+        && let (Ok(start), Ok(end)) = (
             start_str.trim().parse::<u16>(),
             end_str.trim().parse::<u16>(),
-        ) {
-            if start <= end && start >= 100 && end < 600 {
-                return Ok(ExpectedStatusCodes::Range(start, end));
-            }
-        }
+        )
+        && start <= end
+        && start >= 100
+        && end < 600
+    {
+        return Ok(ExpectedStatusCodes::Range(start, end));
     }
 
     if s.contains(',') {
@@ -72,7 +73,7 @@ pub(super) fn parse_active_health_check(
                             return Err(format!(
                                 "Invalid health_check_method: {method}, must be GET or HEAD"
                             )
-                            .into())
+                            .into());
                         }
                     };
                 }
@@ -137,10 +138,10 @@ pub(super) fn parse_retry_budget(
                 let rate = first_number(entries)
                     .map(|percent| ferron_core::cast::i64_to_f64(percent) / 100.0)
                     .or_else(|| first_float(entries));
-                if let Some(rate) = rate {
-                    if (0.0..=1.0).contains(&rate) {
-                        retry_budget_config.max_retry_rate = rate;
-                    }
+                if let Some(rate) = rate
+                    && (0.0..=1.0).contains(&rate)
+                {
+                    retry_budget_config.max_retry_rate = rate;
                 }
             }
             "max_tokens" => {
@@ -152,10 +153,10 @@ pub(super) fn parse_retry_budget(
                 let rate = first_number(entries)
                     .map(ferron_core::cast::i64_to_f64)
                     .or_else(|| first_float(entries));
-                if let Some(rate) = rate {
-                    if rate >= 0.0 {
-                        retry_budget_config.refill_rate = rate;
-                    }
+                if let Some(rate) = rate
+                    && rate >= 0.0
+                {
+                    retry_budget_config.refill_rate = rate;
                 }
             }
             _ => {}

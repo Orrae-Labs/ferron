@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::types::ConnectionsTrackState;
 use crate::types::circuit::CircuitBreakerStateMap;
 use crate::types::upstream::ResolvedUpstream;
-use crate::types::ConnectionsTrackState;
-use crate::upstream::lb::p2c_ewma::{self, EwmaStateMap};
 use crate::upstream::lb::LoadBalancerAlgorithmInner;
+use crate::upstream::lb::p2c_ewma::{self, EwmaStateMap};
 
 /// Result of backend selection, including the selected index and
 /// diagnostic candidate scores for P2C-based algorithms.
@@ -390,10 +390,10 @@ pub(in crate::upstream) fn initialize_tracker(
     conn_state: Option<&ConnectionsTrackState>,
     upstream: &Arc<ResolvedUpstream>,
 ) {
-    if let Some(conn_state) = conn_state {
-        if !conn_state.contains_key(upstream) {
-            conn_state.insert(upstream.clone(), Arc::new(()));
-        }
+    if let Some(conn_state) = conn_state
+        && !conn_state.contains_key(upstream)
+    {
+        conn_state.insert(upstream.clone(), Arc::new(()));
     }
 }
 

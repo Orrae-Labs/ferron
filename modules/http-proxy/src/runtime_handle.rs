@@ -95,17 +95,17 @@ pub(crate) fn get_secondary_runtime_handle(
 pub(crate) fn get_or_create_resolver(
     dns_servers: &[std::net::IpAddr],
 ) -> Option<Arc<hickory_resolver::TokioResolver>> {
-    use hickory_resolver::config::{NameServerConfig, ResolverConfig};
     use hickory_resolver::TokioResolver;
+    use hickory_resolver::config::{NameServerConfig, ResolverConfig};
 
     let mut key = dns_servers.to_vec();
     key.sort();
 
     // Fast path: check cache with read lock
-    if let Some(cache) = RESOLVER_CACHE.get() {
-        if let Some(resolver) = cache.read().get(&key) {
-            return Some(Arc::clone(resolver));
-        }
+    if let Some(cache) = RESOLVER_CACHE.get()
+        && let Some(resolver) = cache.read().get(&key)
+    {
+        return Some(Arc::clone(resolver));
     }
 
     // Slow path: build resolver and insert into cache

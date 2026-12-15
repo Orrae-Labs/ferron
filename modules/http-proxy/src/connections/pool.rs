@@ -331,10 +331,10 @@ where
         let mut state = self.inner.borrow_mut();
         let (local_limit_key, local_limit_count) = local_limit.unzip();
 
-        if let (Some(limit_key), Some(limit)) = (local_limit_key.as_ref(), local_limit_count) {
-            if state.is_at_local_limit(limit_key, limit) {
-                return None;
-            }
+        if let (Some(limit_key), Some(limit)) = (local_limit_key.as_ref(), local_limit_count)
+            && state.is_at_local_limit(limit_key, limit)
+        {
+            return None;
         }
 
         // Nothing in the loop below changes `outstanding` or `idle_total`, so
@@ -661,9 +661,10 @@ mod tests {
             .unwrap();
 
         // Same limit key should be shared across different pool keys.
-        assert!(pool
-            .pull_with_local_limit("key2".to_string(), Some((limit_key, 1)), |_| (true, true))
-            .is_none());
+        assert!(
+            pool.pull_with_local_limit("key2".to_string(), Some((limit_key, 1)), |_| (true, true))
+                .is_none()
+        );
 
         drop(first_item);
     }

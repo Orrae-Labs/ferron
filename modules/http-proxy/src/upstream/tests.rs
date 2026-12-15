@@ -3,10 +3,10 @@ use parking_lot::RwLock;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::sync::Arc;
 
+use crate::types::ConnectionsTrackState;
 use crate::types::affinity::AffinityType;
 use crate::types::health::{HealthCheckState, HealthCheckStateMap};
 use crate::types::upstream::ResolvedUpstream;
-use crate::types::ConnectionsTrackState;
 use crate::upstream::affinity::resolve_affinity_index;
 use crate::upstream::lb::p2c_ewma::P2cEwmaParams;
 use crate::upstream::lb::selector::select_backend_index;

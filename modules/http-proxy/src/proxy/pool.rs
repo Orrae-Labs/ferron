@@ -4,8 +4,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::HttpContext;
+use ferron_http::trace_context::current_event_trace_context;
 use http_body_util::BodyExt;
 use hyper::body::Body;
 use rustls::pki_types::ServerName;
@@ -13,6 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 use zincio_hyper::ZincioIo;
 
+use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PooledConnection};
 use crate::proxy::cached_tls_config;
@@ -21,14 +22,13 @@ use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
-    http1_handshake, http2_handshake, BodyTrackingState, ContentLengthTrackingBody,
-    SendRequestWrapper, TrackedBody, TruncatedTracker,
+    BodyTrackingState, ContentLengthTrackingBody, SendRequestWrapper, TrackedBody,
+    TruncatedTracker, http1_handshake, http2_handshake,
 };
 use crate::types::error::ProxyError;
 use crate::types::upstream::ResolvedUpstream;
-use crate::ProxyMetrics;
 
-use super::ext_connect::{handle_extended_connect, ExtendedConnectRequestBody};
+use super::ext_connect::{ExtendedConnectRequestBody, handle_extended_connect};
 
 /// The backend a pooled send targets, and how to reach it.
 pub(super) struct PoolTarget<'a> {
@@ -140,21 +140,19 @@ pub(super) async fn try_send_with_pool(
         || (item.inner().is_some()
             && should_keep
             && wait_for_ready(&mut item, target.idle_timeout).await);
-    if reuse {
-        if let Some(wrapper) = item.inner_mut().take() {
-            metrics.connection_reused = true;
-            metrics.pool_hit = true;
-            return send_via_wrapper(
-                ctx,
-                target,
-                wrapper,
-                item,
-                tracked_connection,
-                true,
-                metrics,
-            )
-            .await;
-        }
+    if reuse && let Some(wrapper) = item.inner_mut().take() {
+        metrics.connection_reused = true;
+        metrics.pool_hit = true;
+        return send_via_wrapper(
+            ctx,
+            target,
+            wrapper,
+            item,
+            tracked_connection,
+            true,
+            metrics,
+        )
+        .await;
     }
     // Pooled connection became dead / idle-expired, or the item has no
     // connection (empty slot): fall back to a new connection.
@@ -269,10 +267,8 @@ async fn wait_for_returned(target: &PoolTarget<'_>) -> (PooledConnection, SendRe
                 && zincio::time::timeout(idle_timeout, wrapper.wait_ready(Some(idle_timeout)))
                     .await
                     .unwrap_or_default());
-        if ready {
-            if let Some(wrapper) = next_item.inner_mut().take() {
-                return (next_item, wrapper);
-            }
+        if ready && let Some(wrapper) = next_item.inner_mut().take() {
+            return (next_item, wrapper);
         }
         // Dead or not ready after wait, discard and continue
         drop(next_item.take());
@@ -707,41 +703,49 @@ async fn send_via_wrapper(
 
     let (mut parts, body) = response.into_parts();
 
-    if let Some(ext_req_data) = (extended_connect_request && status == http::StatusCode::OK)
+    match (extended_connect_request && status == http::StatusCode::OK)
         .then_some(ext_req_data)
         .flatten()
     {
-        handle_extended_connect(body, ext_req_data, extensions, ctx, item, is_unix);
+        Some(ext_req_data) => {
+            handle_extended_connect(body, ext_req_data, extensions, ctx, item, is_unix);
 
-        crate::proxy::response::remove_headers_rfc7230(&mut parts);
+            crate::proxy::response::remove_headers_rfc7230(&mut parts);
 
-        Ok(ferron_http::HttpResponse::Custom(
-            http::Response::from_parts(
-                parts,
-                http_body_util::Empty::new()
-                    .map_err(std::io::Error::other)
-                    .boxed_unsync(),
-            ),
-        ))
-    } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
-        let response_upgrade = http::Response::from_parts(parts.clone(), ());
-        handle_upgrade(response_upgrade, extensions, ctx, item);
+            Ok(ferron_http::HttpResponse::Custom(
+                http::Response::from_parts(
+                    parts,
+                    http_body_util::Empty::new()
+                        .map_err(std::io::Error::other)
+                        .boxed_unsync(),
+                ),
+            ))
+        }
+        _ => {
+            if status == http::StatusCode::SWITCHING_PROTOCOLS {
+                let response_upgrade = http::Response::from_parts(parts.clone(), ());
+                handle_upgrade(response_upgrade, extensions, ctx, item);
 
-        crate::proxy::response::remove_headers_rfc7230(&mut parts);
+                crate::proxy::response::remove_headers_rfc7230(&mut parts);
 
-        Ok(ferron_http::HttpResponse::Custom(
-            http::Response::from_parts(parts, body.map_err(std::io::Error::other).boxed_unsync()),
-        ))
-    } else {
-        Ok(build_tracked_response(
-            ctx,
-            target,
-            wrapper,
-            item,
-            (parts, body),
-            tracked_connection,
-            enable_keepalive,
-        ))
+                Ok(ferron_http::HttpResponse::Custom(
+                    http::Response::from_parts(
+                        parts,
+                        body.map_err(std::io::Error::other).boxed_unsync(),
+                    ),
+                ))
+            } else {
+                Ok(build_tracked_response(
+                    ctx,
+                    target,
+                    wrapper,
+                    item,
+                    (parts, body),
+                    tracked_connection,
+                    enable_keepalive,
+                ))
+            }
+        }
     }
 }
 

@@ -316,10 +316,10 @@ mod tests {
         let mut heavy_count = 0;
         for i in 0..total {
             let key = format!("key-{i}");
-            if let Some(idx) = ring.get(key.as_bytes(), &FxHashSet::default()) {
-                if idx == 0 {
-                    heavy_count += 1;
-                }
+            if let Some(idx) = ring.get(key.as_bytes(), &FxHashSet::default())
+                && idx == 0
+            {
+                heavy_count += 1;
             }
         }
 

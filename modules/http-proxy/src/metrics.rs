@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use ferron_http::span::HttpContextSpanExt;
 use ferron_http::HttpContext;
+use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::{
     CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
     TraceAttributeValue,
@@ -228,18 +228,18 @@ pub(crate) fn inject_upstream_state_span_attributes(
     }
 
     // Slow-start state (circuit breaker recently closed)
-    if !slow_start_duration.is_zero() {
-        if let Some(cb) = circuit_breaker_state.get(backend) {
-            let in_slow_start = cb
-                .slow_start_recovery_at
-                .as_ref()
-                .and_then(|r| *r.read())
-                .is_some_and(|t| t.elapsed() < slow_start_duration);
-            sa.insert(
-                "ferron.proxy.upstream.slow_start",
-                TraceAttributeValue::Bool(in_slow_start),
-            );
-        }
+    if !slow_start_duration.is_zero()
+        && let Some(cb) = circuit_breaker_state.get(backend)
+    {
+        let in_slow_start = cb
+            .slow_start_recovery_at
+            .as_ref()
+            .and_then(|r| *r.read())
+            .is_some_and(|t| t.elapsed() < slow_start_duration);
+        sa.insert(
+            "ferron.proxy.upstream.slow_start",
+            TraceAttributeValue::Bool(in_slow_start),
+        );
     }
 }
 
@@ -256,13 +256,11 @@ pub(crate) fn resolved_ip_attrs(
 ) -> Vec<(&'static str, ferron_observability::MetricAttributeValue)> {
     use ferron_observability::MetricAttributeValue;
     let mut attrs = Vec::with_capacity(2);
-    if metrics_resolved_ip {
-        if let Some(ref ip) = backend.connect_to {
-            attrs.push((
-                "ferron.proxy.backend_resolved_ip",
-                MetricAttributeValue::String(ip.to_string()),
-            ));
-        }
+    if metrics_resolved_ip && let Some(ref ip) = backend.connect_to {
+        attrs.push((
+            "ferron.proxy.backend_resolved_ip",
+            MetricAttributeValue::String(ip.to_string()),
+        ));
     }
     attrs.push((
         "ferron.proxy.dns_status",

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -10,10 +10,10 @@ use rustc_hash::FxBuildHasher;
 
 use crate::types::circuit::CircuitBreakerState;
 use crate::types::upstream::ResolvedUpstream;
+use crate::upstream::BackendSet;
 use crate::upstream::lb::{
     ConsistentHashRing, LoadBalancerAlgorithmInner, WeightedRoundRobinState,
 };
-use crate::upstream::BackendSet;
 
 use super::*;
 

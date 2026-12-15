@@ -152,12 +152,11 @@ pub(super) async fn resolve_strict_dns(cfg: StaticUpstream) -> Vec<Arc<ResolvedU
 
     if let Some(cached) = super::dns_cache::get_strict_dns(&hostname, port, &cfg.dns_servers).await
     {
-        if cached.is_empty() {
-            if let Some((_, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
-            {
-                // Log a warning if no upstreams were resolved
-                log_no_records(&event_sink, &hostname);
-            }
+        if cached.is_empty()
+            && let Some((_, event_sink)) = crate::runtime_handle::try_get_secondary_runtime_handle()
+        {
+            // Log a warning if no upstreams were resolved
+            log_no_records(&event_sink, &hostname);
         }
 
         return cached;

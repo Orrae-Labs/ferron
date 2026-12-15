@@ -4,8 +4,8 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::thread::ThreadId;
 
@@ -255,7 +255,10 @@ impl<S: SendableStreamPoll> SendStreamPoll<S> {
                 self.obtained_dropped,
                 "the SendStreamPoll can be used only once if drop guard is not obtained"
             );
-            assert!(self.prev_inner.is_none(), "the SendStreamPoll can be moved only once across threads or if it is marked as dropped");
+            assert!(
+                self.prev_inner.is_none(),
+                "the SendStreamPoll can be moved only once across threads or if it is marked as dropped"
+            );
 
             // Keep the old stream undropped: it belongs to another thread (or
             // its copy in the drop guard was already released), so only the
@@ -413,16 +416,16 @@ pub struct SendStreamPollDropGuard<S: SendableStreamPoll> {
 impl<S: SendableStreamPoll> Drop for SendStreamPollDropGuard<S> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(inner) = self.inner.take() {
-            if !self.marked_dropped.swap(true, Ordering::Relaxed) {
-                // Drop if not marked as dropped
-                // Release the copy without closing the fd: the wrapper may
-                // still rebuild a stream from it.
-                #[cfg(unix)]
-                let _fd_left_open = ManuallyDrop::into_inner(inner).into_raw_fd();
-                #[cfg(not(unix))]
-                let _socket_left_open = ManuallyDrop::into_inner(inner).into_raw_socket();
-            }
+        if let Some(inner) = self.inner.take()
+            && !self.marked_dropped.swap(true, Ordering::Relaxed)
+        {
+            // Drop if not marked as dropped
+            // Release the copy without closing the fd: the wrapper may
+            // still rebuild a stream from it.
+            #[cfg(unix)]
+            let _fd_left_open = ManuallyDrop::into_inner(inner).into_raw_fd();
+            #[cfg(not(unix))]
+            let _socket_left_open = ManuallyDrop::into_inner(inner).into_raw_socket();
         }
     }
 }

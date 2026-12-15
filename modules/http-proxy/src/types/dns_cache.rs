@@ -391,9 +391,11 @@ mod tests {
         let upstreams = vec![];
 
         // Initially empty
-        assert!(get_strict_dns(&hostname, port, &dns_servers)
-            .await
-            .is_none());
+        assert!(
+            get_strict_dns(&hostname, port, &dns_servers)
+                .await
+                .is_none()
+        );
 
         // Insert with long TTL
         insert_strict_dns(
@@ -436,9 +438,11 @@ mod tests {
         insert_strict_dns(&hostname, port, &dns_servers, vec![], Duration::ZERO);
 
         // Should miss (expired)
-        assert!(get_strict_dns(&hostname, port, &dns_servers)
-            .await
-            .is_none());
+        assert!(
+            get_strict_dns(&hostname, port, &dns_servers)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -453,9 +457,11 @@ mod tests {
         cleanup_expired();
 
         // Should be gone
-        assert!(get_strict_dns(&hostname, port, &dns_servers)
-            .await
-            .is_none());
+        assert!(
+            get_strict_dns(&hostname, port, &dns_servers)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -469,9 +475,11 @@ mod tests {
                 let hostname = hostname.clone();
                 let dns_servers = dns_servers.clone();
                 tokio::spawn(async move {
-                    assert!(get_strict_dns(&hostname, port, &dns_servers)
-                        .await
-                        .is_some());
+                    assert!(
+                        get_strict_dns(&hostname, port, &dns_servers)
+                            .await
+                            .is_some()
+                    );
                 })
             })
             .collect::<Vec<_>>();

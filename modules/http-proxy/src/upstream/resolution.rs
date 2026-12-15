@@ -6,9 +6,9 @@ use std::sync::Arc;
 use rustc_hash::FxHashSet;
 
 use crate::config::AffinityType;
+use crate::types::ConnectionsTrackState;
 use crate::types::health::HealthCheckStateMap;
 use crate::types::upstream::{ResolvedUpstream, Upstream};
-use crate::types::ConnectionsTrackState;
 use crate::upstream::circuit::CircuitBreaker;
 use crate::upstream::lb::{ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner};
 
@@ -166,10 +166,10 @@ impl<'a> BackendSet<'a> {
 
         let mut unhealthy: FxHashSet<usize> = FxHashSet::default();
         for (i, u) in self.upstreams.iter().enumerate() {
-            if let Some(state_map) = self.health_check_state {
-                if !crate::health_check::is_upstream_healthy(state_map, u) {
-                    unhealthy.insert(i);
-                }
+            if let Some(state_map) = self.health_check_state
+                && !crate::health_check::is_upstream_healthy(state_map, u)
+            {
+                unhealthy.insert(i);
             }
             if !unhealthy.contains(&i) && self.tried.contains(u) {
                 unhealthy.insert(i);

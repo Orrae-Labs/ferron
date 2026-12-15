@@ -180,15 +180,13 @@ pub(crate) fn parse_proxy_config(
         .configuration
         .get_entries("proxy_concurrent_conns", false)
         .first()
-    {
-        if let Some(limit) = conns_entry
+        && let Some(limit) = conns_entry
             .args
             .first()
             .and_then(ServerConfigurationValue::as_number)
             .and_then(non_negative_usize)
-        {
-            cfg.concurrent_conns = Some(limit);
-        }
+    {
+        cfg.concurrent_conns = Some(limit);
     }
 
     Ok(Some(cfg))
@@ -204,17 +202,17 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
                     if (0..=1).contains(&alpha) {
                         ewma_params.alpha = ferron_core::cast::i64_to_f64(alpha);
                     }
-                } else if let Some(alpha) = first_float(entries) {
-                    if (0.0..=1.0).contains(&alpha) {
-                        ewma_params.alpha = alpha;
-                    }
+                } else if let Some(alpha) = first_float(entries)
+                    && (0.0..=1.0).contains(&alpha)
+                {
+                    ewma_params.alpha = alpha;
                 }
             }
             "decay_half_life" => {
-                if let Some(half_life) = first_duration(entries).map(|d| d.as_secs_f64()) {
-                    if half_life > 0.0 {
-                        ewma_params.decay_half_life_secs = half_life;
-                    }
+                if let Some(half_life) = first_duration(entries).map(|d| d.as_secs_f64())
+                    && half_life > 0.0
+                {
+                    ewma_params.decay_half_life_secs = half_life;
                 }
             }
             "connection_penalty" => {
@@ -222,10 +220,10 @@ fn parse_p2c_ewma(children: &ServerConfigurationBlock) -> P2cEwmaParams {
                     if penalty >= 0 {
                         ewma_params.connection_penalty = ferron_core::cast::i64_to_f64(penalty);
                     }
-                } else if let Some(penalty) = first_float(entries) {
-                    if penalty >= 0.0 {
-                        ewma_params.connection_penalty = penalty;
-                    }
+                } else if let Some(penalty) = first_float(entries)
+                    && penalty >= 0.0
+                {
+                    ewma_params.connection_penalty = penalty;
                 }
             }
             "default_ewma" => {
@@ -331,18 +329,18 @@ fn parse_proxy_block(
             "circuit_breaker" => {
                 if let Some(enabled) = first_flag(entries) {
                     cfg.circuit_breaker.enabled = enabled;
-                    if enabled {
-                        if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
-                            parse_circuit_breaker(children, &mut cfg.circuit_breaker);
-                        }
+                    if enabled
+                        && let Some(children) = entries.first().and_then(|e| e.children.as_ref())
+                    {
+                        parse_circuit_breaker(children, &mut cfg.circuit_breaker);
                     }
                 }
             }
             "max_retries_per_upstream" => {
-                if let Some(retries) = first_number(entries) {
-                    if retries >= 0 {
-                        cfg.max_retries_per_upstream = u32::try_from(retries).unwrap_or(u32::MAX);
-                    }
+                if let Some(retries) = first_number(entries)
+                    && retries >= 0
+                {
+                    cfg.max_retries_per_upstream = u32::try_from(retries).unwrap_or(u32::MAX);
                 }
             }
             "retry_interval" => {
@@ -385,14 +383,13 @@ fn parse_proxy_block(
                 }
             }
             "affinity" => {
-                if let Some(entry) = entries.first() {
-                    if let Some(affinity_type) = entry
+                if let Some(entry) = entries.first()
+                    && let Some(affinity_type) = entry
                         .args
                         .first()
                         .and_then(ServerConfigurationValue::as_str)
-                    {
-                        cfg.affinity = Some(parse_affinity_entry(affinity_type, entry)?);
-                    }
+                {
+                    cfg.affinity = Some(parse_affinity_entry(affinity_type, entry)?);
                 }
             }
             _ => {}

@@ -9,9 +9,8 @@ use rustls::pki_types::pem::PemObject;
 use super::resilience::parse_active_health_check;
 use super::types::ProxyConfig;
 use super::{
-    first_arg, first_duration, first_flag, first_number, first_str, first_string,
-    load_certificates, DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS,
-    TLS_FILE_CACHE,
+    DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_KEEPALIVE_IDLE_TIMEOUT_MS, TLS_FILE_CACHE, first_arg,
+    first_duration, first_flag, first_number, first_str, first_string, load_certificates,
 };
 use crate::types::health::UpstreamHealthCheckConfig;
 use crate::types::upstream::SrvUpstream;
@@ -106,10 +105,10 @@ impl CommonUpstreamOptions {
             "active_check" => {
                 if let Some(enabled) = first_flag(entries) {
                     self.health_check_config.enabled = enabled;
-                    if enabled {
-                        if let Some(children) = entries.first().and_then(|e| e.children.as_ref()) {
-                            parse_active_health_check(children, &mut self.health_check_config)?;
-                        }
+                    if enabled
+                        && let Some(children) = entries.first().and_then(|e| e.children.as_ref())
+                    {
+                        parse_active_health_check(children, &mut self.health_check_config)?;
                     }
                 }
             }

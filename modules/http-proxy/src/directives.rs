@@ -6,7 +6,14 @@ pub(crate) fn register_core_proxy_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
     use ferron_core::directives::DirectiveSubblock;
-    register_directive_with_link(registry, "proxy", "proxy <url> | proxy { ... }", "This directive enables reverse proxying with upstream, circuit breaker, retry, affinity, and connection settings.", subblock("http_proxy"), DirectiveSubblock::default());
+    register_directive_with_link(
+        registry,
+        "proxy",
+        "proxy <url> | proxy { ... }",
+        "This directive enables reverse proxying with upstream, circuit breaker, retry, affinity, and connection settings.",
+        subblock("http_proxy"),
+        DirectiveSubblock::default(),
+    );
     register_directive(
         registry,
         "proxy_concurrent_conns",
@@ -14,7 +21,14 @@ pub(crate) fn register_core_proxy_directives(
         "This directive sets the global or per-host limit for concurrent proxy connections.",
         DirectiveSubblock::default(),
     );
-    register_directive_with_link(registry, "upstream", "upstream <url> { ... }", "This directive defines an upstream backend with connection limits, TLS, DNS, and active health check settings.", subblock("http_proxy_upstream"), subblock("http_proxy"));
+    register_directive_with_link(
+        registry,
+        "upstream",
+        "upstream <url> { ... }",
+        "This directive defines an upstream backend with connection limits, TLS, DNS, and active health check settings.",
+        subblock("http_proxy_upstream"),
+        subblock("http_proxy"),
+    );
     register_directive_with_link(
         registry,
         "algorithm",
@@ -194,7 +208,14 @@ pub(crate) fn register_upstream_connection_directives(
 pub(crate) fn register_circuit_breaker_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
-    register_directive_with_link(registry, "circuit_breaker", "circuit_breaker [bool] | circuit_breaker { ... }", "This directive configures circuit breaker with fail thresholds, window, and slow start settings.", subblock("http_proxy_circuit_breaker"), subblock("http_proxy"));
+    register_directive_with_link(
+        registry,
+        "circuit_breaker",
+        "circuit_breaker [bool] | circuit_breaker { ... }",
+        "This directive configures circuit breaker with fail thresholds, window, and slow start settings.",
+        subblock("http_proxy_circuit_breaker"),
+        subblock("http_proxy"),
+    );
     register_directive(
         registry,
         "max_fails",
@@ -261,7 +282,14 @@ pub(crate) fn register_circuit_breaker_directives(
 pub(crate) fn register_retry_budget_directives(
     registry: &mut ferron_core::directives::DirectiveRegistry,
 ) {
-    register_directive_with_link(registry, "retry_budget", "retry_budget [bool] | retry_budget { ... }", "This directive configures retry budget with max retry rate, token bucket, and refill settings.", subblock("http_proxy_retry_budget"), subblock("http_proxy"));
+    register_directive_with_link(
+        registry,
+        "retry_budget",
+        "retry_budget [bool] | retry_budget { ... }",
+        "This directive configures retry budget with max retry rate, token bucket, and refill settings.",
+        subblock("http_proxy_retry_budget"),
+        subblock("http_proxy"),
+    );
     register_directive(
         registry,
         "max_retry_rate",
@@ -381,7 +409,13 @@ pub(crate) fn register_affinity_directives(
         subblock("http_proxy_affinity"),
         subblock("http_proxy"),
     );
-    register_directive(registry, "name", "name <value>", "This directive sets the cookie name for cookie affinity or header name for header affinity.", subblock("http_proxy_affinity"));
+    register_directive(
+        registry,
+        "name",
+        "name <value>",
+        "This directive sets the cookie name for cookie affinity or header name for header affinity.",
+        subblock("http_proxy_affinity"),
+    );
     register_directive(
         registry,
         "ttl",

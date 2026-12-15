@@ -1,11 +1,11 @@
 //! Circuit breaker types.
 
+use std::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
 use std::sync::atomic::AtomicU32;
 #[cfg(target_has_atomic = "64")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU8};
-use std::sync::Arc;
 
 #[expect(
     clippy::redundant_pub_crate,
