@@ -13,9 +13,15 @@ use regex::{Regex, RegexBuilder};
 
 use crate::RewriteEngine;
 
+#[derive(Clone, Copy, Default)]
+struct PathKind {
+    is_file: bool,
+    is_directory: bool,
+}
+
 /// A TTL cache for file/directory metadata lookups.
 struct MetadataCache {
-    cache: dashmap::DashMap<PathBuf, (bool, bool, std::time::Instant)>,
+    cache: dashmap::DashMap<PathBuf, (PathKind, std::time::Instant)>,
     ttl: Duration,
 }
 
@@ -27,25 +33,23 @@ impl MetadataCache {
         }
     }
 
-    fn get(&self, path: &Path) -> Option<(bool, bool)> {
+    fn get(&self, path: &Path) -> Option<PathKind> {
         self.cache.get(path).and_then(|r| {
-            let (is_file, is_dir, ts) = r.value();
+            let (kind, ts) = r.value();
             if ts.elapsed() < self.ttl {
-                Some((*is_file, *is_dir))
+                Some(*kind)
             } else {
                 None
             }
         })
     }
 
-    fn insert(&self, path: PathBuf, is_file: bool, is_dir: bool) {
-        // Periodic cleanup
+    fn insert(&self, path: PathBuf, kind: PathKind) {
         if self.cache.len() > 10_000 {
             let ttl = self.ttl;
-            self.cache.retain(|_, (_, _, ts)| ts.elapsed() < ttl);
+            self.cache.retain(|_, (_, ts)| ts.elapsed() < ttl);
         }
-        self.cache
-            .insert(path, (is_file, is_dir, std::time::Instant::now()));
+        self.cache.insert(path, (kind, std::time::Instant::now()));
     }
 }
 
@@ -83,7 +87,6 @@ pub(crate) struct RewriteRule {
     pub allow_double_slashes: bool,
 }
 
-/// Default values for rewrite rule options.
 impl RewriteRule {
     const DEFAULT_DIRECTORY: bool = true;
     const DEFAULT_FILE: bool = true;
@@ -115,7 +118,6 @@ pub(crate) fn parse_rewrite_config(
     rules
 }
 
-/// Parse a single `rewrite` directive entry into a `RewriteRule`.
 fn parse_rewrite_entry(
     entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     engine: &RewriteEngine,
@@ -127,7 +129,6 @@ fn parse_rewrite_entry(
     let regex_str = regex_str.as_str()?;
     let replacement = replacement.as_str()?.to_string();
 
-    // Cached regex for performance
     let regex = if let Some(cached) = engine.compiled_regexes.get(regex_str) {
         cached.clone()
     } else {
@@ -173,7 +174,6 @@ fn parse_rewrite_entry(
     })
 }
 
-/// Parse optional block options inside a `rewrite { ... }` block.
 fn parse_rewrite_options(block: &ServerConfigurationBlock) -> (bool, bool, bool, bool) {
     let is_directory = block
         .directives
@@ -206,7 +206,6 @@ fn parse_rewrite_options(block: &ServerConfigurationBlock) -> (bool, bool, bool,
     (is_directory, is_file, last, allow_double_slashes)
 }
 
-/// Check whether `rewrite_log` is enabled in the layered configuration.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -217,15 +216,12 @@ pub(crate) fn is_rewrite_log_enabled(config: &LayeredConfiguration) -> bool {
         .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag)
 }
 
-/// Resolve the filesystem path from a URL path and the configured root directory.
-/// Returns the joined path and (`is_file`, `is_directory`) metadata.
 #[expect(
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
 )]
-async fn resolve_path_metadata(url_path: &str, root: &str) -> (PathBuf, Option<(bool, bool)>) {
+async fn resolve_path_metadata(url_path: &str, root: &str) -> Option<PathKind> {
     let mut relative = url_path.trim_start_matches('/');
-    // Strip query string
     if let Some(pos) = relative.find('?') {
         relative = &relative[..pos];
     }
@@ -233,17 +229,19 @@ async fn resolve_path_metadata(url_path: &str, root: &str) -> (PathBuf, Option<(
     let joined = Path::new(root).join(relative);
     let cache = metadata_cache();
     if let Some(meta) = cache.get(&joined) {
-        return (joined, Some(meta));
+        return Some(meta);
     }
 
-    // Spawn a blocking metadata lookup
     let result = zincio::fs::metadata(&joined).await;
-    let meta = result.ok().map(|m| (m.is_file(), m.is_dir()));
-    if let Some((is_file, is_dir)) = meta {
-        cache.insert(joined.clone(), is_file, is_dir);
+    let meta = result.ok().map(|m| PathKind {
+        is_file: m.is_file(),
+        is_directory: m.is_dir(),
+    });
+    if let Some(kind) = meta {
+        cache.insert(joined, kind);
     }
 
-    (joined, meta)
+    meta
 }
 
 /// One rewrite rule firing within a request: which rule ran and what it did.
@@ -280,7 +278,6 @@ pub(crate) enum RewriteResult {
     InvalidRewrite { rule_index: usize },
 }
 
-/// Apply rewrite rules to a URL, returning the result.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -307,8 +304,11 @@ pub(crate) async fn apply_rewrite_rules(
         if (!rule.is_file || !rule.is_directory)
             && let Some(root) = root
         {
-            let (_joined, metadata) = resolve_path_metadata(&rewritten, root).await;
-            let (is_file, is_directory) = metadata.unwrap_or((false, false));
+            let metadata = resolve_path_metadata(&rewritten, root).await;
+            let PathKind {
+                is_file,
+                is_directory,
+            } = metadata.unwrap_or_default();
 
             if (!rule.is_file && is_file) || (!rule.is_directory && is_directory) {
                 continue;

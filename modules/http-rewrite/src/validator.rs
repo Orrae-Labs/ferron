@@ -49,7 +49,6 @@ impl RewriteValidator {
             .with_span(entry_span(entry)));
         };
 
-        // Compiling full regex just to validate it... :')
         if regex
             .as_string_with_interpolations(&std::collections::HashMap::new())
             .is_none_or(|ref re| regex::Regex::new(re).is_err())

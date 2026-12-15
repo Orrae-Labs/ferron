@@ -218,7 +218,6 @@ impl Stage<HttpContext> for RewriteStage {
             .get_value("root", false)
             .and_then(|v| v.as_string_with_interpolations(ctx));
 
-        // We need a mutable request reference to mutate the URI
         let Some(req) = ctx.req.as_mut() else {
             return Ok(true);
         };
@@ -254,12 +253,10 @@ impl Stage<HttpContext> for RewriteStage {
 
         let should_log = is_rewrite_log_enabled(&ctx.configuration);
 
-        // Store original URI if not already set
         if ctx.original_uri.is_none() {
             ctx.original_uri = Some(req.uri().clone());
         }
 
-        // Mutate the request URI
         let mut uri_parts = req.uri().clone().into_parts();
         let new_path_and_query = if let Ok(uri) = rewritten.parse::<http::Uri>() {
             uri.into_parts().path_and_query
@@ -296,7 +293,6 @@ fn rule_number(rule_index: usize) -> i64 {
     count_to_i64(rule_index).saturating_add(1)
 }
 
-/// Returns the operator-chosen name of the rule at `rule_index`, if it has one.
 fn rule_name(rules: &[RewriteRule], rule_index: usize) -> Option<&str> {
     rules.get(rule_index).and_then(|rule| rule.name.as_deref())
 }
@@ -372,7 +368,6 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
 }
 
 /// Emits one counter increment per fired rule so dashboards can break down rewrites by rule.
-/// Single-rule rewrites behave exactly as before.
 fn emit_rewrite_metrics(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteStep]) {
     for step in steps {
         let mut metric_attrs = vec![(
