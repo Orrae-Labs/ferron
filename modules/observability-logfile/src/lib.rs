@@ -271,9 +271,9 @@ impl Module for LogFileObservabilityModule {
                                             .as_string_with_interpolations(&log_variables));
 
                                     if let Some(log_path) = log_path
-                                        && let Some(mut message) =
+                                        && let Some(message) =
                                           format_log_event(le, &msg.log_config, &registry) {
-                                        message = message.clone().replace('\n', "\n  ");
+                                        let mut message = message.replace('\n', "\n  ");
                                         message.push('\n');
 
                                         // Read rotation config for error log
