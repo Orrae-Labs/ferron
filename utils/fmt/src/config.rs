@@ -20,19 +20,6 @@ pub(crate) struct FormatConfig {
     pub sort_directives: bool,
 }
 
-impl Default for FormatConfig {
-    fn default() -> Self {
-        Self {
-            indent: Indent::Spaces { width: 4 },
-            quote_style: QuoteStyle::Auto,
-            normalize_quotes: true,
-            max_blank_lines: 2,
-            trailing_newline: true,
-            sort_directives: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,

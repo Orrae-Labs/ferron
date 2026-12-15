@@ -65,22 +65,28 @@ struct Cli {
     output: Option<PathBuf>,
 }
 
+impl Cli {
+    const fn format_config(&self) -> FormatConfig {
+        FormatConfig {
+            indent: match self.indent_style {
+                IndentStyle::Spaces => Indent::Spaces {
+                    width: self.indent_width,
+                },
+                IndentStyle::Tabs => Indent::Tabs,
+            },
+            quote_style: self.quote_style,
+            normalize_quotes: !self.no_normalize_quotes,
+            max_blank_lines: self.max_blank_lines,
+            trailing_newline: !self.no_trailing_newline,
+            sort_directives: self.sort_directives,
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
 
-    let fmt_config = FormatConfig {
-        indent: match cli.indent_style {
-            IndentStyle::Spaces => Indent::Spaces {
-                width: cli.indent_width,
-            },
-            IndentStyle::Tabs => Indent::Tabs,
-        },
-        quote_style: cli.quote_style,
-        normalize_quotes: !cli.no_normalize_quotes,
-        max_blank_lines: cli.max_blank_lines,
-        trailing_newline: !cli.no_trailing_newline,
-        sort_directives: cli.sort_directives,
-    };
+    let fmt_config = cli.format_config();
 
     let input = match read_input(cli.file.as_deref()) {
         Ok(input) => input,

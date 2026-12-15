@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use ferronconf::{
-    Block, Config, HostBlock, HostLabels, HostPattern, MatchBlock, Operand, SnippetBlock,
+    Block, Config, HostBlock, HostLabels, HostPattern, MatchBlock, Operand, SnippetBlock, Span,
     Statement, StringPart, Value,
 };
 
@@ -270,23 +270,24 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    fn format_string(&self, s: &str, span: Span, output: &mut String) {
+        let is_raw = self
+            .source
+            .is_some_and(|a| a.is_raw(span.line, span.column));
+        if is_raw {
+            output.push_str(&format_raw_string(s));
+        } else if self.config.normalize_quotes {
+            output.push_str(&format_string_value(s, self.config.quote_style));
+        } else {
+            output.push('"');
+            output.push_str(&crate::quoting::escape_quoted_string(s));
+            output.push('"');
+        }
+    }
+
     fn format_value(&self, value: &Value, output: &mut String) {
         match value {
-            Value::String(s, span) => {
-                let is_raw = self
-                    .source
-                    .is_some_and(|a| a.is_raw(span.line, span.column));
-                if is_raw {
-                    output.push_str(&format_raw_string(s));
-                } else if self.config.normalize_quotes {
-                    output.push_str(&format_string_value(s, self.config.quote_style));
-                } else {
-                    // Preserve original quoting style
-                    output.push('"');
-                    output.push_str(&crate::quoting::escape_quoted_string(s));
-                    output.push('"');
-                }
-            }
+            Value::String(s, span) => self.format_string(s, *span, output),
             Value::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
@@ -353,20 +354,7 @@ impl<'a> Formatter<'a> {
             Operand::Identifier(parts, _) => {
                 output.push_str(&parts.join("."));
             }
-            Operand::String(s, span) => {
-                let is_raw = self
-                    .source
-                    .is_some_and(|a| a.is_raw(span.line, span.column));
-                if is_raw {
-                    output.push_str(&format_raw_string(s));
-                } else if self.config.normalize_quotes {
-                    output.push_str(&format_string_value(s, self.config.quote_style));
-                } else {
-                    output.push('"');
-                    output.push_str(&crate::quoting::escape_quoted_string(s));
-                    output.push('"');
-                }
-            }
+            Operand::String(s, span) => self.format_string(s, *span, output),
             Operand::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
@@ -505,10 +493,11 @@ fn skip_line_continuation(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) 
 mod tests {
     use super::*;
     use crate::config::{FormatConfig, Indent, QuoteStyle};
+    use clap::Parser as _;
     use std::str::FromStr;
 
     fn default_config() -> FormatConfig {
-        FormatConfig::default()
+        crate::Cli::parse_from(["ferron-fmt"]).format_config()
     }
 
     #[test]
