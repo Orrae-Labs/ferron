@@ -73,6 +73,6 @@ fn main() {
 
     println!("The generated password hash: {password_hash}");
     println!(
-    "Refer to the Ferron configuration documentation for information on how to configure the users with passwords"
-  );
+        "Refer to the Ferron configuration documentation for information on how to configure the users with passwords"
+    );
 }

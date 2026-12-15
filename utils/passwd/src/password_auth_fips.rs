@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use base64::{engine::general_purpose::STANDARD_NO_PAD as B64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD as B64};
 
 /// PBKDF2 iteration count, per the OWASP Password Storage Cheat Sheet.
 /// The `expect` runs at compile time, so a zero count fails the build.
