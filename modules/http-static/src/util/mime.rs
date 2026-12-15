@@ -19,21 +19,21 @@ pub(crate) fn get_content_type(
     config: &LayeredConfiguration,
 ) -> Option<String> {
     for entry in config.get_entries("mime_type", false) {
-        if let [key_arg, type_arg, ..] = entry.args.as_slice() {
-            if let (Some(key), Some(mime_type)) = (key_arg.as_str(), type_arg.as_str()) {
-                let ext_match = path
-                    .extension()
-                    .map(|e| e.to_string_lossy())
-                    .map_or_default(|s| s.to_string());
-                if key == ext_match || key == format!(".{ext_match}") {
-                    if http::HeaderValue::from_str(mime_type).is_ok() {
-                        return Some(mime_type.to_string());
-                    }
-                    ferron_core::log_warn!(
-                        "Ignoring `mime_type` mapping for `.{ext_match}`: the value is not a valid \
-                         HTTP header value"
-                    );
+        if let [key_arg, type_arg, ..] = entry.args.as_slice()
+            && let (Some(key), Some(mime_type)) = (key_arg.as_str(), type_arg.as_str())
+        {
+            let ext_match = path
+                .extension()
+                .map(|e| e.to_string_lossy())
+                .map_or_default(|s| s.to_string());
+            if key == ext_match || key == format!(".{ext_match}") {
+                if http::HeaderValue::from_str(mime_type).is_ok() {
+                    return Some(mime_type.to_string());
                 }
+                ferron_core::log_warn!(
+                    "Ignoring `mime_type` mapping for `.{ext_match}`: the value is not a valid \
+                         HTTP header value"
+                );
             }
         }
     }

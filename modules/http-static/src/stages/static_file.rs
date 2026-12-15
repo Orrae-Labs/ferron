@@ -10,7 +10,7 @@ use bytes::Bytes;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
@@ -28,15 +28,15 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, StreamBody};
 
 use crate::util::compression::{
+    Compression, NON_COMPRESSIBLE_FILE_EXTENSIONS, PREFERRED_CONTENT_ENCODING,
     compress_streaming_brotli, compress_streaming_deflate, compress_streaming_gzip,
-    compress_streaming_zstd, Compression, NON_COMPRESSIBLE_FILE_EXTENSIONS,
-    PREFERRED_CONTENT_ENCODING,
+    compress_streaming_zstd,
 };
 mod dictionary;
 
 use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
-use self::dictionary::{delta_request, open_delta, SelectedDelta, SkipReason};
+use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
 use crate::util::etag::{
     build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
     not_modified_etag, split_etag_request,
@@ -44,8 +44,8 @@ use crate::util::etag::{
 use crate::util::file_stream::FileStream;
 use crate::util::mime::get_content_type;
 use crate::util::multipart_byterange::MultipartByterangeBody;
-use crate::util::range::{parse_range_header, RangeParseError};
-use crate::util::zerocopy::{install_zerocopy, zerocopy_fd, ZerocopyFd};
+use crate::util::range::{RangeParseError, parse_range_header};
+use crate::util::zerocopy::{ZerocopyFd, install_zerocopy, zerocopy_fd};
 
 type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -411,10 +411,12 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
     };
 
     let groups: Vec<BTreeSet<String>> = if accept_enc == "*" {
-        vec![PREFERRED_CONTENT_ENCODING
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect()]
+        vec![
+            PREFERRED_CONTENT_ENCODING
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        ]
     } else {
         parse_q_value_header_grouped(accept_enc)
     };
@@ -1043,11 +1045,21 @@ fn delta_etag_opaque(etag: &str, delta: &SelectedDelta) -> String {
 /// cross-origin `cors` request whatever its `Origin`.
 const fn vary_value(etag: bool, accept_encoding: bool, available_dictionary: bool) -> &'static str {
     match (etag, accept_encoding, available_dictionary) {
-        (true, true, true) => "Accept-Encoding, Available-Dictionary, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site",
-        (true, true, false) => "Accept-Encoding, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range",
-        (true, false, _) => "If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range",
-        (false, true, true) => "Accept-Encoding, Available-Dictionary, If-Modified-Since, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site",
-        (false, true, false) => "Accept-Encoding, If-Modified-Since, If-Range, If-Unmodified-Since, Range",
+        (true, true, true) => {
+            "Accept-Encoding, Available-Dictionary, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site"
+        }
+        (true, true, false) => {
+            "Accept-Encoding, If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range"
+        }
+        (true, false, _) => {
+            "If-Match, If-Modified-Since, If-None-Match, If-Range, If-Unmodified-Since, Range"
+        }
+        (false, true, true) => {
+            "Accept-Encoding, Available-Dictionary, If-Modified-Since, If-Range, If-Unmodified-Since, Range, Sec-Fetch-Mode, Sec-Fetch-Site"
+        }
+        (false, true, false) => {
+            "Accept-Encoding, If-Modified-Since, If-Range, If-Unmodified-Since, Range"
+        }
         (false, false, _) => "If-Modified-Since, If-Range, If-Unmodified-Since, Range",
     }
 }
@@ -1072,8 +1084,8 @@ fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
 #[cfg(test)]
 mod tests {
     use super::{if_range_matches, user_agent_breaks_compression, vary_value};
-    use http::header::{self, HeaderValue};
     use http::HeaderMap;
+    use http::header::{self, HeaderValue};
     use std::time::{Duration, SystemTime};
 
     // Requirement: Netscape 4.06 to 4.08 get no compression at all, other

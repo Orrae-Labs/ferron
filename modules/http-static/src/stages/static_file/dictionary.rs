@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ferron_compression_dictionary::{
-    read_offer, sidecar_file_name, DictionaryCoding, DictionaryHash, DictionaryOffer, OfferRefusal,
+    DictionaryCoding, DictionaryHash, DictionaryOffer, OfferRefusal, read_offer, sidecar_file_name,
 };
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use http::header::HeaderMap;

@@ -1,9 +1,9 @@
 //! Compression-related utilities for static file serving.
 
+use async_compression::Level;
 use async_compression::brotli::EncoderParams;
 use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
-use async_compression::Level;
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use http_body::Frame;
@@ -227,7 +227,7 @@ pub(crate) static NON_COMPRESSIBLE_FILE_EXTENSIONS: phf::Set<&'static str> = phf
 };
 
 macro_rules! compress_streaming {
-    ($fn_name:ident, $compression:expr) => {
+    ($fn_name:ident, $compression:expr_2021) => {
         #[expect(clippy::redundant_pub_crate, reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`")]
         pub(crate) fn $fn_name(
             file: ferron_http::file_descriptor::ReusedFile,

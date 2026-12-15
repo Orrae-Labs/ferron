@@ -58,7 +58,7 @@ impl Body for MultipartByterangeBody {
             if let Some(current_stream) = this.current_stream.as_pin_mut() {
                 match current_stream.poll_next(cx) {
                     Poll::Ready(Some(result)) => {
-                        return Poll::Ready(Some(result.map(http_body::Frame::data)))
+                        return Poll::Ready(Some(result.map(http_body::Frame::data)));
                     }
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(_) => {}

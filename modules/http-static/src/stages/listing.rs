@@ -10,17 +10,17 @@ use chrono::{DateTime, Local};
 use ferron_core::cast::u64_to_f64;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::HttpRequest;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::util::anti_xss::anti_xss;
-use ferron_http::HttpRequest;
-use ferron_http::{format_page, HttpFileContext, HttpResponse};
+use ferron_http::{HttpFileContext, HttpResponse, format_page};
 use ferron_observability::{
     Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
 };
-use http::{header, HeaderValue, Method, Response, StatusCode};
+use http::{HeaderValue, Method, Response, StatusCode, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 

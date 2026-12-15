@@ -102,7 +102,7 @@ fn chunk_read(
     file: &SendWrapper<Rc<SharedFile>>,
     pos: u64,
     remaining: Option<u64>,
-) -> SendWrapper<impl Future<Output = ReadChunkResult>> {
+) -> SendWrapper<impl Future<Output = ReadChunkResult> + use<>> {
     SendWrapper::new(read_chunk(file.clone(), pos, remaining))
 }
 

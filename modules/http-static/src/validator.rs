@@ -64,19 +64,16 @@ impl ferron_core::config::validator::ConfigurationValidator for HttpStaticConfig
                 args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
         }
 
-        if let Some(entries) = config.directives.get("file_cache_control") {
-            if let Some(entry) = entries.first() {
-                if let Some(ServerConfigurationValue::String(cache_control, span)) =
-                    entry.args.first()
-                {
-                    check_header_value(
-                        "`file_cache_control`",
-                        cache_control,
-                        span.clone(),
-                        "Cache-Control",
-                    )?;
-                }
-            }
+        if let Some(entries) = config.directives.get("file_cache_control")
+            && let Some(entry) = entries.first()
+            && let Some(ServerConfigurationValue::String(cache_control, span)) = entry.args.first()
+        {
+            check_header_value(
+                "`file_cache_control`",
+                cache_control,
+                span.clone(),
+                "Cache-Control",
+            )?;
         }
 
         // A `mime_type` value is sent as a `Content-Type` response header and is

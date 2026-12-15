@@ -8,12 +8,12 @@ use bytes::Bytes;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::file_descriptor::ReusedFile;
 use ferron_http::HttpErrorContext;
+use ferron_http::file_descriptor::ReusedFile;
 use futures_util::TryStreamExt;
+use http::Response;
 use http::header::{self, HeaderValue};
 use http::response::Builder;
-use http::Response;
 use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, StreamBody};
@@ -84,11 +84,9 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
                 continue;
             }
 
-            if placeholders_enabled {
-                if let Some(response) = placeholder_response(ctx, path).await {
-                    ctx.res = Some(response?);
-                    return Ok(false);
-                }
+            if placeholders_enabled && let Some(response) = placeholder_response(ctx, path).await {
+                ctx.res = Some(response?);
+                return Ok(false);
             }
 
             ctx.res = Some(file_response(ctx, file, meta.len())?);
