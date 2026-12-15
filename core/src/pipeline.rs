@@ -182,36 +182,43 @@ pub trait Stage<C>: Send + Sync {
 /// observability code. Pass the hooks to
 /// [`Pipeline::execute_with_hooks`].
 ///
-/// All methods have default no-op implementations.
-#[async_trait(?Send)]
+/// All methods have default no-op implementations. The returned futures
+/// need not be `Send`: hooks run inside the pipeline future, which stays on
+/// one thread-per-core worker.
 pub trait StageHooks<C>: Send + Sync {
     /// Called before a stage's `run` method is invoked.
     #[inline]
-    async fn before_stage(&mut self, _stage: &dyn Stage<C>) {}
+    fn before_stage(&mut self, _stage: &dyn Stage<C>) -> impl Future<Output = ()> {
+        async {}
+    }
 
     /// Called after a stage's `run` method completes.
     /// `result` is the outcome of `stage.run(ctx)`.
     #[inline]
-    async fn after_stage(
+    fn after_stage(
         &mut self,
         _stage: &dyn Stage<C>,
         _result: &Result<bool, PipelineError>,
         _ctx: &mut C,
-    ) {
+    ) -> impl Future<Output = ()> {
+        async {}
     }
 
     /// Called before a stage's `run_inverse` method is invoked.
     #[inline]
-    async fn before_stage_inverse(&mut self, _stage: &dyn Stage<C>) {}
+    fn before_stage_inverse(&mut self, _stage: &dyn Stage<C>) -> impl Future<Output = ()> {
+        async {}
+    }
 
     /// Called after a stage's `run_inverse` method completes.
     #[inline]
-    async fn after_stage_inverse(
+    fn after_stage_inverse(
         &mut self,
         _stage: &dyn Stage<C>,
         _result: &Result<(), PipelineError>,
         _ctx: &mut C,
-    ) {
+    ) -> impl Future<Output = ()> {
+        async {}
     }
 }
 

@@ -123,7 +123,6 @@ impl Drop for PerStageSpanHooks<'_> {
     }
 }
 
-#[async_trait::async_trait(?Send)]
 impl<C> StageHooks<C> for PerStageSpanHooks<'_>
 where
     C: HttpContextSpanExt,
