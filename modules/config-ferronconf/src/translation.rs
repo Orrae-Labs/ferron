@@ -291,12 +291,8 @@ pub(crate) fn translate_configuration(
         }
     }
 
-    let strict_hosts = global
-        .directives
-        .get("strict_hosts")
-        .and_then(|entries| entries.first())
-        .is_some_and(ferron_core::config::ServerConfigurationDirectiveEntry::get_flag);
-    if strict_hosts && !hosts.cross_file_duplicates.is_empty() {
+    let global = global.into_block();
+    if global.get_flag("strict_hosts") && !hosts.cross_file_duplicates.is_empty() {
         anyhow::bail!(
             "{} (`strict_hosts` is enabled)",
             hosts.cross_file_duplicates.join("; ")
@@ -304,7 +300,7 @@ pub(crate) fn translate_configuration(
     }
 
     Ok(ServerConfiguration {
-        global_config: Arc::new(global.into_block()),
+        global_config: Arc::new(global),
         ports: group_hosts_by_port(hosts.hosts),
     })
 }
