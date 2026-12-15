@@ -14,8 +14,8 @@ use subtle::ConstantTimeEq;
 
 use crate::config::AdminConfig;
 use crate::handlers::{
-    admin_metrics_middleware, config_handler, health_handler, plain_response, reload_get_handler,
-    reload_handler, runtime_handler, status_handler, AdminState,
+    AdminState, admin_metrics_middleware, config_handler, health_handler, plain_response,
+    reload_get_handler, reload_handler, runtime_handler, status_handler,
 };
 
 /// A middleware that enforces Bearer token authentication.

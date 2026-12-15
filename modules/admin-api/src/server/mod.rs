@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use ferron_core::Module;
 use ferron_core::config::ServerConfiguration;
 use ferron_core::registry::Registry;
 use ferron_core::runtime::Runtime;
-use ferron_core::Module;
 use ferron_observability::CompositeEventSink;
 use hyper::service::service_fn;
 use tokio_util::sync::CancellationToken;
