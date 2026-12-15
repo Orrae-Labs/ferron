@@ -129,20 +129,12 @@ pub(crate) fn format_string_value(s: &str, style: QuoteStyle) -> String {
     }
 }
 
-/// Formats a string value, using raw string syntax if `is_raw` is true.
-///
-/// Raw strings are output as `r"..."` with no escape processing.
-/// Otherwise, delegates to [`format_string_value`].
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn format_string_value_raw(s: &str, style: QuoteStyle, is_raw: bool) -> String {
-    if is_raw {
-        format!("r\"{s}\"")
-    } else {
-        format_string_value(s, style)
-    }
+pub(crate) fn format_raw_string(s: &str) -> String {
+    format!("r\"{s}\"")
 }
 
 #[cfg(test)]

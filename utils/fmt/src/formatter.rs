@@ -9,13 +9,13 @@ use ferronconf::{
 };
 
 use crate::config::FormatConfig;
-use crate::quoting::{format_string_value, format_string_value_raw};
+use crate::quoting::{format_raw_string, format_string_value};
 use crate::source_analysis::SourceAnalysis;
 
 /// Formats a `Config` AST into a formatted string.
 ///
-/// If `source` is provided, line continuations from the original input are preserved.
-/// If `source_analysis` is provided, raw strings (`r"..."`) are preserved.
+/// If `source` is provided, line continuations and raw strings (`r"..."`) from
+/// the original input are preserved.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -23,11 +23,10 @@ use crate::source_analysis::SourceAnalysis;
 pub(crate) fn format_config_with_analysis(
     config: &Config,
     config_fmt: &FormatConfig,
-    source_analysis: Option<&SourceAnalysis>,
-    source: Option<&str>,
+    source: Option<&SourceAnalysis<'_>>,
 ) -> String {
     let mut output = String::new();
-    let mut formatter = Formatter::new(config_fmt, source_analysis, source);
+    let mut formatter = Formatter::new(config_fmt, source);
     formatter.format_config(config, &mut output);
     output
 }
@@ -35,25 +34,19 @@ pub(crate) fn format_config_with_analysis(
 /// Formats a `Config` AST into a formatted string (used in tests).
 #[cfg(test)]
 fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
-    format_config_with_analysis(config, config_fmt, None, None)
+    format_config_with_analysis(config, config_fmt, None)
 }
 
 struct Formatter<'a> {
     config: &'a FormatConfig,
-    source_analysis: Option<&'a SourceAnalysis>,
-    source: Option<&'a str>,
+    source: Option<&'a SourceAnalysis<'a>>,
     depth: usize,
 }
 
 impl<'a> Formatter<'a> {
-    const fn new(
-        config: &'a FormatConfig,
-        source_analysis: Option<&'a SourceAnalysis>,
-        source: Option<&'a str>,
-    ) -> Self {
+    const fn new(config: &'a FormatConfig, source: Option<&'a SourceAnalysis<'a>>) -> Self {
         Self {
             config,
-            source_analysis,
             source,
             depth: 0,
         }
@@ -144,7 +137,7 @@ impl<'a> Formatter<'a> {
     /// inserted before argument `arg_idx`.
     fn find_directive_continuation_gaps(&self, d: &ferronconf::Directive) -> HashSet<usize> {
         self.source.map_or_else(HashSet::new, |source| {
-            continuation_gaps(source, d.span.line, d.span.column, d.args.len())
+            continuation_gaps(source.text(), d.span.line, d.span.column, d.args.len())
         })
     }
 
@@ -281,10 +274,10 @@ impl<'a> Formatter<'a> {
         match value {
             Value::String(s, span) => {
                 let is_raw = self
-                    .source_analysis
+                    .source
                     .is_some_and(|a| a.is_raw(span.line, span.column));
                 if is_raw {
-                    output.push_str(&format_string_value_raw(s, self.config.quote_style, true));
+                    output.push_str(&format_raw_string(s));
                 } else if self.config.normalize_quotes {
                     output.push_str(&format_string_value(s, self.config.quote_style));
                 } else {
@@ -362,10 +355,10 @@ impl<'a> Formatter<'a> {
             }
             Operand::String(s, span) => {
                 let is_raw = self
-                    .source_analysis
+                    .source
                     .is_some_and(|a| a.is_raw(span.line, span.column));
                 if is_raw {
-                    output.push_str(&format_string_value_raw(s, self.config.quote_style, true));
+                    output.push_str(&format_raw_string(s));
                 } else if self.config.normalize_quotes {
                     output.push_str(&format_string_value(s, self.config.quote_style));
                 } else {
@@ -391,14 +384,12 @@ fn format_is_idempotent(input: &str, config_fmt: &FormatConfig) -> bool {
     let Ok(config1) = Config::from_str(input) else {
         return false;
     };
-    let formatted1 =
-        format_config_with_analysis(&config1, config_fmt, Some(&analysis), Some(input));
+    let formatted1 = format_config_with_analysis(&config1, config_fmt, Some(&analysis));
     let analysis2 = crate::source_analysis::analyze_input(&formatted1);
     let Ok(config2) = Config::from_str(&formatted1) else {
         return false;
     };
-    let formatted2 =
-        format_config_with_analysis(&config2, config_fmt, Some(&analysis2), Some(&formatted1));
+    let formatted2 = format_config_with_analysis(&config2, config_fmt, Some(&analysis2));
     formatted1 == formatted2
 }
 
@@ -513,7 +504,7 @@ fn skip_line_continuation(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FormatConfig, IndentStyle, QuoteStyle};
+    use crate::config::{FormatConfig, Indent, QuoteStyle};
     use std::str::FromStr;
 
     fn default_config() -> FormatConfig {
@@ -723,7 +714,7 @@ mod tests {
     #[test]
     fn test_format_2_spaces_indent() {
         let mut fmt = default_config();
-        fmt.indent_width = 2;
+        fmt.indent = Indent::Spaces { width: 2 };
         let input = "example.com {\n    root /var/www\n}";
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &fmt);
@@ -733,7 +724,7 @@ mod tests {
     #[test]
     fn test_format_tabs_indent() {
         let mut fmt = default_config();
-        fmt.indent_style = IndentStyle::Tabs;
+        fmt.indent = Indent::Tabs;
         let input = "example.com {\n    root /var/www\n}";
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &fmt);
@@ -849,8 +840,7 @@ example.com:443 {
         let input = "match test {\n    request.uri.path ~ r\"^/api/v1$\"\n}";
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.contains("r\"^/api/v1$\""));
         assert!(!output.contains("\"\\^/api/v1\\$\""));
     }
@@ -867,8 +857,7 @@ example.com:443 {
         let input = "match test {\n    request.uri.path ~ \"hello world\"\n}";
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         // "hello world" contains a space so it stays quoted, but should NOT become raw
         assert!(output.contains("\"hello world\""));
         assert!(!output.contains("r\""));
@@ -879,8 +868,7 @@ example.com:443 {
         let input = "proxy http://localhost:3000 \\\n    http://localhost:3001\n";
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.contains("\\\n"));
         assert!(output.contains("http://localhost:3000 \\"));
     }
@@ -890,8 +878,7 @@ example.com:443 {
         let input = "proxy http://localhost:3000 \\ # first\n    http://localhost:3001\n";
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.contains('\\'));
     }
 
@@ -939,8 +926,7 @@ example.com:443 {
         assert_eq!(gaps(source, 1), Vec::<usize>::new());
         let config = Config::from_str(source).unwrap();
         let analysis = crate::source_analysis::analyze_input(source);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(source));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.starts_with("proxy http://a:1 {\n"), "{output}");
         assert!(output.contains("upstream x \\\n"), "{output}");
     }
@@ -960,8 +946,7 @@ example.com:443 {
         let input = "proxy http://localhost:3000 r\"^/api\"\n";
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output =
-            format_config_with_analysis(&config, &default_config(), Some(&analysis), Some(input));
+        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
         assert!(output.contains("r\"^/api\""));
     }
 }

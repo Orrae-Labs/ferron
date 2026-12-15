@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use clap::Parser as ClapParser;
 
-use crate::config::{FormatConfig, IndentStyle, QuoteStyle};
+use crate::config::{FormatConfig, Indent, IndentStyle, QuoteStyle};
 
 #[derive(ClapParser)]
 #[expect(
@@ -69,8 +69,12 @@ fn main() {
     let cli = Cli::parse();
 
     let fmt_config = FormatConfig {
-        indent_width: cli.indent_width,
-        indent_style: cli.indent_style,
+        indent: match cli.indent_style {
+            IndentStyle::Spaces => Indent::Spaces {
+                width: cli.indent_width,
+            },
+            IndentStyle::Tabs => Indent::Tabs,
+        },
         quote_style: cli.quote_style,
         normalize_quotes: !cli.no_normalize_quotes,
         max_blank_lines: cli.max_blank_lines,
@@ -95,8 +99,7 @@ fn main() {
     };
 
     let analysis = source_analysis::analyze_input(&input);
-    let formatted =
-        formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis), Some(&input));
+    let formatted = formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis));
 
     if cli.check {
         if input == formatted {

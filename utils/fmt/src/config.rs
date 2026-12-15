@@ -7,10 +7,7 @@ use clap::ValueEnum;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct FormatConfig {
-    /// Indentation width (number of spaces or tab width).
-    pub indent_width: usize,
-    /// Indentation style.
-    pub indent_style: IndentStyle,
+    pub indent: Indent,
     /// Quote style for string values.
     pub quote_style: QuoteStyle,
     /// Whether to normalize quoting (use bare when possible).
@@ -26,8 +23,7 @@ pub(crate) struct FormatConfig {
 impl Default for FormatConfig {
     fn default() -> Self {
         Self {
-            indent_width: 4,
-            indent_style: IndentStyle::Spaces,
+            indent: Indent::Spaces { width: 4 },
             quote_style: QuoteStyle::Auto,
             normalize_quotes: true,
             max_blank_lines: 2,
@@ -35,6 +31,16 @@ impl Default for FormatConfig {
             sort_directives: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Indent {
+    Spaces { width: usize },
+    Tabs,
 }
 
 /// Indentation style.
@@ -66,9 +72,9 @@ pub(crate) enum QuoteStyle {
 impl FormatConfig {
     /// Returns the indentation string for a given nesting depth.
     pub(crate) fn indent_at(&self, depth: usize) -> String {
-        match self.indent_style {
-            IndentStyle::Spaces => " ".repeat(self.indent_width * depth),
-            IndentStyle::Tabs => "\t".repeat(depth),
+        match self.indent {
+            Indent::Spaces { width } => " ".repeat(width * depth),
+            Indent::Tabs => "\t".repeat(depth),
         }
     }
 }

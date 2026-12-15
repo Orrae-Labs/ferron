@@ -3,17 +3,22 @@ use std::collections::HashSet;
 use ferronconf::{Lexer, TokenKind};
 
 /// Results of analyzing the original source text.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct SourceAnalysis {
+pub(crate) struct SourceAnalysis<'a> {
+    text: &'a str,
     /// Positions `(line, column)` of `StringRaw` token starts (1-indexed).
     raw_positions: HashSet<(usize, usize)>,
 }
 
-impl SourceAnalysis {
+impl<'a> SourceAnalysis<'a> {
+    pub(crate) const fn text(&self) -> &'a str {
+        self.text
+    }
+
     /// Returns `true` if the token at the given span was a raw string.
     pub(crate) fn is_raw(&self, line: usize, column: usize) -> bool {
         self.raw_positions.contains(&(line, column))
@@ -25,8 +30,9 @@ impl SourceAnalysis {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn analyze_input(input: &str) -> SourceAnalysis {
+pub(crate) fn analyze_input(input: &str) -> SourceAnalysis<'_> {
     SourceAnalysis {
+        text: input,
         raw_positions: analyze_raw_positions(input),
     }
 }
