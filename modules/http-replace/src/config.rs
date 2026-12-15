@@ -33,7 +33,6 @@ pub(crate) struct ReplaceConfig {
 
 impl ReplaceConfig {
     /// Parse all http-replace directives from the layered configuration.
-    #[cfg(test)]
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let rules = parse_replace_rules(config);
         let preserve_last_modified = config.get_flag("replace_last_modified", true);
@@ -47,16 +46,7 @@ impl ReplaceConfig {
     }
 
     pub(crate) fn from_http_context(ctx: &HttpContext) -> Self {
-        let config = &ctx.configuration;
-        let rules = parse_replace_rules(config);
-        let preserve_last_modified = config.get_flag("replace_last_modified", true);
-        let filter_types = parse_replace_filter_types(config);
-
-        Self {
-            rules,
-            preserve_last_modified,
-            filter_types,
-        }
+        Self::from_config(&ctx.configuration)
     }
 }
 
