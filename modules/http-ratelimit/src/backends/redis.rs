@@ -251,23 +251,7 @@ impl RedisBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_url() -> String {
-        std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/0".to_string())
-    }
-
-    async fn reachable(url: &str) -> bool {
-        let Ok(client) = redis::Client::open(url) else {
-            return false;
-        };
-        let Ok(mut con) = client.get_multiplexed_async_connection().await else {
-            return false;
-        };
-        redis::cmd("PING")
-            .query_async::<String>(&mut con)
-            .await
-            .is_ok()
-    }
+    use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, unique_suffix};
 
     #[test]
     fn redis_error_message_is_printed_once() {
@@ -288,15 +272,15 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
     async fn redis_token_bucket_burst_then_denies() {
-        let url = test_url();
-        if !reachable(&url).await {
-            eprintln!("skipping redis test: {url} unreachable");
-            return;
-        }
-        let backend =
-            RedisBackend::new(&url, "test:rl:burst:".into(), Duration::from_secs(2)).unwrap();
-        let key = format!("k1:{}", uuid_like());
+        let backend = RedisBackend::new(
+            TEST_REDIS_URL,
+            "test:rl:burst:".into(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let key = format!("k1:{}", unique_suffix());
         // capacity 3, refill 10/sec
         for _ in 0..3 {
             let d = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
@@ -310,15 +294,15 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
     async fn redis_refills_over_time() {
-        let url = test_url();
-        if !reachable(&url).await {
-            eprintln!("skipping redis test: {url} unreachable");
-            return;
-        }
-        let backend =
-            RedisBackend::new(&url, "test:rl:refill:".into(), Duration::from_secs(2)).unwrap();
-        let key = format!("k2:{}", uuid_like());
+        let backend = RedisBackend::new(
+            TEST_REDIS_URL,
+            "test:rl:refill:".into(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let key = format!("k2:{}", unique_suffix());
         // capacity 2, refill 20/sec => ~1 token per 50ms
         assert_eq!(
             backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
@@ -343,7 +327,7 @@ mod tests {
     async fn redis_unavailable_returns_error() {
         // Nothing listens on the port; the connection manager retries until the timeout.
         let backend = RedisBackend::new(
-            "redis://127.0.0.1:6399/0",
+            &closed_port_url(),
             "test:rl:down:".into(),
             Duration::from_millis(200),
         )
@@ -353,13 +337,5 @@ mod tests {
             .await
             .expect_err("expected unavailable");
         std::assert_matches!(err, RedisBackendError::Timeout);
-    }
-
-    fn uuid_like() -> String {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        format!("{}-{}", std::process::id(), nanos)
     }
 }

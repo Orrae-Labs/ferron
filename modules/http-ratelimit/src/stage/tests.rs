@@ -1,4 +1,5 @@
 use super::*;
+use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, unique_suffix};
 use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{
@@ -178,22 +179,22 @@ fn make_config_with_backend_and_log_rejections(
 }
 
 fn unique_prefix(tag: &str) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("test:rl:{tag}:{}-{nanos}:", std::process::id())
+    format!("test:rl:{tag}:{}:", unique_suffix())
 }
 
-fn redis_available() -> bool {
-    // Hmm, unit tests turned into integration/E2E tests involving connecting
-    // with an actual Redis/Valkey server... :')
-    use std::net::TcpStream;
-    TcpStream::connect_timeout(
-        &"127.0.0.1:6379".parse().unwrap(),
-        std::time::Duration::from_millis(300),
-    )
-    .is_ok()
+/// The status and `Retry-After` header of a builtin error response, or `None` for any
+/// other response or none at all.
+fn deny_status_and_retry_after(res: Option<&HttpResponse>) -> Option<(u16, Option<&str>)> {
+    match res {
+        Some(HttpResponse::BuiltinError(status, headers)) => Some((
+            *status,
+            headers
+                .as_ref()
+                .and_then(|headers| headers.get(http::header::RETRY_AFTER))
+                .and_then(|value| value.to_str().ok()),
+        )),
+        Some(HttpResponse::Custom(_) | HttpResponse::Abort) | None => None,
+    }
 }
 
 #[tokio::test]
@@ -224,11 +225,14 @@ async fn rejects_when_bucket_exhausted() {
         assert!(ctx.res.is_none());
     }
 
-    // 6th should be rejected
+    // 6th should be rejected; the next token arrives within a second.
     let mut ctx = make_test_context("192.0.2.1:12345", Some(config));
     let result = stage.run(&mut ctx).await.unwrap();
     assert!(!result, "should stop pipeline when rate limited");
-    assert!(ctx.res.is_some());
+    assert_eq!(
+        deny_status_and_retry_after(ctx.res.as_ref()),
+        Some((429, Some("1")))
+    );
 }
 
 #[tokio::test]
@@ -264,30 +268,21 @@ async fn sets_retry_after_header() {
     let mut ctx2 = make_test_context("192.0.2.1:12345", Some(config));
     stage.run(&mut ctx2).await.unwrap();
 
-    if let Some(HttpResponse::BuiltinError(status, headers)) = ctx2.res {
-        assert!(headers.unwrap().contains_key(http::header::RETRY_AFTER));
-        assert_eq!(status, 429);
-    } else {
-        panic!("Expected rate limit response");
-    }
+    // At 1 token/s the next token arrives within a second.
+    assert_eq!(
+        deny_status_and_retry_after(ctx2.res.as_ref()),
+        Some((429, Some("1")))
+    );
 }
 
 #[tokio::test]
+#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
 async fn redis_backend_shares_limit_across_engines() {
-    if !redis_available() {
-        eprintln!("skipping redis stage test: localhost:6379 unreachable");
-        return;
-    }
     // Two engines with the same Redis URL simulate two Ferron nodes.
     // rate 1 + burst 1 = capacity 2, refill 1/sec (robust against
     // timing flakes; 1s between refills).
     let prefix = unique_prefix("shared");
-    let backend = make_backend_block(
-        "redis",
-        Some("redis://127.0.0.1:6379/0"),
-        None,
-        Some(prefix),
-    );
+    let backend = make_backend_block("redis", Some(TEST_REDIS_URL), None, Some(prefix));
     let config = make_config_with_backend(1, 1, false, Some(backend));
 
     let engine_a = Arc::new(RateLimitEngine::new());
@@ -302,17 +297,16 @@ async fn redis_backend_shares_limit_across_engines() {
     // Third request on the *other* engine must still be denied (shared).
     let mut ctx = make_test_context("192.0.2.99:12345", Some(config));
     assert!(!stage_b.run(&mut ctx).await.unwrap());
-    assert!(ctx.res.is_some());
+    assert_eq!(
+        deny_status_and_retry_after(ctx.res.as_ref()),
+        Some((429, Some("1")))
+    );
 }
 
 #[tokio::test]
 async fn redis_fail_open_allows_when_unreachable() {
-    let backend = make_backend_block(
-        "redis",
-        Some("redis://127.0.0.1:6399/0"),
-        Some(true),
-        Some(unique_prefix("open")),
-    );
+    let url = closed_port_url();
+    let backend = make_backend_block("redis", Some(&url), Some(true), Some(unique_prefix("open")));
     let config = make_config_with_backend(1, 0, false, Some(backend));
     let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
 
@@ -326,9 +320,10 @@ async fn redis_fail_open_allows_when_unreachable() {
 
 #[tokio::test]
 async fn redis_fail_closed_denies_when_unreachable() {
+    let url = closed_port_url();
     let backend = make_backend_block(
         "redis",
-        Some("redis://127.0.0.1:6399/0"),
+        Some(&url),
         Some(false),
         Some(unique_prefix("closed")),
     );
@@ -338,18 +333,18 @@ async fn redis_fail_closed_denies_when_unreachable() {
     let mut ctx = make_test_context("192.0.2.51:12345", Some(config));
     let result = stage.run(&mut ctx).await.unwrap();
     assert!(!result, "fail-closed should deny on backend error");
-    assert!(ctx.res.is_some());
+    assert_eq!(
+        deny_status_and_retry_after(ctx.res.as_ref()),
+        Some((429, Some("1")))
+    );
 }
 
 #[tokio::test]
+#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
 async fn redis_throttle_sleeps_once_and_allows() {
-    if !redis_available() {
-        eprintln!("skipping redis stage test: localhost:6379 unreachable");
-        return;
-    }
     let backend = make_backend_block(
         "redis",
-        Some("redis://127.0.0.1:6379/0"),
+        Some(TEST_REDIS_URL),
         None,
         Some(unique_prefix("throttle")),
     );

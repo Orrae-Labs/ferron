@@ -32,12 +32,12 @@ impl TokenBucket {
     ///
     /// The bucket starts full (`tokens == capacity`).
     #[inline]
-    fn new(capacity: u64, refill_rate: f64) -> Self {
+    const fn new(capacity: u64, refill_rate: f64, now: Instant) -> Self {
         Self {
             capacity,
             tokens: u64_to_f64(capacity),
             refill_rate,
-            last_refill: Instant::now(),
+            last_refill: now,
         }
     }
 
@@ -46,8 +46,8 @@ impl TokenBucket {
     /// Refills the bucket first based on elapsed time, then attempts consumption.
     /// Returns `true` if tokens were consumed, `false` if the bucket is empty.
     #[inline]
-    fn try_consume(&mut self, n: u64) -> bool {
-        self.refill();
+    fn try_consume(&mut self, n: u64, now: Instant) -> bool {
+        self.refill(now);
         let needed = u64_to_f64(n);
         if self.tokens >= needed {
             self.tokens -= needed;
@@ -59,8 +59,7 @@ impl TokenBucket {
 
     /// Refill tokens based on elapsed time since last refill.
     #[inline]
-    fn refill(&mut self) {
-        let now = Instant::now();
+    fn refill(&mut self, now: Instant) {
         let elapsed = now.duration_since(self.last_refill).as_secs_f64();
         if elapsed > 0.0 {
             let new_tokens = elapsed * self.refill_rate;
@@ -71,10 +70,8 @@ impl TokenBucket {
 
     /// Get the current number of available tokens (after refill).
     #[inline]
-    fn available_tokens(&self) -> f64 {
-        let elapsed = Instant::now()
-            .duration_since(self.last_refill)
-            .as_secs_f64();
+    fn available_tokens(&self, now: Instant) -> f64 {
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
         elapsed
             .mul_add(self.refill_rate, self.tokens)
             .min(u64_to_f64(self.capacity))
@@ -82,8 +79,8 @@ impl TokenBucket {
 
     /// Estimate seconds until `n` tokens are available.
     #[inline]
-    fn time_until_available(&self, n: u64) -> f64 {
-        let current = self.available_tokens();
+    fn time_until_available(&self, n: u64, now: Instant) -> f64 {
+        let current = self.available_tokens(now);
         let needed = u64_to_f64(n) - current;
         if needed <= 0.0 {
             0.0
@@ -114,9 +111,9 @@ pub struct ConcurrentTokenBucket {
 impl ConcurrentTokenBucket {
     #[inline]
     #[must_use]
-    pub(super) fn new(capacity: u64, refill_rate: f64) -> Self {
+    pub(super) fn new(capacity: u64, refill_rate: f64, now: Instant) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TokenBucket::new(capacity, refill_rate))),
+            inner: Arc::new(Mutex::new(TokenBucket::new(capacity, refill_rate, now))),
         }
     }
 
@@ -130,18 +127,18 @@ impl ConcurrentTokenBucket {
             reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
         )
     )]
-    pub fn try_consume(&self, n: u64) -> bool {
-        self.inner.lock().try_consume(n)
+    pub fn try_consume(&self, n: u64, now: Instant) -> bool {
+        self.inner.lock().try_consume(n, now)
     }
 
     /// Consumes `n` tokens, or returns the seconds until `n` tokens are available.
     #[inline]
-    pub(super) fn try_consume_or_wait_time(&self, n: u64) -> Result<(), f64> {
+    pub(super) fn try_consume_or_wait_time(&self, n: u64, now: Instant) -> Result<(), f64> {
         let mut bucket = self.inner.lock();
-        if bucket.try_consume(n) {
+        if bucket.try_consume(n, now) {
             Ok(())
         } else {
-            Err(bucket.time_until_available(n))
+            Err(bucket.time_until_available(n, now))
         }
     }
 
@@ -152,7 +149,7 @@ impl ConcurrentTokenBucket {
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
     pub(super) async fn consume(&self, n: u64) -> bool {
-        let Err(mut wait_time) = self.try_consume_or_wait_time(n) else {
+        let Err(mut wait_time) = self.try_consume_or_wait_time(n, Instant::now()) else {
             return false;
         };
         loop {
@@ -165,7 +162,7 @@ impl ConcurrentTokenBucket {
             if wait_time > 0.0 {
                 sleep_for_throttle(std::time::Duration::from_secs_f64(wait_time)).await;
             }
-            match self.try_consume_or_wait_time(n) {
+            match self.try_consume_or_wait_time(n, Instant::now()) {
                 Ok(()) => return true,
                 Err(next_wait_time) => wait_time = next_wait_time,
             }
@@ -179,69 +176,83 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    /// Asserts two token counts or wait times agree up to float rounding.
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     #[test]
     fn bucket_starts_full() {
-        let bucket = TokenBucket::new(10, 1.0);
-        assert!(bucket.available_tokens() >= 10.0);
+        let now = Instant::now();
+        let bucket = TokenBucket::new(10, 1.0, now);
+        assert_close(bucket.available_tokens(now), 10.0);
     }
 
     #[test]
     fn consumes_tokens() {
-        let mut bucket = TokenBucket::new(10, 1.0);
-        assert!(bucket.try_consume(5));
-        assert!(bucket.available_tokens() < 6.0);
+        let now = Instant::now();
+        let mut bucket = TokenBucket::new(10, 1.0, now);
+        assert!(bucket.try_consume(5, now));
+        assert_close(bucket.available_tokens(now), 5.0);
     }
 
     #[test]
     fn rejects_when_empty() {
-        let mut bucket = TokenBucket::new(2, 0.0); // zero refill rate
-        assert!(bucket.try_consume(2));
-        assert!(!bucket.try_consume(1));
+        let now = Instant::now();
+        let mut bucket = TokenBucket::new(2, 0.0, now); // zero refill rate
+        assert!(bucket.try_consume(2, now));
+        assert!(!bucket.try_consume(1, now));
     }
 
     #[test]
     fn refills_over_time() {
-        let mut bucket = TokenBucket::new(10, 100.0); // 100 tokens/sec
-        assert!(bucket.try_consume(10)); // drain the bucket
+        // Requirement: an empty bucket regains `rate * elapsed` tokens.
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(10, 100.0, start); // 100 tokens/sec
+        assert!(bucket.try_consume(10, start)); // drain the bucket
 
-        // Wait for refill
-        thread::sleep(Duration::from_millis(50));
-
-        // Should have ~5 tokens refilled
-        assert!(bucket.available_tokens() >= 3.0);
-        assert!(bucket.try_consume(3));
+        let later = start + Duration::from_millis(50);
+        assert_close(bucket.available_tokens(later), 5.0);
+        assert!(bucket.try_consume(3, later));
+        assert!(!bucket.try_consume(3, later));
     }
 
     #[test]
     fn capacity_is_capped() {
-        let mut bucket = TokenBucket::new(5, 1000.0); // very fast refill
-        thread::sleep(Duration::from_millis(10));
-        bucket.refill();
-        assert!(bucket.tokens <= 5.0);
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(5, 1000.0, start); // very fast refill
+        bucket.refill(start + Duration::from_millis(10));
+        assert_close(bucket.tokens, 5.0);
     }
 
     #[test]
     fn time_until_available_zero_when_full() {
-        let bucket = TokenBucket::new(10, 1.0);
-        assert_eq!(bucket.time_until_available(5), 0.0);
+        let now = Instant::now();
+        let bucket = TokenBucket::new(10, 1.0, now);
+        assert_close(bucket.time_until_available(5, now), 0.0);
     }
 
     #[test]
     fn time_until_available_positive_when_low() {
-        let mut bucket = TokenBucket::new(10, 2.0);
-        bucket.try_consume(10); // drain
-        let wait = bucket.time_until_available(4);
-        assert!(wait > 0.0, "expected positive wait time, got {wait}");
+        // Requirement: 4 tokens at 2 tokens/s from an empty bucket take 2 s.
+        let now = Instant::now();
+        let mut bucket = TokenBucket::new(10, 2.0, now);
+        assert!(bucket.try_consume(10, now)); // drain
+        assert_close(bucket.time_until_available(4, now), 2.0);
     }
 
     #[test]
     fn concurrent_bucket_exhaustion() {
-        let bucket = ConcurrentTokenBucket::new(5, 0.0);
+        let now = Instant::now();
+        let bucket = ConcurrentTokenBucket::new(5, 0.0, now);
         let mut handles = Vec::new();
 
         for _ in 0..10 {
             let b = bucket.clone();
-            handles.push(thread::spawn(move || b.try_consume(1)));
+            handles.push(thread::spawn(move || b.try_consume(1, now)));
         }
 
         let successes: usize = handles

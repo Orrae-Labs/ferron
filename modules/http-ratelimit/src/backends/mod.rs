@@ -15,6 +15,12 @@ mod redis;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) mod runtime;
+#[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) mod test_redis;
 
 #[expect(
     clippy::redundant_pub_crate,

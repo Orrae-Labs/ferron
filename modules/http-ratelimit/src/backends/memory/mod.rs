@@ -12,6 +12,8 @@
 pub(crate) mod registry;
 mod token_bucket;
 
+use std::time::Instant;
+
 use registry::TokenBucketRegistry;
 
 use super::RateLimitDecision;
@@ -55,10 +57,11 @@ impl MemoryBackend {
     }
 
     pub(crate) fn try_consume(&self, key: &str) -> Result<RateLimitDecision, AtCapacity> {
-        let Some(bucket) = self.registry.get_or_create(key) else {
+        let now = Instant::now();
+        let Some(bucket) = self.registry.get_or_create(key, now) else {
             return Err(AtCapacity);
         };
-        Ok(match bucket.try_consume_or_wait_time(1) {
+        Ok(match bucket.try_consume_or_wait_time(1, now) {
             Ok(()) => RateLimitDecision::Allowed,
             Err(retry_after_secs) => RateLimitDecision::Denied { retry_after_secs },
         })
@@ -73,7 +76,7 @@ impl MemoryBackend {
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
     pub(crate) async fn consume_throttled(&self, key: &str) -> Result<bool, AtCapacity> {
-        let Some(bucket) = self.registry.get_or_create(key) else {
+        let Some(bucket) = self.registry.get_or_create(key, Instant::now()) else {
             return Err(AtCapacity);
         };
         let throttled = bucket.consume(1).await;
