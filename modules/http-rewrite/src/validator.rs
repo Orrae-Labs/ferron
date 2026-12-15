@@ -21,7 +21,7 @@ impl ConfigurationValidator for RewriteValidator {
         if let Some(entries) = config.directives.get("rewrite") {
             ctx.used_directives.insert("rewrite".to_string());
             for entry in entries {
-                Self::validate_rewrite_entry(entry, ctx)?;
+                Self::validate_rewrite_entry(entry)?;
             }
         }
 
@@ -39,7 +39,6 @@ impl ConfigurationValidator for RewriteValidator {
 impl RewriteValidator {
     fn validate_rewrite_entry(
         entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let [regex, replacement] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -71,7 +70,7 @@ impl RewriteValidator {
         }
 
         if let Some(ref children) = entry.children {
-            Self::validate_rewrite_block_options(children, ctx)?;
+            Self::validate_rewrite_block_options(children)?;
         }
 
         Ok(())
@@ -79,9 +78,7 @@ impl RewriteValidator {
 
     fn validate_rewrite_block_options(
         children: &ServerConfigurationBlock,
-        ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
         for (key, nested_entries) in children.directives.iter() {
             if !RECOGNIZED_OPTIONS.contains(&key.as_str()) {
                 return Err(ConfigurationValidationError::from(format!(
@@ -90,7 +87,6 @@ impl RewriteValidator {
                 ))
                 .with_span(nested_entries.first().and_then(entry_span)));
             }
-            sub.insert(key.clone());
             for nested_entry in nested_entries {
                 let option_value = match nested_entry.args.as_slice() {
                     [] => continue,
@@ -123,12 +119,6 @@ impl RewriteValidator {
                 }
             }
         }
-        ferron_core::check_unused_subdirectives!(
-            children,
-            sub,
-            &mut ctx.diagnostics,
-            ctx.scope.clone()
-        );
         Ok(())
     }
 
