@@ -267,7 +267,7 @@ impl AppLogger {
 
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
 
-        let message = message.to_string().replace('\n', "\n  ");
+        let message = message.replace('\n', "\n  ");
 
         let formatted = if self.is_tty {
             let color = level.color_code();
