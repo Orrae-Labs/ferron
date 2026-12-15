@@ -6,12 +6,12 @@ use ferron_core::config::validator::{ConfigurationValidationError, Configuration
 use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
-use ferron_observability::{build_composite_sink, CompositeEventSink};
+use ferron_observability::{CompositeEventSink, build_composite_sink};
 use ferron_tls::builder::build_server_config_builder;
 use ferron_tls::config::TlsServerConfig;
-use ferron_tls::{observability, validate_tls_common, TlsContext, TlsResolver};
-use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use ferron_tls::{TlsContext, TlsResolver, observability, validate_tls_common};
 use rustls::ServerConfig;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
