@@ -1,6 +1,5 @@
 use clap::ValueEnum;
 
-/// Configuration for the formatter.
 #[derive(Debug, Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -8,15 +7,12 @@ use clap::ValueEnum;
 )]
 pub(crate) struct FormatConfig {
     pub indent: Indent,
-    /// Quote style for string values.
     pub quote_style: QuoteStyle,
     /// Whether to normalize quoting (use bare when possible).
     pub normalize_quotes: bool,
     /// Maximum number of consecutive blank lines to preserve.
     pub max_blank_lines: usize,
-    /// Whether to add a trailing newline.
     pub trailing_newline: bool,
-    /// Whether to sort directives alphabetically within blocks.
     pub sort_directives: bool,
 }
 
@@ -30,7 +26,6 @@ pub(crate) enum Indent {
     Tabs,
 }
 
-/// Indentation style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -43,7 +38,6 @@ pub(crate) enum IndentStyle {
     Tabs,
 }
 
-/// Quote style for string values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -57,7 +51,6 @@ pub(crate) enum QuoteStyle {
 }
 
 impl FormatConfig {
-    /// Returns the indentation string for a given nesting depth.
     pub(crate) fn indent_at(&self, depth: usize) -> String {
         match self.indent {
             Indent::Spaces { width } => " ".repeat(width * depth),

@@ -12,8 +12,6 @@ use crate::config::FormatConfig;
 use crate::quoting::{format_raw_string, format_string_value};
 use crate::source_analysis::SourceAnalysis;
 
-/// Formats a `Config` AST into a formatted string.
-///
 /// If `source` is provided, line continuations and raw strings (`r"..."`) from
 /// the original input are preserved.
 #[expect(
@@ -31,7 +29,6 @@ pub(crate) fn format_config_with_analysis(
     output
 }
 
-/// Formats a `Config` AST into a formatted string (used in tests).
 #[cfg(test)]
 fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
     format_config_with_analysis(config, config_fmt, None)
@@ -58,7 +55,6 @@ impl<'a> Formatter<'a> {
 
     fn format_config(&mut self, config: &Config, output: &mut String) {
         for (i, stmt) in config.statements.iter().enumerate() {
-            // Blank lines before
             let blank = config.blank_lines_before.get(&i).copied().unwrap_or(0);
             let blank = blank.min(self.config.max_blank_lines);
             if i > 0 {
@@ -68,7 +64,6 @@ impl<'a> Formatter<'a> {
             }
             self.format_statement(stmt, output, &config.trailing_comments, i);
         }
-        // Strip trailing newline if configured
         if !self.config.trailing_newline && output.ends_with('\n') {
             output.pop();
         }
@@ -238,7 +233,6 @@ impl<'a> Formatter<'a> {
         };
 
         for (i, stmt) in statements {
-            // Blank lines before (inside block)
             let blank = block.blank_lines_before.get(&i).copied().unwrap_or(0);
             let blank = blank.min(self.config.max_blank_lines);
             if i > 0 {

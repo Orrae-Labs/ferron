@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use ferronconf::{Lexer, TokenKind};
 
-/// Results of analyzing the original source text.
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -19,13 +18,11 @@ impl<'a> SourceAnalysis<'a> {
         self.text
     }
 
-    /// Returns `true` if the token at the given span was a raw string.
     pub(crate) fn is_raw(&self, line: usize, column: usize) -> bool {
         self.raw_positions.contains(&(line, column))
     }
 }
 
-/// Analyzes the input text to identify raw string positions.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -37,7 +34,6 @@ pub(crate) fn analyze_input(input: &str) -> SourceAnalysis<'_> {
     }
 }
 
-/// Scans the input with the lexer to find all `StringRaw` token positions.
 fn analyze_raw_positions(input: &str) -> HashSet<(usize, usize)> {
     let mut positions = HashSet::new();
     let mut lexer = Lexer::new(input);

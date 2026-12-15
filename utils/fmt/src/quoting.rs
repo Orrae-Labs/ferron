@@ -1,74 +1,46 @@
 use crate::config::QuoteStyle;
 
-/// Returns true if the given character is valid in a bare string.
 const fn is_bare_char(c: char) -> bool {
     !c.is_whitespace() && !matches!(c, '{' | '}' | '"' | '#' | ',' | ';')
 }
 
-/// Returns true if the string is a valid bare string (no quoting needed).
 fn is_valid_bare_string(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-
-    // Bare string edge cases...
-    // 1. "[" and "]" may appear (for IPv6 addresses), but only "[" once, and "]" once;
-    //    also, "]" should come after "[", not before (that's `ferronconf` crate parsing limitation)
-    // 2. "-123", "+123", "123", "-12.3", "12.3", "+12.3" would be interpreted as numbers
-    // 3. "true" and "false" would be interpreted as booleans
-    // 4. "==", "!=", "~", "~=", "in" would be interpreted as operators inside `match` blocks
-    // 5. "snippet", "match" would be interpreted as keywords
-    //
-    // Some of the edge cases are handled by `should_quote`...
-
-    !s.contains(['[', ']']) && s.chars().all(is_bare_char)
+    // Values holding '[' or ']' are always quoted. ferronconf rebuilds some
+    // bare bracketed values ("[::1]:80"), but no rule here relies on that.
+    !s.is_empty() && !s.contains(['[', ']']) && s.chars().all(is_bare_char)
 }
 
 fn would_parse_as_number(s: &str) -> bool {
-    // "-123", "+123", "123", "-12.3", "12.3", "+12.3" would be interpreted as numbers
-    // Also "-123.0-123.0" (jammed tokens) would cause this function to return "true", since
-    // the parser would error out with jammed tokens without quotes...
+    // ferronconf reads "123", "-123", "+123", "12.3" and "-12.3" as numbers,
+    // and rejects a number with other text jammed onto it ("10s").
+    // FIXME: "12.3" returns false here, so a string "12.3" is written bare and
+    // parses back as a float.
     let Some(rest) = s.strip_prefix(|c: char| c.is_ascii_digit() || c == '-' || c == '+') else {
         return false;
     };
-    // A '.' right after the leading digits is treated as an IP address.
+    // A '.' right after the leading digits starts an IP address ("1.2.3.4").
     !rest
         .trim_start_matches(|c: char| c.is_ascii_digit())
         .starts_with('.')
 }
 
-/// Determines whether a value should be quoted based on the quote style.
+/// Bare words the ferronconf lexer reads as a boolean, an operator or a keyword.
+const RESERVED_WORDS: [&str; 9] = [
+    "true", "false", "in", "==", "!=", "~", "~=", "snippet", "match",
+];
+
 fn should_quote(s: &str, style: QuoteStyle) -> bool {
     match style {
         QuoteStyle::AlwaysDouble => true,
         QuoteStyle::Auto => {
-            // Must quote if:
-            // - Empty string
-            // - Contains interpolation
-            // - Contains characters not valid in bare strings
-            // - Would be ambiguous with other token types (true, false, numbers)
-            if s.is_empty() || s.contains("{{") || !is_valid_bare_string(s) {
-                return true;
-            }
-            // Would be parsed as a different token type
-            if matches!(
-                s,
-                "true" | "false" | "in" | "==" | "!=" | "~" | "~=" | "snippet" | "match"
-            ) {
-                return true;
-            }
-            // Would be parsed as a number
-            if would_parse_as_number(s) {
-                return true;
-            }
-            false
+            s.contains("{{")
+                || !is_valid_bare_string(s)
+                || RESERVED_WORDS.contains(&s)
+                || would_parse_as_number(s)
         }
     }
 }
 
-/// Escapes a string for use in a double-quoted ferron.conf string.
-///
-/// Handles: `\n`, `\r`, `\t`, `\\`, `\"`
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -88,8 +60,6 @@ pub(crate) fn escape_quoted_string(s: &str) -> String {
     result
 }
 
-/// Unescapes a ferron.conf quoted string back to its literal value. Only the
-/// round-trip tests use it.
 #[cfg(test)]
 fn unescape_quoted_string(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
@@ -114,9 +84,6 @@ fn unescape_quoted_string(s: &str) -> String {
     result
 }
 
-/// Formats a string value according to the quote style.
-///
-/// Returns the formatted string (with or without quotes).
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -192,9 +159,6 @@ mod tests {
 
         // Numbers should be quoted (to distinguish from Number tokens)
         assert!(should_quote("42", QuoteStyle::Auto));
-        // "3.14" is split by the lexer into Number("3") + StringBare(".14"),
-        // so as a single value it doesn't need quoting (would parse as a
-        // Number token followed by a bare string continuation)
 
         // Interpolation should be quoted
         assert!(should_quote("{{var}}", QuoteStyle::Auto));
@@ -204,6 +168,14 @@ mod tests {
         assert!(should_quote("12ab", QuoteStyle::Auto));
         assert!(should_quote("10s", QuoteStyle::Auto));
         assert!(should_quote("1s", QuoteStyle::Auto));
+    }
+
+    #[test]
+    fn reserved_words_are_quoted() {
+        for word in RESERVED_WORDS {
+            assert!(should_quote(word, QuoteStyle::Auto), "{word}");
+        }
+        assert!(!should_quote("matcher", QuoteStyle::Auto));
     }
 
     #[test]
