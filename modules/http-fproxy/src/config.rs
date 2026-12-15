@@ -99,10 +99,10 @@ pub(crate) fn parse_forward_proxy_config(
     };
 
     // Check if explicitly disabled
-    if let Some(first_arg) = entry.args.first() {
-        if first_arg.as_boolean() == Some(false) {
-            return Ok(None);
-        }
+    if let Some(first_arg) = entry.args.first()
+        && first_arg.as_boolean() == Some(false)
+    {
+        return Ok(None);
     }
 
     let mut cfg = ForwardProxyConfig::default();
@@ -191,7 +191,7 @@ fn parse_forward_proxy_block(
                             return Err(format!(
                                 "Invalid `http_version`: {http_version}. Expected 1.0 or 1.1"
                             )
-                            .into())
+                            .into());
                         }
                     };
                 }

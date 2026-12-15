@@ -14,12 +14,12 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use ferron_core::Module;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::runtime::Runtime;
-use ferron_core::Module;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};

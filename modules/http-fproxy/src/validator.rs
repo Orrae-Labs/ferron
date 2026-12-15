@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext, entry_span,
 };
 use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
@@ -34,13 +34,13 @@ fn validate_forward_proxy_entries(
             )
             .with_span(entry_span(entry)));
         }
-        if let Some(arg) = entry.args.first() {
-            if arg.as_boolean().is_none() {
-                return Err(ConfigurationValidationError::from(
-                    "Invalid `forward_proxy` — expected a boolean",
-                )
-                .with_span(entry_span(entry)));
-            }
+        if let Some(arg) = entry.args.first()
+            && arg.as_boolean().is_none()
+        {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `forward_proxy` — expected a boolean",
+            )
+            .with_span(entry_span(entry)));
         }
 
         if let Some(block) = &entry.children {

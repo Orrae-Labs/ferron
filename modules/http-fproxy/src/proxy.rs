@@ -9,14 +9,14 @@ use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
     MetricEvent, MetricType, MetricValue,
 };
-use http::{header, Request, Response, StatusCode, Uri};
+use http::{Request, Response, StatusCode, Uri, header};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zincio::net::TcpStream;
 use zincio_hyper::ZincioIo;
 
-use crate::config::{domain_matches, ip_denied, port_allowed, ForwardProxyConfig};
+use crate::config::{ForwardProxyConfig, domain_matches, ip_denied, port_allowed};
 use crate::error::{ConnectErrorKind, ForwardErrorKind, ForwardProxyError};
 
 const LOG_TARGET: &str = "ferron-http-fproxy";
@@ -682,15 +682,15 @@ fn error_response(status: StatusCode) -> Response<HttpBody> {
 /// Uses `default_port` if no port is specified.
 fn parse_host_port(addr: &str, default_port: u16) -> Result<(String, u16), ForwardProxyError> {
     // Handle IPv6: [::1]:8080 or [::1]
-    if addr.starts_with('[') {
-        if let Some(close_bracket) = addr.find(']') {
-            let host = &addr[1..close_bracket];
-            let rest = &addr[close_bracket + 1..];
-            let port = rest.strip_prefix(':').map_or(default_port, |rest| {
-                rest.parse::<u16>().unwrap_or(default_port)
-            });
-            return Ok((host.to_string(), port));
-        }
+    if addr.starts_with('[')
+        && let Some(close_bracket) = addr.find(']')
+    {
+        let host = &addr[1..close_bracket];
+        let rest = &addr[close_bracket + 1..];
+        let port = rest.strip_prefix(':').map_or(default_port, |rest| {
+            rest.parse::<u16>().unwrap_or(default_port)
+        });
+        return Ok((host.to_string(), port));
     }
 
     // IPv4 or hostname: host:port or host
