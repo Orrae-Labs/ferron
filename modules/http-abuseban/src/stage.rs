@@ -9,6 +9,7 @@ use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{LogAttributeValue, TraceAttributeValue};
 use http::HeaderMap;
 use std::sync::Arc;
+use typemap_rev::Entry;
 
 use crate::config::parse_abuse_protection_config;
 use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck};
@@ -33,9 +34,15 @@ impl AbuseProtectionStage {
             return true;
         };
 
-        context
-            .extensions
-            .insert::<AbuseRegistryConfig>(config.registry_config.clone());
+        let log_rejections = config.log_rejections;
+        let registry_config: &AbuseRegistryConfig =
+            match context.extensions.entry::<AbuseRegistryConfig>() {
+                Entry::Occupied(mut slot) => {
+                    slot.insert(config.registry_config);
+                    slot.into_mut()
+                }
+                Entry::Vacant(slot) => slot.insert(config.registry_config),
+            };
 
         let client_ip = context.remote_address.map(|a| a.ip().to_canonical());
 
@@ -45,14 +52,14 @@ impl AbuseProtectionStage {
             return true;
         };
 
-        match self.registry.check_ban(client_ip, &config.registry_config) {
+        match self.registry.check_ban(client_ip, registry_config) {
             BanCheck::Banned { reason, remaining } => {
                 reject_banned(
                     context,
                     client_ip,
                     reason,
                     remaining.as_secs(),
-                    config.log_rejections,
+                    log_rejections,
                 );
                 return false;
             }

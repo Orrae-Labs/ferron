@@ -353,17 +353,15 @@ impl AbuseRegistry {
 
         let key = format!("{}:{}", event.ip.to_canonical(), event.event_type.as_str());
 
-        // Find matching threshold (cloned to avoid holding the config lock)
         let Some(threshold) = config
             .thresholds
             .iter()
             .find(|t| t.event_type == event.event_type)
-            .cloned()
         else {
             return EventResult::Recorded;
         };
 
-        self.record_tracked_event(key, &threshold, event, config)
+        self.record_tracked_event(key, threshold, event, config)
     }
 
     /// Records one event in the tracker under `key` and bans the client once
