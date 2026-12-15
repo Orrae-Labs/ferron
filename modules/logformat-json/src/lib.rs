@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ferron_core::config::ServerConfigurationValue;
@@ -12,29 +13,63 @@ use ferron_observability::{
 };
 use serde_json::{Map, Value};
 
+/// The access-log fields a formatter writes. A `fields` directive with no
+/// names selects every field, the same as leaving the directive out.
+enum FieldFilter {
+    All,
+    Only(HashSet<String>),
+}
+
+impl FieldFilter {
+    fn from_log_config(log_config: &ferron_core::config::ServerConfigurationBlock) -> Self {
+        let names: HashSet<String> =
+            log_config
+                .directives
+                .get("fields")
+                .map_or_default(|entries| {
+                    entries
+                        .iter()
+                        .flat_map(|entry| entry.args.iter())
+                        .filter_map(|arg| arg.as_string_with_interpolations(&HashMap::new()))
+                        .collect()
+                });
+        if names.is_empty() {
+            Self::All
+        } else {
+            Self::Only(names)
+        }
+    }
+
+    fn includes(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(names) => names.contains(name),
+        }
+    }
+}
+
 struct JsonVisitor {
     inner: Map<String, Value>,
-    /// Field names to include in output. Empty means all fields.
-    enabled_fields: Arc<Vec<String>>,
+    field_filter: FieldFilter,
 }
 
 impl AccessVisitor for JsonVisitor {
     fn field_string(&mut self, name: &str, value: &str) {
-        if self.is_enabled(name) {
+        if self.field_filter.includes(name) {
             self.inner
                 .insert(name.to_string(), Value::String(value.to_string()));
         }
     }
 
     fn field_u64(&mut self, name: &str, value: u64) {
-        if self.is_enabled(name) {
+        if self.field_filter.includes(name) {
             self.inner
                 .insert(name.to_string(), Value::Number(value.into()));
         }
     }
 
     fn field_f64(&mut self, name: &str, value: f64) {
-        if self.is_enabled(name)
+        if self.field_filter.includes(name)
             && let Some(n) = serde_json::Number::from_f64(value)
         {
             self.inner.insert(name.to_string(), Value::Number(n));
@@ -42,34 +77,10 @@ impl AccessVisitor for JsonVisitor {
     }
 
     fn field_bool(&mut self, name: &str, value: bool) {
-        if self.is_enabled(name) {
+        if self.field_filter.includes(name) {
             self.inner.insert(name.to_string(), Value::Bool(value));
         }
     }
-}
-
-impl JsonVisitor {
-    fn is_enabled(&self, name: &str) -> bool {
-        self.enabled_fields.is_empty() || self.enabled_fields.iter().any(|f| f == name)
-    }
-}
-
-fn parse_enabled_fields(
-    log_config: &ferron_core::config::ServerConfigurationBlock,
-) -> Arc<Vec<String>> {
-    let fields = log_config
-        .directives
-        .get("fields")
-        .map_or_default(|entries| {
-            entries
-                .iter()
-                .flat_map(|entry| entry.args.iter())
-                .filter_map(|arg| {
-                    arg.as_string_with_interpolations(&std::collections::HashMap::new())
-                })
-                .collect()
-        });
-    Arc::new(fields)
 }
 
 struct JsonFormatObservabilityProvider;
@@ -80,10 +91,9 @@ impl Provider<LogFormatterContext> for JsonFormatObservabilityProvider {
     }
 
     fn execute(&self, ctx: &mut LogFormatterContext) -> Result<(), Box<dyn std::error::Error>> {
-        let enabled_fields = parse_enabled_fields(&ctx.log_config);
         let mut visitor = JsonVisitor {
             inner: Map::default(),
-            enabled_fields,
+            field_filter: FieldFilter::from_log_config(&ctx.log_config),
         };
         ctx.access_event.visit(&mut visitor);
         ctx.output = Some(serde_json::to_string(&visitor.inner)?);
@@ -234,5 +244,77 @@ impl ConfigurationValidator for JsonFormatLogApplicationFormatConfigurationValid
         // STUB: currently, there are no additional directives that need to be validated
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log_config_with_fields(names: &[&str]) -> ferron_core::config::ServerConfigurationBlock {
+        let entry = ferron_core::config::ServerConfigurationDirectiveEntry {
+            args: names
+                .iter()
+                .map(|name| ServerConfigurationValue::String((*name).to_string(), None))
+                .collect(),
+            ..Default::default()
+        };
+        ferron_core::config::ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once(("fields".to_string(), vec![entry])).collect()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fields_directive_without_names_selects_all() {
+        let filter = FieldFilter::from_log_config(&log_config_with_fields(&[]));
+        assert!(matches!(filter, FieldFilter::All));
+    }
+
+    #[test]
+    fn missing_fields_directive_selects_all() {
+        let filter =
+            FieldFilter::from_log_config(&ferron_core::config::ServerConfigurationBlock::default());
+        assert!(matches!(filter, FieldFilter::All));
+    }
+
+    #[test]
+    fn fields_directive_with_names_selects_only_those() {
+        let filter = FieldFilter::from_log_config(&log_config_with_fields(&["method", "status"]));
+        assert!(filter.includes("method"));
+        assert!(filter.includes("status"));
+        assert!(!filter.includes("path"));
+    }
+
+    #[test]
+    fn all_filter_writes_every_field() {
+        let mut visitor = JsonVisitor {
+            inner: Map::default(),
+            field_filter: FieldFilter::All,
+        };
+        visitor.field_string("method", "GET");
+        visitor.field_u64("status", 200);
+        visitor.field_bool("is_secure", true);
+
+        assert_eq!(visitor.inner.len(), 3);
+    }
+
+    #[test]
+    fn only_filter_writes_the_listed_fields() {
+        let mut visitor = JsonVisitor {
+            inner: Map::default(),
+            field_filter: FieldFilter::Only(HashSet::from([
+                "method".to_string(),
+                "status".to_string(),
+            ])),
+        };
+        visitor.field_string("method", "GET");
+        visitor.field_string("path", "/secret");
+        visitor.field_u64("status", 200);
+
+        assert_eq!(visitor.inner.len(), 2);
+        assert_eq!(visitor.inner.get("method"), Some(&Value::from("GET")));
+        assert_eq!(visitor.inner.get("status"), Some(&Value::from(200_u64)));
+        assert!(!visitor.inner.contains_key("path"));
     }
 }
