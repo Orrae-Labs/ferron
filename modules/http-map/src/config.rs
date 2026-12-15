@@ -10,8 +10,8 @@ use regex::{Regex, RegexBuilder};
 
 /// A compiled mapping rule from configuration.
 #[derive(Debug)]
-struct MapRule {
-    pub source: SourceString,
+struct MapRule<'a> {
+    pub source: SourceString<'a>,
     /// The destination variable name (e.g., `category`).
     pub destination: String,
     /// Ordered mapping entries: evaluated in priority order at runtime.
@@ -32,16 +32,16 @@ enum MapEntry {
 }
 
 #[derive(Debug)]
-enum SourceString {
+enum SourceString<'a> {
     // A variable name (e.g., `request.uri.path`)
-    VariableName(String),
+    VariableName(&'a str),
     // An interpolated string (e.g., `"{{request.method}} {{request.uri.path}}"`)
-    Interpolated(ferron_core::config::ServerConfigurationValue),
+    Interpolated(&'a ferron_core::config::ServerConfigurationValue),
 }
 
-impl SourceString {
+impl<'a> SourceString<'a> {
     #[inline]
-    fn from_value(value: ferron_core::config::ServerConfigurationValue) -> Option<Self> {
+    fn from_value(value: &'a ferron_core::config::ServerConfigurationValue) -> Option<Self> {
         match value {
             s @ ferron_core::config::ServerConfigurationValue::InterpolatedString(_, _) => {
                 Some(Self::Interpolated(s))
@@ -173,7 +173,10 @@ fn resolve_captures(value: &str, captures: &regex::Captures) -> String {
     result
 }
 
-fn parse_map_config(config: &LayeredConfiguration, ctx: &impl Variables) -> Vec<MapRule> {
+fn parse_map_config<'a>(
+    config: &'a LayeredConfiguration,
+    ctx: &impl Variables,
+) -> Vec<MapRule<'a>> {
     let mut rules = Vec::new();
     let entries = config.get_entries("map", true);
 
@@ -186,15 +189,15 @@ fn parse_map_config(config: &LayeredConfiguration, ctx: &impl Variables) -> Vec<
     rules
 }
 
-fn parse_map_entry(
-    entry: &ServerConfigurationDirectiveEntry,
+fn parse_map_entry<'a>(
+    entry: &'a ServerConfigurationDirectiveEntry,
     ctx: &impl Variables,
-) -> Option<MapRule> {
+) -> Option<MapRule<'a>> {
     let [source, destination] = entry.args.as_slice() else {
         return None;
     };
 
-    let source = SourceString::from_value(source.clone())?;
+    let source = SourceString::from_value(source)?;
     let destination = destination.as_str()?.to_string();
 
     let block = entry.children.as_ref()?;
