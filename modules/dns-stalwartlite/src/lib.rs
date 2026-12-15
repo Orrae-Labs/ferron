@@ -25,23 +25,9 @@ impl ModuleLoader for StalwartDnsModuleLoader {
     ) {
         use ferron_core::config_validator_scoped_key;
 
-        let providers = [
-            "bunny",
-            "cloudflare",
-            "desec",
-            "digitalocean",
-            "dnsimple",
-            "googlecloud",
-            "ovh",
-            "porkbun",
-            "rfc2136",
-            "route53",
-            "spaceship",
-        ];
-
-        for &name in &providers {
+        for kind in validator::DnsProviderKind::ALL {
             registry.insert(
-                config_validator_scoped_key!("dns", name),
+                config_validator_scoped_key!("dns", kind.name()),
                 Box::new(validator::DnsStalwartConfigurationValidator),
             );
         }

@@ -10,6 +10,61 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 )]
 pub(crate) struct DnsStalwartConfigurationValidator;
 
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum DnsProviderKind {
+    Bunny,
+    Cloudflare,
+    Desec,
+    DigitalOcean,
+    Dnsimple,
+    GoogleCloud,
+    Ovh,
+    Porkbun,
+    Rfc2136,
+    Route53,
+    Spaceship,
+}
+
+impl DnsProviderKind {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Bunny,
+        Self::Cloudflare,
+        Self::Desec,
+        Self::DigitalOcean,
+        Self::Dnsimple,
+        Self::GoogleCloud,
+        Self::Ovh,
+        Self::Porkbun,
+        Self::Rfc2136,
+        Self::Route53,
+        Self::Spaceship,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Bunny => "bunny",
+            Self::Cloudflare => "cloudflare",
+            Self::Desec => "desec",
+            Self::DigitalOcean => "digitalocean",
+            Self::Dnsimple => "dnsimple",
+            Self::GoogleCloud => "googlecloud",
+            Self::Ovh => "ovh",
+            Self::Porkbun => "porkbun",
+            Self::Rfc2136 => "rfc2136",
+            Self::Route53 => "route53",
+            Self::Spaceship => "spaceship",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
 impl ConfigurationValidator for DnsStalwartConfigurationValidator {
     fn validate_block(
         &self,
@@ -32,43 +87,50 @@ fn validate_provider(
     ctx: &mut ConfigurationValidatorContext,
     provider: &str,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-    // Mark provider as used
     ctx.used_directives.insert("provider".to_string());
 
-    match provider {
-        // Simple single-credential providers
-        "bunny" | "cloudflare" => {
+    if let Some(kind) = DnsProviderKind::from_name(provider) {
+        validate_provider_directives(config, ctx, kind)?;
+    }
+
+    add_dns_secret_best_practice_diagnostics(config, ctx);
+
+    Ok(())
+}
+
+fn validate_provider_directives(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+    kind: DnsProviderKind,
+) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
+    let provider = kind.name();
+    match kind {
+        DnsProviderKind::Bunny | DnsProviderKind::Cloudflare => {
             req_str(config, ctx, provider, "api_key")?;
         }
-        "desec" | "digitalocean" => {
+        DnsProviderKind::Desec | DnsProviderKind::DigitalOcean => {
             req_str(config, ctx, provider, "auth_token")?;
         }
-
-        // Dual-credential providers
-        "dnsimple" => {
+        DnsProviderKind::Dnsimple => {
             req_str(config, ctx, provider, "oauth_token")?;
             req_str(config, ctx, provider, "account_id")?;
         }
-
-        // Triple-credential providers
-        "porkbun" => {
+        DnsProviderKind::Porkbun => {
             req_str(config, ctx, provider, "api_key")?;
             req_str(config, ctx, provider, "secret_key")?;
         }
-        "spaceship" => {
+        DnsProviderKind::Spaceship => {
             req_str(config, ctx, provider, "api_key")?;
             req_str(config, ctx, provider, "api_secret")?;
         }
-
-        // Providers with optional directives
-        "googlecloud" => {
+        DnsProviderKind::GoogleCloud => {
             req_str(config, ctx, provider, "service_account_json")?;
             req_str(config, ctx, provider, "project_id")?;
             opt_str(ctx, "managed_zone");
             opt_bool(ctx, "private_zone");
             opt_str(ctx, "impersonate_service_account");
         }
-        "ovh" => {
+        DnsProviderKind::Ovh => {
             req_str(config, ctx, provider, "application_key")?;
             req_str(config, ctx, provider, "application_secret")?;
             req_str(config, ctx, provider, "consumer_key")?;
@@ -87,7 +149,7 @@ fn validate_provider(
                 ],
             )?;
         }
-        "route53" => {
+        DnsProviderKind::Route53 => {
             req_str(config, ctx, provider, "access_key_id")?;
             req_str(config, ctx, provider, "secret_access_key")?;
             opt_str(ctx, "region");
@@ -96,9 +158,7 @@ fn validate_provider(
             opt_bool(ctx, "private_zone_only");
             opt_str(ctx, "endpoint");
         }
-
-        // Special cases
-        "rfc2136" => {
+        DnsProviderKind::Rfc2136 => {
             req_str(config, ctx, provider, "server")?;
             req_str(config, ctx, provider, "key_name")?;
             req_str(config, ctx, provider, "key_secret")?;
@@ -121,12 +181,7 @@ fn validate_provider(
                 ],
             )?;
         }
-
-        _ => {}
     }
-
-    add_dns_secret_best_practice_diagnostics(config, ctx);
-
     Ok(())
 }
 
@@ -259,4 +314,43 @@ fn is_sensitive_dns_key(key: &str) -> bool {
             | "session_token"
             | "token"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DnsProviderKind;
+
+    // Requirement: the validator covers the providers bunny, cloudflare, desec, digitalocean,
+    // dnsimple, googlecloud, ovh, porkbun, rfc2136, route53 and spaceship, by exact name.
+    #[test]
+    fn provider_names_round_trip() {
+        let names: Vec<&str> = DnsProviderKind::ALL
+            .into_iter()
+            .map(DnsProviderKind::name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "bunny",
+                "cloudflare",
+                "desec",
+                "digitalocean",
+                "dnsimple",
+                "googlecloud",
+                "ovh",
+                "porkbun",
+                "rfc2136",
+                "route53",
+                "spaceship",
+            ]
+        );
+        for name in names {
+            assert_eq!(
+                DnsProviderKind::from_name(name).map(DnsProviderKind::name),
+                Some(name)
+            );
+        }
+        assert!(DnsProviderKind::from_name("").is_none());
+        assert!(DnsProviderKind::from_name("Cloudflare").is_none());
+    }
 }
