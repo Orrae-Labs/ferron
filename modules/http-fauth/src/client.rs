@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::{Request, Response, Uri};
+use rustls::ClientConfig;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::ClientConfig;
 use tokio::sync::RwLock;
 use zincio_hyper::ZincioIo;
 
 use crate::{
-    ConnpoolItem, ConnpoolItemInner, ConnpoolKey, ProxyBody, DEFAULT_KEEPALIVE_IDLE_TIMEOUT,
+    ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_KEEPALIVE_IDLE_TIMEOUT, ProxyBody,
 };
 
 enum SendRequestInner {
@@ -95,10 +95,10 @@ impl SendRequestWrapper {
             return (false, false);
         }
         if ready {
-            if let Some(t) = timeout {
-                if self.last_used.elapsed() > t {
-                    return (false, false);
-                }
+            if let Some(t) = timeout
+                && self.last_used.elapsed() > t
+            {
+                return (false, false);
             }
             return (true, true);
         }
@@ -115,22 +115,21 @@ impl SendRequestWrapper {
         std::future::poll_fn(|cx| match &mut self.inner {
             Some(i) => match i.poll_ready(cx) {
                 Poll::Ready(Ok(())) => {
-                    if let Some(dl) = deadline {
-                        if self.last_used.elapsed()
+                    if let Some(dl) = deadline
+                        && self.last_used.elapsed()
                             > dl - std::time::Instant::now() + self.last_used.elapsed()
-                        {
-                            // Hmm... This shoudldn't happen since timeout check is in
-                            // Poll::Pending...
-                        }
+                    {
+                        // Hmm... This shoudldn't happen since timeout check is in
+                        // Poll::Pending...
                     }
                     Poll::Ready(true)
                 }
                 Poll::Ready(Err(_)) => Poll::Ready(false),
                 Poll::Pending => {
-                    if let Some(dl) = deadline {
-                        if std::time::Instant::now() >= dl {
-                            return Poll::Ready(false);
-                        }
+                    if let Some(dl) = deadline
+                        && std::time::Instant::now() >= dl
+                    {
+                        return Poll::Ready(false);
                     }
                     Poll::Pending
                 }

@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::HttpContext;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::client_ip::ClientIpFromHeaderConfig;
 use ferron_http::span::HttpContextSpanExt;
-use ferron_http::HttpContext;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 use http::Request;
 use http_body_util::{BodyExt, Empty};
 
 use crate::client::ForwardedAuthClient;
-use crate::config::{parse_forwarded_auth_from_context, ForwardedAuthConfig};
+use crate::config::{ForwardedAuthConfig, parse_forwarded_auth_from_context};
 use crate::{ConnpoolKey, ProxyBody};
 
 /// Pipeline stage that handles forwarded authentication.
@@ -46,13 +46,13 @@ impl ForwardedAuthenticationStage {
     }
 
     fn append_x_forwarded_for(headers: &mut http::HeaderMap, client_ip_str: &str) {
-        if let Some(existing) = headers.get("x-forwarded-for") {
-            if let Ok(existing_str) = existing.to_str() {
-                let new_value = format!("{existing_str}, {client_ip_str}");
-                if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
-                    headers.insert("x-forwarded-for", hv);
-                    return;
-                }
+        if let Some(existing) = headers.get("x-forwarded-for")
+            && let Ok(existing_str) = existing.to_str()
+        {
+            let new_value = format!("{existing_str}, {client_ip_str}");
+            if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
+                headers.insert("x-forwarded-for", hv);
+                return;
             }
         }
         if let Ok(hv) = http::HeaderValue::from_str(client_ip_str) {
@@ -79,13 +79,13 @@ impl ForwardedAuthenticationStage {
         local_ip_str: &str,
     ) {
         let element = Self::build_forwarded_element(client_ip_str, proto, local_ip_str);
-        if let Some(existing) = headers.get("forwarded") {
-            if let Ok(existing_str) = existing.to_str() {
-                let new_value = format!("{existing_str}, {element}");
-                if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
-                    headers.insert("forwarded", hv);
-                    return;
-                }
+        if let Some(existing) = headers.get("forwarded")
+            && let Ok(existing_str) = existing.to_str()
+        {
+            let new_value = format!("{existing_str}, {element}");
+            if let Ok(hv) = http::HeaderValue::from_str(&new_value) {
+                headers.insert("forwarded", hv);
+                return;
             }
         }
         if let Ok(hv) = http::HeaderValue::from_str(&element) {

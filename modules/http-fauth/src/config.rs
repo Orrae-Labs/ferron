@@ -4,8 +4,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use ferron_core::config::ServerConfigurationValue;
-use http::header::HeaderName;
 use http::Method;
+use http::header::HeaderName;
 
 /// Parsed forwarded authentication configuration.
 #[derive(Clone, Debug)]
@@ -171,61 +171,54 @@ fn parse_auth_to_children(
     ctx: &ferron_http::HttpContext,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     // Parse backend URL (if not set)
-    if backend_url.is_none() {
-        if let Some(url_entries) = children.directives.get("url") {
-            if let Some(entry) = url_entries.first() {
-                if let Some(url) = entry
-                    .args
-                    .first()
-                    .and_then(|a| a.as_string_with_interpolations(ctx))
-                {
-                    *backend_url = Some(url);
-                }
-            }
+    if backend_url.is_none()
+        && let Some(url_entries) = children.directives.get("url")
+        && let Some(entry) = url_entries.first()
+        && let Some(url) = entry
+            .args
+            .first()
+            .and_then(|a| a.as_string_with_interpolations(ctx))
+    {
+        *backend_url = Some(url);
+    }
+
+    if let Some(unix_entries) = children.directives.get("unix")
+        && let Some(entry) = unix_entries.first()
+        && let Some(path) = entry
+            .args
+            .first()
+            .and_then(|a| a.as_string_with_interpolations(ctx))
+    {
+        config.unix_socket = Some(path);
+    }
+
+    if let Some(limit_entries) = children.directives.get("limit")
+        && let Some(entry) = limit_entries.first()
+        && let [limit_arg] = entry.args.as_slice()
+    {
+        if let ServerConfigurationValue::Number(limit, _) = limit_arg {
+            // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+            config.connection_limit = Some(usize::try_from(*limit).unwrap_or(usize::MAX));
+        } else if let ServerConfigurationValue::Boolean(false, _) = limit_arg {
+            config.connection_limit = None; // Explicitly disabled
         }
     }
 
-    if let Some(unix_entries) = children.directives.get("unix") {
-        if let Some(entry) = unix_entries.first() {
-            if let Some(path) = entry
-                .args
-                .first()
-                .and_then(|a| a.as_string_with_interpolations(ctx))
-            {
-                config.unix_socket = Some(path);
+    if let Some(idle_timeout_entries) = children.directives.get("idle_timeout")
+        && let Some(entry) = idle_timeout_entries.first()
+        && let [timeout_arg] = entry.args.as_slice()
+    {
+        if let ServerConfigurationValue::Number(timeout_ms, _) = timeout_arg {
+            // A negative timeout saturates to the longest one, as the old wrapping cast did for -1.
+            config.idle_timeout =
+                Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(u64::MAX));
+        } else if let ServerConfigurationValue::String(timeout_str, _) = timeout_arg {
+            if let Ok(timeout_ms) = timeout_str.parse::<u64>() {
+                config.idle_timeout = Duration::from_millis(timeout_ms);
             }
-        }
-    }
-
-    if let Some(limit_entries) = children.directives.get("limit") {
-        if let Some(entry) = limit_entries.first() {
-            if let [limit_arg] = entry.args.as_slice() {
-                if let ServerConfigurationValue::Number(limit, _) = limit_arg {
-                    // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
-                    config.connection_limit = Some(usize::try_from(*limit).unwrap_or(usize::MAX));
-                } else if let ServerConfigurationValue::Boolean(false, _) = limit_arg {
-                    config.connection_limit = None; // Explicitly disabled
-                }
-            }
-        }
-    }
-
-    if let Some(idle_timeout_entries) = children.directives.get("idle_timeout") {
-        if let Some(entry) = idle_timeout_entries.first() {
-            if let [timeout_arg] = entry.args.as_slice() {
-                if let ServerConfigurationValue::Number(timeout_ms, _) = timeout_arg {
-                    // A negative timeout saturates to the longest one, as the old wrapping cast did for -1.
-                    config.idle_timeout =
-                        Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(u64::MAX));
-                } else if let ServerConfigurationValue::String(timeout_str, _) = timeout_arg {
-                    if let Ok(timeout_ms) = timeout_str.parse::<u64>() {
-                        config.idle_timeout = Duration::from_millis(timeout_ms);
-                    }
-                } else if let ServerConfigurationValue::Boolean(false, _) = timeout_arg {
-                    config.idle_timeout = Duration::from_millis(60_000);
-                    // Reset to default
-                }
-            }
+        } else if let ServerConfigurationValue::Boolean(false, _) = timeout_arg {
+            config.idle_timeout = Duration::from_millis(60_000);
+            // Reset to default
         }
     }
 
@@ -236,10 +229,10 @@ fn parse_auth_to_children(
     if let Some(copy_entries) = children.directives.get("copy") {
         for entry in copy_entries {
             for arg in &entry.args {
-                if let ServerConfigurationValue::String(header_name, _) = arg {
-                    if let Ok(header) = HeaderName::from_str(header_name) {
-                        config.copy_headers.push(header);
-                    }
+                if let ServerConfigurationValue::String(header_name, _) = arg
+                    && let Ok(header) = HeaderName::from_str(header_name)
+                {
+                    config.copy_headers.push(header);
                 }
             }
         }
