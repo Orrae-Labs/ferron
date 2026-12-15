@@ -43,32 +43,25 @@ impl Stage<HttpContext> for ScgiStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        // -- check if SCGI is applicable
         let Some(config) = ScgiConfiguration::from_http_ctx(ctx) else {
-            // SCGI not configured
             return Ok(true);
         };
 
         let Some(mut request) = ctx.req.take() else {
-            // Request struct not found
             return Ok(true);
         };
-
-        // -- set environment variables --
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
         request
             .headers_mut()
             .remove(http::header::HeaderName::from_static("proxy"));
 
-        // Inject trace context into the request environment
         if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
         let env_builder = build_environment(ctx, &request, config.environment);
 
-        // -- execute SCGI --
         let scgi_to_fixed = if let Some(stripped) = config.backend_server.strip_prefix("unix:///") {
             // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
             &format!("unix://ignore/{stripped}")
@@ -133,7 +126,6 @@ impl Stage<HttpContext> for ScgiStage {
         let (parts, body) = response.into_parts();
         let response = Response::from_parts(parts, SendWrapBody::new(body).boxed_unsync());
 
-        // SCGI response
         let status_code = response.status().as_u16();
         ctx.res = Some(HttpResponse::Custom(response));
 
@@ -152,8 +144,6 @@ impl Stage<HttpContext> for ScgiStage {
 /// `request` binding looks like a missed format argument.
 const REQUEST_UNIT: &str = "{request}";
 
-/// Builds the SCGI environment (auth, server and address variables, then the configured extra
-/// variables).
 fn build_environment<B>(
     ctx: &HttpContext,
     request: &http::Request<B>,

@@ -2,13 +2,6 @@ use std::collections::HashMap;
 
 use ferron_http::HttpContext;
 
-/*
-  scgi {
-    backend "tcp://127.0.0.1:4000/"
-    environment "A" "B"
-  }
-*/
-
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
