@@ -28,20 +28,12 @@ pub(crate) fn is_preflight(method: &Method, headers: &HeaderMap) -> bool {
 pub(crate) fn build_preflight_response(
     cors: &CorsConfig,
     origin: &str,
-    request_method: &str,
-    request_headers: Option<&str>,
 ) -> http::Result<Response<Full<Bytes>>> {
     let mut response = Response::builder()
         .status(StatusCode::NO_CONTENT)
         .body(Full::new(Bytes::new()))?;
 
-    apply_cors_headers(
-        response.headers_mut(),
-        cors,
-        origin,
-        request_method,
-        request_headers,
-    );
+    apply_cors_headers(response.headers_mut(), cors, origin);
     Ok(response)
 }
 
@@ -49,13 +41,7 @@ pub(crate) fn build_preflight_response(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn apply_cors_headers(
-    headers: &mut HeaderMap,
-    cors: &CorsConfig,
-    origin: &str,
-    _request_method: &str,
-    _request_headers: Option<&str>,
-) {
+pub(crate) fn apply_cors_headers(headers: &mut HeaderMap, cors: &CorsConfig, origin: &str) {
     if !cors.origins.is_empty() && !cors.origins.iter().any(|o| o == "*") {
         // Append "origin" to "Vary" header list, instead of replacing
         // to not break HTTP caching

@@ -83,20 +83,10 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                 .get("origin")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            let request_method = req
-                .headers()
-                .get("access-control-request-method")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let request_headers = req
-                .headers()
-                .get("access-control-request-headers")
-                .and_then(|v| v.to_str().ok());
 
             if cors::is_preflight(req.method(), req.headers()) {
-                let response =
-                    cors::build_preflight_response(cors, origin, request_method, request_headers)
-                        .map_err(|e| PipelineError::Custom(e.to_string()))?;
+                let response = cors::build_preflight_response(cors, origin)
+                    .map_err(|e| PipelineError::Custom(e.to_string()))?;
                 let response = response.map(|b| b.map_err(|e| match e {}).boxed_unsync());
                 let status_code = response.status().as_u16();
                 ctx.res = Some(HttpResponse::Custom(response));
@@ -126,19 +116,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                 .and_then(|r| r.headers().get("origin").and_then(|v| v.to_str().ok()))
                 .unwrap_or("")
                 .to_string(),
-            method: ctx
-                .req
-                .as_ref()
-                .map_or_default(|r| r.method().as_str().to_string()),
-            headers: ctx
-                .req
-                .as_ref()
-                .and_then(|r| {
-                    r.headers()
-                        .get("access-control-request-headers")
-                        .and_then(|v| v.to_str().ok())
-                })
-                .map(String::from),
         };
         ctx.extensions.insert::<HeadersContext>(headers_ctx);
 
@@ -184,13 +161,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             }
 
             if let Some(cors) = header_ctx.config.cors.as_ref() {
-                cors::apply_cors_headers(
-                    headers,
-                    cors,
-                    &header_ctx.origin,
-                    &header_ctx.method,
-                    header_ctx.headers.as_deref(),
-                );
+                cors::apply_cors_headers(headers, cors, &header_ctx.origin);
             }
         } else if let Some(HttpResponse::BuiltinError(_, ref mut maybe_headers)) = ctx.res {
             let headers = maybe_headers.get_or_insert_with(http::HeaderMap::new);
@@ -204,13 +175,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             }
 
             if let Some(cors) = header_ctx.config.cors.as_ref() {
-                cors::apply_cors_headers(
-                    headers,
-                    cors,
-                    &header_ctx.origin,
-                    &header_ctx.method,
-                    None,
-                );
+                cors::apply_cors_headers(headers, cors, &header_ctx.origin);
             }
         }
 
@@ -411,8 +376,6 @@ impl ModuleLoader for HttpHeadersModuleLoader {
 struct HeadersContext {
     pub config: crate::config::HeadersConfig,
     pub origin: String,
-    pub method: String,
-    pub headers: Option<String>, // access-control-request-headers
 }
 
 impl typemap_rev::TypeMapKey for HeadersContext {
