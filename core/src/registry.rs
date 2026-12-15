@@ -757,15 +757,51 @@ mod tests {
         }
 
         let registry = StageRegistry::new();
-        // Register stages with constraints: logging -> hello -> not_found
         registry.register(|| Arc::new(HelloStage));
         registry.register(|| Arc::new(LoggingStage));
         registry.register(|| Arc::new(NotFoundStage));
 
-        let _pipeline = registry.build_all();
+        // Requirement: "logging" runs before "hello", and "not_found" runs
+        // after "hello", so the only valid order is logging, hello, not_found.
+        assert_eq!(ordered_names(&registry), ["logging", "hello", "not_found"]);
+    }
 
-        // Verify order by checking stage names in execution order
-        let ordered = registry.get_ordered_factories();
-        assert_eq!(ordered.len(), 3);
+    struct NamedStage(&'static str);
+
+    #[async_trait(?Send)]
+    impl Stage<()> for NamedStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        async fn run(&self, _ctx: &mut ()) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    fn ordered_names(registry: &StageRegistry<()>) -> Vec<String> {
+        registry
+            .get_ordered_factories()
+            .iter()
+            .map(|factory| factory().name().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn unconstrained_order_does_not_depend_on_registration_order() {
+        // Requirement: the order of stages without constraints between them
+        // is deterministic, so it must not change with registration order.
+        let names = ["alpha", "beta", "gamma", "delta"];
+        let forward = StageRegistry::new();
+        for name in names {
+            forward.register(move || Arc::new(NamedStage(name)));
+        }
+        let backward = StageRegistry::new();
+        for name in names.into_iter().rev() {
+            backward.register(move || Arc::new(NamedStage(name)));
+        }
+        let forward_order = ordered_names(&forward);
+        assert_eq!(forward_order.len(), names.len());
+        assert_eq!(forward_order, ordered_names(&backward));
     }
 }
