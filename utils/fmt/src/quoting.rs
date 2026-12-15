@@ -21,62 +21,20 @@ fn is_valid_bare_string(s: &str) -> bool {
     //
     // Some of the edge cases are handled by `should_quote`...
 
-    // So check if "[" and "]" either both appear exactly once, or neither appear at all
-    if s.contains('[') != s.contains(']')
-        || (s.contains('[')
-            && s.contains(']')
-            && s.chars().position(|c| c == '[') != s.chars().position(|c| c == ']'))
-    {
-        return false;
-    }
-
-    s.chars().all(is_bare_char)
+    !s.contains(['[', ']']) && s.chars().all(is_bare_char)
 }
 
 fn would_parse_as_number(s: &str) -> bool {
     // "-123", "+123", "123", "-12.3", "12.3", "+12.3" would be interpreted as numbers
     // Also "-123.0-123.0" (jammed tokens) would cause this function to return "true", since
     // the parser would error out with jammed tokens without quotes...
-
-    // Scan if the string begins with a number literal (including sign and decimal point)
-    // First character: "." (decimal point), "-", "+" or a digit
-    // Followed by zero or more digits, optionally followed by a decimal point and more digits
-    let first = s.chars().next().unwrap_or(' ');
-    if !first.is_ascii_digit() && first != '.' && first != '-' && first != '+' {
+    let Some(rest) = s.strip_prefix(|c: char| c.is_ascii_digit() || c == '-' || c == '+') else {
         return false;
-    }
-
-    // Scan for more digits
-    //
-    // -12.3
-    //  ^
-    let index = if first == '.' {
-        // Decimal point found, scan for more digits
-        1
-    } else {
-        let Some(index) = s[1..].chars().position(|c| !c.is_ascii_digit()) else {
-            return true;
-        };
-        index + 1
     };
-
-    // Check if IP address
-    if s[index..].chars().find(|c| !c.is_ascii_digit()) == Some('.') {
-        return false;
-    }
-
-    // At this point, we know the string starts with a digit or decimal point
-    //
-    // 12.3  123abc 123.abc
-    //   ^      ^      ^
-    //
-    // BUT:
-    //
-    // .abc
-    //  ^
-    //
-    // ...is not a valid number literal
-    index > 1 || first != '.'
+    // A '.' right after the leading digits is treated as an IP address.
+    !rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .starts_with('.')
 }
 
 /// Determines whether a value should be quoted based on the quote style.
@@ -204,6 +162,24 @@ mod tests {
         assert!(!is_valid_bare_string(""));
         assert!(!is_valid_bare_string("hello world"));
         assert!(!is_valid_bare_string("hello\"world"));
+    }
+
+    #[test]
+    fn would_parse_as_number_covers_signs_digits_and_dots() {
+        for number in ["123", "-123", "+123", "1s", "10s", "12ab", "-", "+", "1-2"] {
+            assert!(would_parse_as_number(number), "{number}");
+        }
+        for not_number in ["", "abc", ".5", ".abc", "-.5", "1.2.3.4", "a1"] {
+            assert!(!would_parse_as_number(not_number), "{not_number}");
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_bracket_is_not_bare() {
+        for bracketed in ["[::1]", "[::1]:80", "]x[", "[[a]]", "a[", "a]"] {
+            assert!(!is_valid_bare_string(bracketed), "{bracketed}");
+            assert!(should_quote(bracketed, QuoteStyle::Auto), "{bracketed}");
+        }
     }
 
     #[test]
