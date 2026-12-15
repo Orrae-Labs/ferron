@@ -37,17 +37,16 @@ type TlsHttpTaskData = (
 
 /// Global state for on-demand TLS HTTP mode, shared across all on-demand
 /// config blocks and the background listener.
-pub struct TlsHttpTaskState {
-    pub on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
-    pub on_demand_tx: async_channel::Sender<(String, u16)>,
-    pub on_demand_rx: async_channel::Receiver<(String, u16)>,
-    pub sni_cert_lock: SniCertLock,
-    pub event_sink: Arc<parking_lot::RwLock<Option<Arc<CompositeEventSink>>>>,
+struct TlsHttpTaskState {
+    on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
+    on_demand_tx: async_channel::Sender<(String, u16)>,
+    on_demand_rx: async_channel::Receiver<(String, u16)>,
+    sni_cert_lock: SniCertLock,
+    event_sink: Arc<parking_lot::RwLock<Option<Arc<CompositeEventSink>>>>,
 }
 
 impl TlsHttpTaskState {
-    #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         Self {
             on_demand_configs: Arc::new(RwLock::new(Vec::new())),
@@ -56,12 +55,6 @@ impl TlsHttpTaskState {
             sni_cert_lock: Arc::new(RwLock::new(HashMap::new())),
             event_sink: Arc::new(parking_lot::RwLock::new(None)),
         }
-    }
-}
-
-impl Default for TlsHttpTaskState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -98,7 +91,7 @@ impl GlobalTaskState {
 static GLOBAL_TASK_STATE: std::sync::LazyLock<GlobalTaskState> =
     std::sync::LazyLock::new(GlobalTaskState::new);
 
-pub struct TlsHttpResolver {
+struct TlsHttpResolver {
     config: Arc<ServerConfig>,
     error_message: ErrorMessageLock,
 }
@@ -149,7 +142,7 @@ impl TlsHttpResolver {
     }
 }
 
-pub struct TlsHttpProvider {
+struct TlsHttpProvider {
     tx: async_channel::Sender<TlsHttpTaskData>,
 }
 
@@ -188,9 +181,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                 on_demand_ask: http_config.on_demand_ask,
                 on_demand_ask_auth: http_config.on_demand_ask_auth,
                 on_demand_ask_no_verification: http_config.on_demand_ask_no_verification,
-                sni_hostname: Some(host),
                 port,
-                error_message: error_message.clone(),
             };
 
             task_state
@@ -240,7 +231,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
     }
 }
 
-pub struct TlsHttpModule {
+struct TlsHttpModule {
     rx: async_channel::Receiver<TlsHttpTaskData>,
     event_sink: Arc<CompositeEventSink>,
 }

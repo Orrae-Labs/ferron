@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use ferron_core::config::ServerConfigurationBlock;
@@ -50,16 +49,18 @@ impl TlsHttpConfig {
 }
 
 #[derive(Clone)]
-pub struct TlsHttpOnDemandConfigData {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct TlsHttpOnDemandConfigData {
     pub url: hyper::Uri,
     pub no_verification: bool,
     pub refresh_interval: Duration,
     pub on_demand_ask: Option<String>,
     pub on_demand_ask_auth: Option<String>,
     pub on_demand_ask_no_verification: bool,
-    pub sni_hostname: Option<String>,
     pub port: u16,
-    pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
 }
 
 fn first_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
