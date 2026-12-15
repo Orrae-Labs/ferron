@@ -1,5 +1,7 @@
 #![no_main]
 
+use std::collections::BTreeSet;
+
 use ferron_http::util::parse_q_value_header::parse_q_value_header;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
 use libfuzzer_sys::fuzz_target;
@@ -9,17 +11,9 @@ fuzz_target!(|input: &[u8]| {
         return;
     };
 
-    // Test parse_q_value_header
-    let _values = parse_q_value_header(s);
-
-    // Invariant: result must be sorted by q-value descending
-    // (we can't directly check q-values since they're not returned,
-    // but the function must not panic)
-
-    // Test parse_q_value_header_grouped
+    let values = parse_q_value_header(s);
     let groups = parse_q_value_header_grouped(s);
 
-    // Invariant: each group must be non-empty
     for group in &groups {
         assert!(
             !group.is_empty(),
@@ -27,6 +21,12 @@ fuzz_target!(|input: &[u8]| {
         );
     }
 
-    // Invariant: groups must be ordered by q-value descending
-    // (the function must not panic on any input)
+    // Both parsers split and weigh the header the same way, so the grouped
+    // result holds exactly the values of the flat result.
+    let flat: BTreeSet<&String> = values.iter().collect();
+    let grouped: BTreeSet<&String> = groups.iter().flatten().collect();
+    assert_eq!(
+        flat, grouped,
+        "grouped and flat q-value parsers disagree on the values"
+    );
 });

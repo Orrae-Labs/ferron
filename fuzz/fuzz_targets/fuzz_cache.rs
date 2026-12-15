@@ -1,10 +1,8 @@
 #![no_main]
 
-use std::time::Duration;
-
 use ferron_http_cache::fuzz::CacheScope;
 use ferron_http_cache::fuzz::{
-    LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY, PurgeSelector, parse_litespeed_cache_control,
+    LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY, parse_litespeed_cache_control,
     parse_litespeed_purge, parse_litespeed_tags, parse_litespeed_vary,
 };
 use http::{HeaderMap, HeaderValue};
@@ -41,13 +39,19 @@ fuzz_target!(|data: &[u8]| {
     let tags = parse_litespeed_tags(&headers, scope);
     let purge = parse_litespeed_purge(&headers);
 
-    if let Some(ref cc) = cc_control {
-        if let Some(age) = cc.max_age {
-            assert!(age >= Duration::ZERO);
-        }
-        if let Some(age) = cc.s_maxage {
-            assert!(age >= Duration::ZERO);
-        }
+    // A field in which no directive was recognized is reported as absent.
+    if let Some(cc) = &cc_control {
+        assert!(
+            cc.public
+                || cc.private
+                || cc.shared
+                || cc.no_cache
+                || cc.no_store
+                || cc.no_vary
+                || cc.max_age.is_some()
+                || cc.s_maxage.is_some(),
+            "cache control with no recognized directive must be None: {cc:?}"
+        );
     }
 
     let cookies = &vary.cookies;
@@ -81,14 +85,6 @@ fuzz_target!(|data: &[u8]| {
             "purge operation {} must have at least one selector",
             i
         );
-        for selector in &op.selectors {
-            match selector {
-                PurgeSelector::Tag(_tag) => {}
-                PurgeSelector::Url(_url) => {}
-                PurgeSelector::UrlPath(_path) => {}
-                PurgeSelector::All => {}
-            }
-        }
     }
 });
 

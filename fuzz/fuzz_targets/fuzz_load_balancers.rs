@@ -87,16 +87,6 @@ fuzz_target!(|input: &[u8]| {
             // Consistent hash ring
             let ring = ConsistentHashRing::new(&backends);
 
-            if backends.is_empty() {
-                for key in extra.chunks(32) {
-                    assert!(
-                        ring.get(key, &Default::default()).is_none(),
-                        "empty ring must return None"
-                    );
-                }
-                return;
-            }
-
             for key in extra.chunks(32) {
                 if let Some(idx) = ring.get(key, &Default::default()) {
                     assert!(
@@ -108,12 +98,11 @@ fuzz_target!(|input: &[u8]| {
             }
 
             for key in extra.chunks(32) {
-                if let (Some(a), Some(b)) = (
+                assert_eq!(
                     ring.get(key, &Default::default()),
                     ring.get(key, &Default::default()),
-                ) {
-                    assert_eq!(a, b, "ring.get() must be deterministic for the same key");
-                }
+                    "ring.get() must be deterministic for the same key"
+                );
             }
 
             let rebuild_needed = ring.needs_rebuild(&backends);
@@ -122,27 +111,21 @@ fuzz_target!(|input: &[u8]| {
                 "needs_rebuild must be false for same backends"
             );
 
-            if !backends.is_empty() {
-                let mut cloned_ring = ring.clone();
-                cloned_ring.rebuild(&backends);
-                for key in extra.chunks(32) {
-                    let orig = ring.get(key, &Default::default());
-                    let after = cloned_ring.get(key, &Default::default());
-                    assert_eq!(
-                        orig, after,
-                        "rebuild with same backends must not change get() results"
-                    );
-                }
+            let mut cloned_ring = ring.clone();
+            cloned_ring.rebuild(&backends);
+            for key in extra.chunks(32) {
+                let orig = ring.get(key, &Default::default());
+                let after = cloned_ring.get(key, &Default::default());
+                assert_eq!(
+                    orig, after,
+                    "rebuild with same backends must not change get() results"
+                );
             }
         }
         1 => {
             // Weighted round robin
             let state = WeightedRoundRobinState::new();
             let weights: Vec<u32> = backends.iter().map(|b| b.weight.max(1)).collect();
-
-            if weights.is_empty() {
-                return;
-            }
 
             for _ in 0..20.min(weights.len().saturating_mul(3)) {
                 let idx = state.next(&weights);
@@ -244,18 +227,11 @@ fuzz_target!(|input: &[u8]| {
             )
             .index;
 
-            if backends.is_empty() {
-                assert_eq!(
-                    idx, 0,
-                    "select_backend_index must return 0 for empty backends"
-                );
-            } else {
-                assert!(
-                    idx < backends.len(),
-                    "select_backend_index returned index {idx} >= {}",
-                    backends.len()
-                );
-            }
+            assert!(
+                idx < backends.len(),
+                "select_backend_index returned index {idx} >= {}",
+                backends.len()
+            );
 
             let idx2 = select_backend_index(
                 &algorithm,
@@ -267,11 +243,7 @@ fuzz_target!(|input: &[u8]| {
                 std::time::Duration::ZERO,
             )
             .index;
-            if backends.is_empty() {
-                assert_eq!(idx2, 0);
-            } else {
-                assert!(idx2 < backends.len());
-            }
+            assert!(idx2 < backends.len());
         }
         _ => unreachable!(),
     }
