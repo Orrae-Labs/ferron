@@ -88,7 +88,6 @@ impl Module for ConsoleObservabilityModule {
         let registry = self.registry.clone();
 
         let rx = self.inner.clone();
-        // Offload logging to a separate thread
         let thread_result = std::thread::Builder::new()
             .name("Console logging".to_string())
             .spawn(move || {
@@ -176,7 +175,6 @@ fn format_access_event(
         .and_then(|v| v.as_str())
         .unwrap_or("text");
 
-    // Try to resolve the formatter from the registry
     if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
         && let Some(formatter) = formatter_registry.get(formatter_name)
     {
