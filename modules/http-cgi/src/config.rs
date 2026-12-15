@@ -17,8 +17,17 @@ use ferron_http::HttpContext;
 )]
 pub(crate) struct CgiConfiguration {
     pub additional_extensions: HashSet<String>,
-    pub interpreters: HashMap<String, Option<Vec<String>>>,
+    pub interpreters: HashMap<String, InterpreterSetting>,
     pub environment: HashMap<String, String>,
+}
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum InterpreterSetting {
+    Disabled,
+    Command(Vec<String>),
 }
 
 impl CgiConfiguration {
@@ -57,7 +66,11 @@ impl CgiConfiguration {
                         .collect();
                     interpreters.insert(
                         extension.to_string(),
-                        (!is_disabled && !interpreter_args.is_empty()).then_some(interpreter_args),
+                        if is_disabled || interpreter_args.is_empty() {
+                            InterpreterSetting::Disabled
+                        } else {
+                            InterpreterSetting::Command(interpreter_args)
+                        },
                     );
                 }
             }

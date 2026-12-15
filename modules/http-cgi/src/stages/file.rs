@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use tokio::io::AsyncReadExt;
 use zincio_cegla::ZincioCgiRuntime;
 
-use crate::config::CgiConfiguration;
+use crate::config::{CgiConfiguration, InterpreterSetting};
 use crate::util::{SendWrapBody, get_executable};
 
 fn default_interpreter(extension: &str) -> Option<&'static [&'static str]> {
@@ -312,7 +312,7 @@ async fn build_environment<B>(
 )]
 async fn resolve_executable(
     file_path: &PathBuf,
-    interpreters: &HashMap<String, Option<Vec<String>>>,
+    interpreters: &HashMap<String, InterpreterSetting>,
 ) -> Result<Vec<String>, PipelineError> {
     let err = match get_executable(file_path).await {
         Ok(params) => return Ok(params),
@@ -331,8 +331,8 @@ async fn resolve_executable(
     // the raw extension. `index.PHP` with `extension ".php"` is treated as a
     // CGI target and then fails here with "Cannot determine the executable".
     let mut params = match interpreters.get(&contained_extension) {
-        Some(Some(params_init)) => params_init.clone(),
-        Some(None) => return Err(cannot_determine()),
+        Some(InterpreterSetting::Command(command)) => command.clone(),
+        Some(InterpreterSetting::Disabled) => return Err(cannot_determine()),
         None => default_interpreter(&contained_extension)
             .ok_or_else(cannot_determine)?
             .iter()
