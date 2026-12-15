@@ -111,6 +111,8 @@ fn evaluate_entries(source: &str, entries: &[MapEntry], default: Option<&str>) -
         {
             let pattern_str = regex.as_str();
             // Approximate: use regex pattern length as proxy for specificity
+            // FIXME: the docs say the longest matching wildcard wins, but this compares the
+            // length of the escaped regex, so each `*` and each escaped metacharacter counts twice.
             if pattern_str.len() > best_wildcard_len {
                 best_wildcard_len = pattern_str.len();
                 if let MapEntry::Wildcard { value, .. } = entry {
@@ -224,10 +226,7 @@ fn parse_map_block(
                 && let (Some(key), Some(value)) = (key.as_str(), value.as_str())
             {
                 if key.contains('*') {
-                    // Treat as wildcard
-                    if let Some(wildcard_regex) = wildcard_to_regex(key)
-                        && let Ok(regex) = Regex::new(&wildcard_regex)
-                    {
+                    if let Ok(regex) = Regex::new(&wildcard_to_regex(key)) {
                         entries.push(MapEntry::Wildcard {
                             regex,
                             value: value.to_string(),
@@ -270,14 +269,9 @@ fn parse_map_block(
     (entries, default)
 }
 
-/// Convert a wildcard pattern (with `*`) to a regex string.
-///
-/// `*` is treated as "match any characters" (equivalent to `.*` in regex).
-fn wildcard_to_regex(pattern: &str) -> Option<String> {
-    if !pattern.contains('*') {
-        return None;
-    }
-
+/// `*` matches any characters (`.*`), every other character matches itself, and the regex is
+/// anchored to the whole input.
+fn wildcard_to_regex(pattern: &str) -> String {
     let mut result = String::new();
     for c in pattern.chars() {
         match c {
@@ -290,6 +284,18 @@ fn wildcard_to_regex(pattern: &str) -> Option<String> {
         }
     }
 
-    // Anchor to full match
-    Some(format!("^{result}$"))
+    format!("^{result}$")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_matches_whole_input_with_literal_metacharacters() {
+        let regex = Regex::new(&wildcard_to_regex("/a.b/*")).unwrap();
+        assert!(regex.is_match("/a.b/c/d"));
+        assert!(!regex.is_match("/axb/c"));
+        assert!(!regex.is_match("x/a.b/c"));
+    }
 }
