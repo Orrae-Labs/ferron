@@ -7,7 +7,7 @@ use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
-use super::common::{base_environment, execute, finish_environment, Backend};
+use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
 use crate::config::FcgiConfiguration;
 

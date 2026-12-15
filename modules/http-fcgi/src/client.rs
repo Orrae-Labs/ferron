@@ -92,7 +92,7 @@ async fn establish_connection(
             return Err(ClientError::Other(
                 anyhow::anyhow!("Only TCP and Unix socket URLs are supported.")
                     .into_boxed_dyn_error(),
-            ))
+            ));
         }
     };
 

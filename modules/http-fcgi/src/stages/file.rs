@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_http::HttpFileContext;
 
-use super::common::{base_environment, execute, finish_environment, Backend};
+use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
 use crate::config::FcgiConfiguration;
 

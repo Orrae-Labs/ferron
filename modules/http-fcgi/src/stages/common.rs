@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use ferron_core::pipeline::PipelineError;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpRequest, HttpResponse};
 use ferron_observability::{
@@ -16,9 +16,9 @@ use http::Response;
 use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::ProxyBody;
 use crate::client::{ClientError, FcgiClient};
 use crate::util::{SendWrapBody, TrackedBody};
-use crate::ProxyBody;
 
 /// Unit of the request counters, kept out of the stages because a literal `{request}` next to a
 /// `request` binding looks like a missed format argument.

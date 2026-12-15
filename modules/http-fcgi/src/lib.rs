@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use cegla_fcgi::client::SendRequest;
 use ferron_http::{HttpContext, HttpFileContext};
@@ -122,17 +122,15 @@ impl ferron_core::loader::ModuleLoader for FcgiModuleLoader {
             .and_then(|entries| entries.first())
             .and_then(|e| e.args.first())
             .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
+            && limit > 0
         {
-            if limit > 0 {
-                let new_limit = usize::try_from(limit).unwrap_or(usize::MAX);
-                let old_limit =
-                    GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-                GLOBAL_CONCURRENT_CONNECTIONS
-                    .store(new_limit, std::sync::atomic::Ordering::Relaxed);
+            let new_limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let old_limit =
+                GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+            GLOBAL_CONCURRENT_CONNECTIONS.store(new_limit, std::sync::atomic::Ordering::Relaxed);
 
-                if old_limit != new_limit {
-                    self.client.write().update_global_limit(new_limit);
-                }
+            if old_limit != new_limit {
+                self.client.write().update_global_limit(new_limit);
             }
         }
 

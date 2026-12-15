@@ -1,5 +1,5 @@
-use ferron_core::config::validator::{entry_span, ConfigurationValidationError};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -15,28 +15,28 @@ impl ferron_core::config::validator::ConfigurationValidator for FcgiConfiguratio
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let is_global = ctx.is_global;
         let used_directives = &mut ctx.used_directives;
-        if is_global {
-            if let Some(directives) = config.directives.get(stringify!(fcgi_concurrent_conns)) {
-                used_directives.insert(stringify!(fcgi_concurrent_conns).to_string());
-                for directive in directives {
-                    let [arg] = directive.args.as_slice() else {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Invalid directive '{}': expected {} argument(s), got {}",
-                            stringify!(fcgi_concurrent_conns),
-                            1,
-                            directive.args.len()
-                        ))
-                        .with_span(entry_span(directive)));
-                    };
-                    if !matches!(arg, ServerConfigurationValue::Number(n,_) if *n > 0)
-                        && !matches!(arg, ServerConfigurationValue::Boolean(false, _))
-                    {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Invalid directive '{}': invalid type",
-                            stringify!(fcgi_concurrent_conns)
-                        ))
-                        .with_span(entry_span(directive)));
-                    }
+        if is_global
+            && let Some(directives) = config.directives.get(stringify!(fcgi_concurrent_conns))
+        {
+            used_directives.insert(stringify!(fcgi_concurrent_conns).to_string());
+            for directive in directives {
+                let [arg] = directive.args.as_slice() else {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid directive '{}': expected {} argument(s), got {}",
+                        stringify!(fcgi_concurrent_conns),
+                        1,
+                        directive.args.len()
+                    ))
+                    .with_span(entry_span(directive)));
+                };
+                if !matches!(arg, ServerConfigurationValue::Number(n,_) if *n > 0)
+                    && !matches!(arg, ServerConfigurationValue::Boolean(false, _))
+                {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid directive '{}': invalid type",
+                        stringify!(fcgi_concurrent_conns)
+                    ))
+                    .with_span(entry_span(directive)));
                 }
             }
         }

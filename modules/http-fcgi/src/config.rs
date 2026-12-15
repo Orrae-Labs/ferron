@@ -58,29 +58,27 @@ impl FcgiConfiguration {
                 .and_then(|v| v.as_string_with_interpolations(ctx));
         }
 
-        let mut local_limit = None;
-        if let Some(limit_entries) = cgi_children.directives.get("limit") {
-            if let Some(entry) = limit_entries.first() {
-                if let [limit_arg] = entry.args.as_slice() {
-                    if let Some(limit) = limit_arg.as_number() {
-                        // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
-                        local_limit = Some(usize::try_from(limit).unwrap_or(usize::MAX));
-                    }
-                }
-            }
-        }
+        let local_limit = if let Some(limit_entries) = cgi_children.directives.get("limit")
+            && let Some(entry) = limit_entries.first()
+            && let [limit_arg] = entry.args.as_slice()
+            && let Some(limit) = limit_arg.as_number()
+        {
+            // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+            Some(usize::try_from(limit).unwrap_or(usize::MAX))
+        } else {
+            None
+        };
 
         let mut environment = HashMap::new();
         if let Some(entries) = cgi_children.directives.get("environment") {
             for entry in entries {
                 let mut args_iter = entry.args.iter();
-                if let Some(name) = args_iter.next().and_then(|v| v.as_str()) {
-                    if let Some(value) = args_iter
+                if let Some(name) = args_iter.next().and_then(|v| v.as_str())
+                    && let Some(value) = args_iter
                         .next()
                         .and_then(|v| v.as_string_with_interpolations(ctx))
-                    {
-                        environment.insert(name.to_string(), value);
-                    }
+                {
+                    environment.insert(name.to_string(), value);
                 }
             }
         }
