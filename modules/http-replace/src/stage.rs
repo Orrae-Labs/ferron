@@ -14,8 +14,8 @@ use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, MetricEvent, MetricType, MetricValue, TraceAttributeValue};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, LAST_MODIFIED};
-use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
 
 use crate::body_replacer::BodyReplacer;
@@ -336,12 +336,15 @@ mod tests {
         assert!(result.is_ok());
 
         // Collect response body
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let body_str = String::from_utf8(body.to_vec()).unwrap();
-            assert_eq!(body_str, "hello new world");
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body_str = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(body_str, "hello new world");
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 
@@ -369,12 +372,15 @@ mod tests {
         assert!(result.is_ok());
 
         // Response should be unchanged
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let body_str = String::from_utf8(body.to_vec()).unwrap();
-            assert_eq!(body_str, "compressed data");
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body_str = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(body_str, "compressed data");
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 
@@ -402,12 +408,15 @@ mod tests {
         let result = stage.run_inverse(&mut ctx).await;
         assert!(result.is_ok());
 
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let body_str = String::from_utf8(body.to_vec()).unwrap();
-            assert_eq!(body_str, "old data");
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body_str = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(body_str, "old data");
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 
@@ -439,10 +448,13 @@ mod tests {
         let result = stage.run_inverse(&mut ctx).await;
         assert!(result.is_ok());
 
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            assert!(!response.headers().contains_key(LAST_MODIFIED));
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                assert!(!response.headers().contains_key(LAST_MODIFIED));
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 
@@ -481,13 +493,16 @@ mod tests {
         let result = stage.run_inverse(&mut ctx).await;
         assert!(result.is_ok());
 
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            assert!(response.headers().contains_key(LAST_MODIFIED));
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let body_str = String::from_utf8(body.to_vec()).unwrap();
-            assert_eq!(body_str, "new content");
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                assert!(response.headers().contains_key(LAST_MODIFIED));
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body_str = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(body_str, "new content");
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 
@@ -521,12 +536,15 @@ mod tests {
         let result = stage.run_inverse(&mut ctx).await;
         assert!(result.is_ok());
 
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let body_str = String::from_utf8(body.to_vec()).unwrap();
-            assert_eq!(body_str, "bar and qux");
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body_str = String::from_utf8(body.to_vec()).unwrap();
+                assert_eq!(body_str, "bar and qux");
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 }

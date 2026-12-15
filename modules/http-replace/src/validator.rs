@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
