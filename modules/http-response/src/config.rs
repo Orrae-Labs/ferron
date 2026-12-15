@@ -12,6 +12,25 @@ use regex::Regex;
 
 use crate::ResponseEngine;
 
+/// Operator-chosen identifier of a status rule, surfaced as the `ferron.rule_id` metric label.
+/// It is built only from a plain string value, never an interpolated one, so the label set
+/// stays bounded.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct RuleName(String);
+
+impl RuleName {
+    pub(crate) fn from_value(value: &ServerConfigurationValue) -> Option<Self> {
+        value.as_str().map(|name| Self(name.to_string()))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A rule for returning a custom status code.
 #[expect(
     clippy::redundant_pub_crate,
@@ -19,9 +38,7 @@ use crate::ResponseEngine;
 )]
 pub(crate) struct StatusRule {
     pub status_code: StatusCode,
-    /// Optional operator-chosen identifier, surfaced as `ferron.rule_id`.
-    /// Must be a plain (non-interpolated) string so metric labels stay bounded.
-    pub name: Option<String>,
+    pub name: Option<RuleName>,
     /// Optional exact path match.
     pub url: Option<String>,
     /// Optional regex match against the request path.
@@ -161,12 +178,7 @@ impl StatusRule {
             let mut name = None;
 
             if let Some(children) = &entry.children {
-                // `name` must be a plain string (interpolated values are rejected
-                // by the validator), so it is safe to reuse as a metric label.
-                name = children
-                    .get_value("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
+                name = children.get_value("name").and_then(RuleName::from_value);
                 url = children
                     .get_value("url")
                     .and_then(|v| v.as_string_with_interpolations(ctx));

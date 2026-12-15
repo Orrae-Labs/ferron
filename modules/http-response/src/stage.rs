@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, StatusRule};
+use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, RuleName, StatusRule};
 use bytes::Bytes;
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage};
@@ -196,7 +196,12 @@ impl HttpResponseStage {
     /// data (matched paths can vary per request), so metric labels stay
     /// bounded.
     fn rule_id(rule: &StatusRule, rule_index: usize) -> String {
-        if let Some(name) = rule.name.as_deref().filter(|name| !name.is_empty()) {
+        if let Some(name) = rule
+            .name
+            .as_ref()
+            .map(RuleName::as_str)
+            .filter(|name| !name.is_empty())
+        {
             return name.to_string();
         }
         format!(
@@ -409,7 +414,8 @@ mod tests {
     use super::*;
     use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
     use ferron_observability::CompositeEventSink;
     use http::{Request, StatusCode};
@@ -826,14 +832,35 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
         let status_rules = StatusRule::parse_all(&ctx, &engine);
         assert_eq!(status_rules.len(), 1);
-        assert_eq!(status_rules[0].name.as_deref(), Some("gone"));
+        assert_eq!(
+            status_rules[0].name.as_ref().map(RuleName::as_str),
+            Some("gone")
+        );
+    }
+
+    // Requirement: a rule name is a metric label, so a per-request (interpolated) value is refused.
+    #[test]
+    fn rule_name_refuses_interpolated_value() {
+        let interpolated = ServerConfigurationValue::InterpolatedString(
+            vec![ServerConfigurationInterpolatedStringPart::Variable(
+                "path".to_string(),
+            )],
+            None,
+        );
+        assert!(RuleName::from_value(&interpolated).is_none());
+        assert_eq!(
+            RuleName::from_value(&make_value_string("gone"))
+                .as_ref()
+                .map(RuleName::as_str),
+            Some("gone")
+        );
     }
 
     #[test]
     fn rule_id_prefers_explicit_name() {
         let rule = StatusRule {
             status_code: StatusCode::GONE,
-            name: Some("api-v1-deprecated".to_string()),
+            name: RuleName::from_value(&make_value_string("api-v1-deprecated")),
             url: None,
             regex: None,
             location: None,
@@ -862,7 +889,7 @@ mod tests {
     fn rule_id_ignores_empty_name() {
         let rule = StatusRule {
             status_code: StatusCode::FORBIDDEN,
-            name: Some(String::new()),
+            name: RuleName::from_value(&make_value_string("")),
             url: None,
             regex: None,
             location: None,
