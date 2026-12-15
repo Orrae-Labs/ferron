@@ -31,21 +31,7 @@ pub(crate) struct ReplaceConfig {
     pub filter_types: Vec<String>,
 }
 
-impl Default for ReplaceConfig {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ReplaceConfig {
-    fn new() -> Self {
-        Self {
-            rules: Vec::new(),
-            preserve_last_modified: false,
-            filter_types: vec!["text/html".to_string()],
-        }
-    }
-
     /// Parse all http-replace directives from the layered configuration.
     #[cfg(test)]
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
