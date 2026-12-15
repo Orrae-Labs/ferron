@@ -1,7 +1,7 @@
 //! ML-DSA (FIPS 204) keys for the local CA and its leaf certificates.
 
 use aws_lc_rs::signature::{
-    KeyPair as _, PqdsaKeyPair, PqdsaSigningAlgorithm, ML_DSA_65_SIGNING, ML_DSA_87_SIGNING,
+    KeyPair as _, ML_DSA_65_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, PqdsaSigningAlgorithm,
 };
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};

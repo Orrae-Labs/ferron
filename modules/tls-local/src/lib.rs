@@ -8,13 +8,13 @@ use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::RegistryBuilder;
-use ferron_observability::{build_composite_sink, CompositeEventSink};
+use ferron_observability::{CompositeEventSink, build_composite_sink};
 use ferron_tls::builder::build_server_config_builder;
 use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver};
+use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
-use rustls::ServerConfig;
 
 pub mod cache;
 #[expect(

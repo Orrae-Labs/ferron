@@ -12,7 +12,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use time::{Duration, OffsetDateTime};
 
 use crate::cache::LocalTlsCache;
-use crate::mldsa::{is_ml_dsa_leaf, MlDsaSigningKey, CA_LEVEL, LEAF_LEVEL};
+use crate::mldsa::{CA_LEVEL, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
 use ferron_core::config::ServerConfigurationHostFilters;
 
 const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
@@ -91,15 +91,14 @@ pub fn provision_local_cert(
     if let (Some(cert_pem), Some(key_pem)) = (
         cache.get_leaf_cert(&san_hash),
         cache.get_leaf_key(&san_hash),
-    ) {
-        if let Ok(certified_key) = parse_certified_key(&cert_pem, &key_pem) {
-            if certified_key.cert.first().is_some_and(|c| {
-                is_ml_dsa_leaf(c) && check_certificate_validity(c).unwrap_or(false)
-            }) {
-                emit_cert_metric(event_sink, &host, &certified_key);
-                return Ok(Arc::new(certified_key));
-            }
-        }
+    ) && let Ok(certified_key) = parse_certified_key(&cert_pem, &key_pem)
+        && certified_key
+            .cert
+            .first()
+            .is_some_and(|c| is_ml_dsa_leaf(c) && check_certificate_validity(c).unwrap_or(false))
+    {
+        emit_cert_metric(event_sink, &host, &certified_key);
+        return Ok(Arc::new(certified_key));
     }
 
     // Need to generate/load CA
