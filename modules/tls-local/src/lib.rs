@@ -38,7 +38,6 @@ static EVENT_SINK: OnceLock<Arc<CompositeEventSink>> = OnceLock::new();
 /// Set the event sink for the `tls-local` module. Call during module
 /// initialization. Multiple calls are ignored; only the first one wins.
 pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
-    // Only the first sink is kept; a later call changes nothing.
     let _first_sink_kept = EVENT_SINK.set(event_sink);
 }
 
@@ -86,11 +85,8 @@ impl Provider<TlsContext> for TlsLocalProvider {
     }
 
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
-        // Parse TLS configuration from the config block
-        // We reuse the standard TlsServerConfig for crypto/mTLS settings
         let tls_config = TlsServerConfig::from_config(&ctx.config);
 
-        // Provision the local certificate (CA + leaf)
         let certified_key = provision_local_cert(&self.cache, &ctx.domain, event_sink().as_ref())?;
 
         let config_builder =
@@ -98,11 +94,9 @@ impl Provider<TlsContext> for TlsLocalProvider {
 
         let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
 
-        // Install the certificate via a custom resolver since we have a CertifiedKey
         let mut config_with_tickets =
             config_builder.with_cert_resolver(Arc::new(LocalSingleCertResolver(certified_key)));
 
-        // Attach the ticketer
         if let Some(ticketer) = ticketer {
             config_with_tickets.ticketer = ticketer;
         }
@@ -113,7 +107,6 @@ impl Provider<TlsContext> for TlsLocalProvider {
                 .clone_from(alpn_protocols);
         }
 
-        // Wrap cert_resolver with OCSP stapler if enabled
         if tls_config.ocsp.enabled {
             let ocsp_handle = ferron_ocsp::get_service_handle();
             let inner_resolver = config_with_tickets.cert_resolver.clone();
@@ -133,7 +126,6 @@ pub struct LocalTlsModuleLoader;
 
 impl ModuleLoader for LocalTlsModuleLoader {
     fn register_providers(&mut self, mut registry: RegistryBuilder) -> RegistryBuilder {
-        // Default cache path
         let cache_path = dirs::data_local_dir()
             .and_then(|mut p| {
                 let metadata = std::fs::metadata(&p);

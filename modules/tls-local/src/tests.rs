@@ -20,11 +20,9 @@ fn test_local_tls_provisioning() {
         [] as [rustls_pki_types::CertificateDer<'_>; 0]
     );
 
-    // Check if CA is generated
     assert!(temp_dir.path().join("ca.crt").exists());
     assert!(temp_dir.path().join("ca.key").exists());
 
-    // Check if leaf cert is generated
     let files: Vec<_> = std::fs::read_dir(temp_dir.path()).unwrap().collect();
     assert!(files.len() >= 4); // ca.cert, ca.key, hash.cert, hash.key
 }
@@ -41,7 +39,6 @@ fn test_local_tls_cache_reuse() {
     let first_result = provision_local_cert(&cache, &filters, None).unwrap();
     let second_result = provision_local_cert(&cache, &filters, None).unwrap();
 
-    // Certificates should be identical if cached
     assert_eq!(first_result.cert, second_result.cert);
 }
 
@@ -52,7 +49,6 @@ fn localhost_filters() -> ServerConfigurationHostFilters {
     }
 }
 
-/// Reads the cached CA certificate as DER.
 fn cached_ca_der(dir: &std::path::Path) -> rustls_pki_types::CertificateDer<'static> {
     use rustls_pki_types::pem::PemObject;
     rustls_pki_types::CertificateDer::from_pem_file(dir.join("ca.crt")).unwrap()

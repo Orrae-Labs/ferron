@@ -15,7 +15,8 @@ use crate::cache::LocalTlsCache;
 use crate::mldsa::{CA_LEVEL, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
 use ferron_core::config::ServerConfigurationHostFilters;
 
-const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
+const RENEWAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(24);
+const CA_LIFETIME: Duration = Duration::days(3650);
 
 /// Checks if a TLS certificate is still valid (not needing renewal).
 ///
@@ -44,12 +45,13 @@ pub fn check_certificate_validity(
                 a.signed_duration_since(b)
             }
         };
-        let time_before_expiration = valid_duration_delta
-            .to_std()
-            .map_or(SECONDS_BEFORE_RENEWAL, |valid_duration| {
-                (valid_duration.as_secs() / 2).min(SECONDS_BEFORE_RENEWAL)
-            });
-        if time_to_expiration >= std::time::Duration::from_secs(time_before_expiration) {
+        let time_before_expiration =
+            valid_duration_delta
+                .to_std()
+                .map_or(RENEWAL_WINDOW, |valid_duration| {
+                    std::time::Duration::from_secs(valid_duration.as_secs() / 2).min(RENEWAL_WINDOW)
+                });
+        if time_to_expiration >= time_before_expiration {
             return Ok(true);
         }
     }
@@ -83,11 +85,9 @@ pub fn provision_local_cert(
         .or_else(|| filters.ip.map(|i| i.to_canonical().to_string()))
         .unwrap_or_default();
 
-    // Normalize and hash the SAN set
     let san_set = normalize_san_set(filters);
     let san_hash = compute_san_hash(&san_set);
 
-    // Try to load cached leaf cert
     if let (Some(cert_pem), Some(key_pem)) = (
         cache.get_leaf_cert(&san_hash),
         cache.get_leaf_key(&san_hash),
@@ -101,7 +101,6 @@ pub fn provision_local_cert(
         return Ok(Arc::new(certified_key));
     }
 
-    // Need to generate/load CA
     let (ca_params, ca_key) = get_or_generate_ca(cache)
         .map_err(|e| anyhow::anyhow!("CA certificate generation failed: {e}"))?;
     ferron_core::log_info!(
@@ -125,7 +124,6 @@ fn generate_leaf_cert(
     event_sink: Option<&Arc<CompositeEventSink>>,
     host: &str,
 ) -> Result<Arc<CertifiedKey>, Box<dyn std::error::Error>> {
-    // Generate leaf cert
     let mut leaf_cert_params = CertificateParams::default();
     leaf_cert_params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
     leaf_cert_params.not_after = OffsetDateTime::now_utc().saturating_add(Duration::days(365));
@@ -151,7 +149,6 @@ fn generate_leaf_cert(
     let cert_pem = leaf_cert.pem();
     let key_pem = leaf_key_pair.serialize_pem();
 
-    // Cache the leaf cert
     if let Err(e) = cache.save_leaf(san_hash, &cert_pem, &key_pem) {
         ferron_core::log_warn!(
             "Failed to save leaf certificate and key to cache \
@@ -173,7 +170,6 @@ pub(crate) fn normalize_san_set(filters: &ServerConfigurationHostFilters) -> BTr
         set.insert(ip.to_string());
     }
 
-    // If it's localhost, also add 127.0.0.1 and ::1 for convenience
     if set.contains("localhost") || set.contains("127.0.0.1") || set.contains("::1") {
         set.insert("localhost".to_string());
         set.insert("127.0.0.1".to_string());
@@ -218,10 +214,9 @@ fn get_or_generate_ca(
         }
     }
 
-    // Generate new CA
     let mut params = ca_params();
     params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
-    params.not_after = OffsetDateTime::now_utc().saturating_add(Duration::days(3650)); // 10 years
+    params.not_after = OffsetDateTime::now_utc().saturating_add(CA_LIFETIME);
 
     let key_pair = CA_LEVEL.generate()?;
     let ca_cert = params.self_signed(&key_pair)?;
