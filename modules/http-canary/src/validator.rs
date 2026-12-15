@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
@@ -127,13 +127,13 @@ impl CanaryValidator {
                     "affinity" => Self::validate_affinity_entry(entry)?,
                     "variant" => {
                         variant_count += 1;
-                        if let Some(name) = Self::validate_variant_entry(entry)? {
-                            if !variant_names.insert(name.clone()) {
-                                return Err(ConfigurationValidationError::from(format!(
+                        if let Some(name) = Self::validate_variant_entry(entry)?
+                            && !variant_names.insert(name.clone())
+                        {
+                            return Err(ConfigurationValidationError::from(format!(
                                     "Invalid `variant` — duplicate variant name `{name}` inside canary block"
                                 ))
                                 .with_span(entry_span(entry)));
-                            }
                         }
                     }
                     "set_cookie" => Self::validate_set_cookie_entry(entry)?,

@@ -26,7 +26,7 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::variables::{resolve_variable, var};
@@ -37,7 +37,7 @@ use ferron_observability::{
 use parking_lot::RwLock;
 use typemap_rev::TypeMapKey;
 
-use crate::config::{parse_canary_config, CanaryAffinity, CanaryConfig};
+use crate::config::{CanaryAffinity, CanaryConfig, parse_canary_config};
 use crate::ring::VariantRing;
 use crate::validator::CanaryValidator;
 
@@ -248,15 +248,15 @@ impl Stage<HttpContext> for CanaryStage {
         };
 
         let variant_name = variant.name.clone();
-        if resolution.set_cookie {
-            if let CanaryAffinity::Cookie(name) = &compiled.config.affinity {
-                ctx.extensions
-                    .insert::<PendingCanaryCookie>(PendingCanaryCookie {
-                        name: name.clone(),
-                        value: resolution.value.clone(),
-                        cookie: compiled.config.cookie.clone(),
-                    });
-            }
+        if resolution.set_cookie
+            && let CanaryAffinity::Cookie(name) = &compiled.config.affinity
+        {
+            ctx.extensions
+                .insert::<PendingCanaryCookie>(PendingCanaryCookie {
+                    name: name.clone(),
+                    value: resolution.value.clone(),
+                    cookie: compiled.config.cookie.clone(),
+                });
         }
         ctx.variables
             .insert(CANARY_VARIANT_VAR.to_string(), variant_name.clone());
@@ -730,10 +730,11 @@ mod tests {
 
         let variant = ctx.variables.get(CANARY_VARIANT_VAR).cloned().unwrap();
         assert!(variant == "stable" || variant == "new");
-        assert!(ctx
-            .variables
-            .get(CANARY_WEIGHT_VAR)
-            .is_some_and(|w| w == "90" || w == "10"));
+        assert!(
+            ctx.variables
+                .get(CANARY_WEIGHT_VAR)
+                .is_some_and(|w| w == "90" || w == "10")
+        );
         assert_eq!(
             ctx.variables.get(CANARY_KEY_VAR),
             Some(&"192.0.2.1".to_string())
@@ -987,14 +988,15 @@ mod tests {
             ctx.variables.get(CANARY_KEY_VAR),
             Some(&"experiment-42".to_string())
         );
-        assert!(ctx
-            .res
-            .as_ref()
-            .and_then(|res| match res {
-                HttpResponse::Custom(resp) => resp.headers().get(http::header::SET_COOKIE),
-                HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
-            })
-            .is_none());
+        assert!(
+            ctx.res
+                .as_ref()
+                .and_then(|res| match res {
+                    HttpResponse::Custom(resp) => resp.headers().get(http::header::SET_COOKIE),
+                    HttpResponse::BuiltinError(..) | HttpResponse::Abort => None,
+                })
+                .is_none()
+        );
     }
 
     #[tokio::test]

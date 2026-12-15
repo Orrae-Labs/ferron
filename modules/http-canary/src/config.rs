@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::ServerConfigurationDirectiveEntry;
+use ferron_core::config::layer::LayeredConfiguration;
 
 /// `SameSite` attribute mode for the canary affinity cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,23 +127,22 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
     let block = entry.children.as_ref()?;
 
     let mut affinity = CanaryAffinity::Ip;
-    if let Some(affinity_entries) = block.directives.get("affinity") {
-        if let Some(affinity_entry) = affinity_entries.first() {
-            if let Some(keyword) = affinity_entry.args.first().and_then(|a| a.as_str()) {
-                // `ip` is the default affinity; unknown keywords keep it too.
-                match keyword {
-                    "cookie" | "header" | "hash" => {
-                        if let Some(value) = affinity_entry.args.get(1).and_then(|a| a.as_str()) {
-                            affinity = match keyword {
-                                "cookie" => CanaryAffinity::Cookie(value.to_string()),
-                                "header" => CanaryAffinity::Header(value.to_lowercase()),
-                                _ => CanaryAffinity::Hash(value.to_string()),
-                            };
-                        }
-                    }
-                    _ => {}
+    if let Some(affinity_entries) = block.directives.get("affinity")
+        && let Some(affinity_entry) = affinity_entries.first()
+        && let Some(keyword) = affinity_entry.args.first().and_then(|a| a.as_str())
+    {
+        // `ip` is the default affinity; unknown keywords keep it too.
+        match keyword {
+            "cookie" | "header" | "hash" => {
+                if let Some(value) = affinity_entry.args.get(1).and_then(|a| a.as_str()) {
+                    affinity = match keyword {
+                        "cookie" => CanaryAffinity::Cookie(value.to_string()),
+                        "header" => CanaryAffinity::Header(value.to_lowercase()),
+                        _ => CanaryAffinity::Hash(value.to_string()),
+                    };
                 }
             }
+            _ => {}
         }
     }
 
