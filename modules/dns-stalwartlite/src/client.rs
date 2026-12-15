@@ -30,7 +30,7 @@ impl DnsClient for DnsStalwartClient {
         let name = &record.name;
         let (_, origin) = separate_subdomain_from_domain_name(name).await;
         let ttl = record.ttl.max(self.min_ttl);
-        let record = make_dns_record(record.record_type, record.value.clone())?;
+        let record = make_dns_record(record.record_type, &record.value)?;
 
         if self
             .inner
@@ -87,7 +87,7 @@ impl DnsClient for DnsStalwartClient {
 
 fn make_dns_record(
     record_type: ferron_dns::DnsRecordType,
-    value: String,
+    value: &str,
 ) -> Result<dns_update_lite::DnsRecord, ferron_dns::DnsProviderError> {
     Ok(match record_type {
         ferron_dns::DnsRecordType::A => dns_update_lite::DnsRecord::A(
@@ -100,21 +100,17 @@ fn make_dns_record(
                 .parse()
                 .map_err(|e: AddrParseError| ferron_dns::DnsProviderError::new(e.to_string()))?,
         ),
-        ferron_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecord::CNAME(value),
-        ferron_dns::DnsRecordType::TXT => dns_update_lite::DnsRecord::TXT(value),
-        ferron_dns::DnsRecordType::MX => dns_update_lite::DnsRecord::MX(parse_mx_record(&value)?),
-        ferron_dns::DnsRecordType::NS => dns_update_lite::DnsRecord::NS(value),
-        ferron_dns::DnsRecordType::SRV => {
-            dns_update_lite::DnsRecord::SRV(parse_srv_record(&value)?)
-        }
-        ferron_dns::DnsRecordType::CAA => {
-            dns_update_lite::DnsRecord::CAA(parse_caa_record(&value)?)
-        }
+        ferron_dns::DnsRecordType::CNAME => dns_update_lite::DnsRecord::CNAME(value.to_owned()),
+        ferron_dns::DnsRecordType::TXT => dns_update_lite::DnsRecord::TXT(value.to_owned()),
+        ferron_dns::DnsRecordType::MX => dns_update_lite::DnsRecord::MX(parse_mx_record(value)?),
+        ferron_dns::DnsRecordType::NS => dns_update_lite::DnsRecord::NS(value.to_owned()),
+        ferron_dns::DnsRecordType::SRV => dns_update_lite::DnsRecord::SRV(parse_srv_record(value)?),
+        ferron_dns::DnsRecordType::CAA => dns_update_lite::DnsRecord::CAA(parse_caa_record(value)?),
         ferron_dns::DnsRecordType::TLSA => {
-            dns_update_lite::DnsRecord::TLSA(parse_tlsa_record(&value)?)
+            dns_update_lite::DnsRecord::TLSA(parse_tlsa_record(value)?)
         }
         ferron_dns::DnsRecordType::HTTPS => {
-            dns_update_lite::DnsRecord::HTTPS(parse_https_record(&value)?)
+            dns_update_lite::DnsRecord::HTTPS(parse_https_record(value)?)
         }
     })
 }
