@@ -6,15 +6,21 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-const RECOGNIZED_DIRECTIVES: &[&str] = &[
+use crate::config::EVENT_THRESHOLD_DIRECTIVES;
+
+const NON_EVENT_DIRECTIVES: &[&str] = &[
     "ban_duration",
-    "rate_limit_threshold",
-    "brute_force_threshold",
-    "custom_threshold",
     "error_rate_threshold",
     "allowlist",
     "log_rejections",
 ];
+
+fn is_recognized_directive(name: &str) -> bool {
+    NON_EVENT_DIRECTIVES.contains(&name)
+        || EVENT_THRESHOLD_DIRECTIVES
+            .iter()
+            .any(|&(directive, _)| directive == name)
+}
 
 const THRESHOLD_DIRECTIVES: &[&str] = &["events", "window"];
 
@@ -62,7 +68,7 @@ impl AbuseProtectionValidator {
         let mut sub = std::collections::HashSet::new();
 
         for (directive_name, entries) in block.directives.iter() {
-            if !RECOGNIZED_DIRECTIVES.contains(&directive_name.as_str()) {
+            if !is_recognized_directive(directive_name) {
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{directive_name}` — unknown directive in abuse_protection block"
                 ))
@@ -95,12 +101,8 @@ impl AbuseProtectionValidator {
             }
         }
 
-        for threshold_name in &[
-            "rate_limit_threshold",
-            "brute_force_threshold",
-            "custom_threshold",
-        ] {
-            if let Some(entries) = block.directives.get(*threshold_name) {
+        for (threshold_name, _) in EVENT_THRESHOLD_DIRECTIVES {
+            if let Some(entries) = block.directives.get(threshold_name) {
                 sub.insert(threshold_name.to_string());
                 for entry in entries {
                     if let Some(ref children) = entry.children {

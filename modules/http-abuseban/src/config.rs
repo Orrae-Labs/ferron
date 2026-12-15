@@ -6,6 +6,18 @@ use ferron_http::abuse::AbuseEventType;
 
 use crate::registry::{AbuseRegistryConfig, ErrorRateThresholdConfig, EventThreshold};
 
+/// Directives inside `abuse_protection` that configure a per-event-type
+/// threshold, with the event type each one counts.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const EVENT_THRESHOLD_DIRECTIVES: [(&str, AbuseEventType); 3] = [
+    ("rate_limit_threshold", AbuseEventType::RateLimitExceeded),
+    ("brute_force_threshold", AbuseEventType::BruteForceFailure),
+    ("custom_threshold", AbuseEventType::Custom),
+];
+
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -61,32 +73,13 @@ fn parse_abuse_protection_block(
 
     let mut thresholds = Vec::new();
 
-    if let Some(entries) = block.directives.get("rate_limit_threshold") {
+    for (directive_name, event_type) in EVENT_THRESHOLD_DIRECTIVES {
+        let Some(entries) = block.directives.get(directive_name) else {
+            continue;
+        };
         for entry in entries {
             if let Some(children) = &entry.children {
-                thresholds.push(parse_threshold_block(
-                    AbuseEventType::RateLimitExceeded,
-                    children,
-                )?);
-            }
-        }
-    }
-
-    if let Some(entries) = block.directives.get("brute_force_threshold") {
-        for entry in entries {
-            if let Some(children) = &entry.children {
-                thresholds.push(parse_threshold_block(
-                    AbuseEventType::BruteForceFailure,
-                    children,
-                )?);
-            }
-        }
-    }
-
-    if let Some(entries) = block.directives.get("custom_threshold") {
-        for entry in entries {
-            if let Some(children) = &entry.children {
-                thresholds.push(parse_threshold_block(AbuseEventType::Custom, children)?);
+                thresholds.push(parse_threshold_block(event_type, children)?);
             }
         }
     }
@@ -101,10 +94,7 @@ fn parse_abuse_protection_block(
     }
 
     if thresholds.is_empty() {
-        thresholds = vec![
-            EventThreshold::new(AbuseEventType::RateLimitExceeded, 5, 300),
-            EventThreshold::new(AbuseEventType::BruteForceFailure, 3, 120),
-        ];
+        thresholds = AbuseRegistryConfig::default_thresholds();
     }
 
     let mut allowlist = Vec::new();

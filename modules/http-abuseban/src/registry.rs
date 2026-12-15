@@ -84,6 +84,13 @@ pub(crate) struct AbuseRegistryConfig {
 
 impl AbuseRegistryConfig {
     pub(crate) const DEFAULT_BAN_DURATION: Duration = Duration::from_mins(15);
+
+    pub(crate) fn default_thresholds() -> Vec<EventThreshold> {
+        vec![
+            EventThreshold::new(AbuseEventType::RateLimitExceeded, 5, 300),
+            EventThreshold::new(AbuseEventType::BruteForceFailure, 3, 120),
+        ]
+    }
 }
 
 impl Default for AbuseRegistryConfig {
@@ -91,10 +98,7 @@ impl Default for AbuseRegistryConfig {
         Self {
             enabled: true,
             ban_duration_secs: Self::DEFAULT_BAN_DURATION.as_secs(),
-            thresholds: vec![
-                EventThreshold::new(AbuseEventType::RateLimitExceeded, 5, 300),
-                EventThreshold::new(AbuseEventType::BruteForceFailure, 3, 120),
-            ],
+            thresholds: Self::default_thresholds(),
             error_rate_thresholds: Vec::new(),
             allowlist: Vec::new(),
         }
