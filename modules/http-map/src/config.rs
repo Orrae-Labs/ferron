@@ -31,6 +31,47 @@ enum MapEntry {
     Regex { regex: Regex, value: String },
 }
 
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum MapBlockDirective {
+    Default,
+    Exact,
+    Regex,
+}
+
+impl MapBlockDirective {
+    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Exact, Self::Regex];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Exact => "exact",
+            Self::Regex => "regex",
+        }
+    }
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UnknownMapBlockDirective;
+
+impl TryFrom<&str> for MapBlockDirective {
+    type Error = UnknownMapBlockDirective;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|directive| directive.name() == name)
+            .ok_or(UnknownMapBlockDirective)
+    }
+}
+
 #[derive(Debug)]
 enum SourceString<'a> {
     // A variable name (e.g., `request.uri.path`)
@@ -218,12 +259,15 @@ fn parse_map_block(
     let mut entries = Vec::new();
     let default = block
         .directives
-        .get("default")
+        .get(MapBlockDirective::Default.name())
         .and_then(|default_entries| default_entries.first())
         .and_then(|entry| entry.args.first())
         .and_then(|v| v.as_string_with_interpolations(ctx));
 
-    if let Some(exact_entries) = block.directives.get("exact") {
+    // FIXME: the validator accepts interpolated `exact` and `regex` patterns and results, and the
+    // docs say values may be interpolated, but `as_str` returns `None` for them, so such entries
+    // are dropped silently.
+    if let Some(exact_entries) = block.directives.get(MapBlockDirective::Exact.name()) {
         for entry in exact_entries {
             if let [key, value] = entry.args.as_slice()
                 && let (Some(key), Some(value)) = (key.as_str(), value.as_str())
@@ -245,7 +289,7 @@ fn parse_map_block(
         }
     }
 
-    if let Some(regex_entries) = block.directives.get("regex") {
+    if let Some(regex_entries) = block.directives.get(MapBlockDirective::Regex.name()) {
         for entry in regex_entries {
             if let [pattern, value, ..] = entry.args.as_slice()
                 && let (Some(pattern), Some(value)) = (pattern.as_str(), value.as_str())
@@ -300,5 +344,27 @@ mod tests {
         assert!(regex.is_match("/a.b/c/d"));
         assert!(!regex.is_match("/axb/c"));
         assert!(!regex.is_match("x/a.b/c"));
+    }
+
+    #[test]
+    fn map_block_directive_names_round_trip() {
+        assert_eq!(
+            MapBlockDirective::ALL
+                .map(MapBlockDirective::name)
+                .join(", "),
+            "default, exact, regex"
+        );
+        for directive in MapBlockDirective::ALL {
+            assert_eq!(
+                MapBlockDirective::try_from(directive.name())
+                    .map(MapBlockDirective::name)
+                    .ok(),
+                Some(directive.name())
+            );
+        }
+        std::assert_matches!(
+            MapBlockDirective::try_from("prefix").map(MapBlockDirective::name),
+            Err(UnknownMapBlockDirective)
+        );
     }
 }

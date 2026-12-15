@@ -4,8 +4,7 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use regex::Regex;
 
-/// Recognized sub-directives inside a `map { ... }` block.
-const MAP_BLOCK_DIRECTIVES: &[&str] = &["default", "exact", "regex"];
+use crate::config::{MapBlockDirective, UnknownMapBlockDirective};
 
 /// Recognized options inside a `regex { ... }` block.
 const REGEX_OPTIONS: &[&str] = &["case_insensitive"];
@@ -88,26 +87,26 @@ impl MapValidator {
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
         let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
-            match key.as_str() {
-                "default" => {
+            match MapBlockDirective::try_from(key.as_str()) {
+                Ok(MapBlockDirective::Default) => {
                     for entry in entries {
                         Self::validate_default_entry(entry)?;
                     }
                 }
-                "exact" => {
+                Ok(MapBlockDirective::Exact) => {
                     for entry in entries {
                         Self::validate_exact_entry(entry)?;
                     }
                 }
-                "regex" => {
+                Ok(MapBlockDirective::Regex) => {
                     for entry in entries {
                         Self::validate_regex_entry(entry, ctx)?;
                     }
                 }
-                _ => {
+                Err(UnknownMapBlockDirective) => {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `map` — unknown sub-directive `{key}` inside map block (recognized: {})",
-                        MAP_BLOCK_DIRECTIVES.join(", ")
+                        MapBlockDirective::ALL.map(MapBlockDirective::name).join(", ")
                     ))
                     .with_span(entries.first().and_then(entry_span)));
                 }
