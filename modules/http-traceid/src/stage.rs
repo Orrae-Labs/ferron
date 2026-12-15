@@ -47,7 +47,6 @@ impl Stage<HttpContext> for HttpTraceIdStage {
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         let Some(trace_id_config) = TraceIdConfig::from_layered_config(&ctx.configuration) else {
-            // No configuration, or it's disabled
             return Ok(true);
         };
 
@@ -59,11 +58,9 @@ impl Stage<HttpContext> for HttpTraceIdStage {
                     != Some("1")
             })
         {
-            // Trace ID reflection not applicable for this request
             return Ok(true);
         }
 
-        // Save the trace ID header configuration in type map, so inverse stage can use it.
         ctx.extensions.insert::<TraceIdConfig>(trace_id_config);
 
         Ok(true)
@@ -71,7 +68,6 @@ impl Stage<HttpContext> for HttpTraceIdStage {
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
         let Some(config) = ctx.extensions.remove::<TraceIdConfig>() else {
-            // Trace ID header not applicable for this request
             return Ok(());
         };
 

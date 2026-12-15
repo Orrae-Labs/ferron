@@ -29,7 +29,6 @@ impl TraceIdConfig {
         let trace_id_header_block = layered_config.get_entry("trace_id_header", false)?;
 
         if !trace_id_header_block.get_flag() {
-            // `trace_id_header false`
             return None;
         }
 
