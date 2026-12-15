@@ -356,6 +356,59 @@ fn winservice(subcommand: WinServiceCommands) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// Configuration adapters registered by module loaders, keyed by name.
+type ConfigAdapterRegistry = HashMap<&'static str, Box<dyn ConfigurationAdapter>>;
+
+struct ResolvedAdapter {
+    adapter: Box<dyn ConfigurationAdapter>,
+    params: HashMap<String, String>,
+}
+
+/// Takes the adapter named by `--config-adapter` out of `registry`, or else
+/// the one that claims the configuration file's extension, and builds its
+/// parameters: those from `--config-params`, or else only `file` set to the
+/// configuration path.
+///
+/// When several adapters claim the extension, the one with the smallest name
+/// is chosen.
+///
+/// # Errors
+///
+/// Fails when no adapter is named and none claims the extension, or when
+/// the named adapter is not registered.
+fn resolve_config_adapter(
+    config: &ConfigSource,
+    registry: &mut ConfigAdapterRegistry,
+) -> Result<ResolvedAdapter, Box<dyn std::error::Error>> {
+    let path = config.path.as_deref().unwrap_or("./ferron.conf");
+
+    let adapter_name = config.adapter.as_deref().or_else(|| {
+        let extension = std::path::Path::new(path).extension()?.to_str()?;
+        registry
+            .iter()
+            .filter(|(_, adapter)| adapter.file_extension().contains(&extension))
+            .map(|(name, _)| *name)
+            .min()
+    });
+
+    let mut params = config.params.as_deref().map_or_default(parse_config_params);
+    if params.is_empty() {
+        params.insert("file".to_string(), path.to_owned());
+    }
+
+    let adapter_name = adapter_name.ok_or_else(|| {
+        anyhow::anyhow!(
+            "Configuration adapter not specified and could not be determined from file extension"
+        )
+    })?;
+
+    let adapter = registry
+        .remove(adapter_name)
+        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
+
+    Ok(ResolvedAdapter { adapter, params })
+}
+
 struct ConfigLoadResult {
     loaders: Vec<Box<dyn ModuleLoader>>,
     config_adapter: Box<dyn ConfigurationAdapter>,
@@ -366,42 +419,15 @@ fn load_config_adapters(
     config: &ConfigSource,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<ConfigLoadResult, Box<dyn std::error::Error>> {
-    let mut config_registry: HashMap<&'static str, Box<dyn ConfigurationAdapter>> = HashMap::new();
+    let mut config_registry = ConfigAdapterRegistry::new();
     for loader in &mut loaders {
         loader.register_configuration_adapters(&mut config_registry);
     }
 
-    let mut adapter_name = config.adapter.as_deref();
-    let mut adapter_params = config.params.as_deref().map_or_default(parse_config_params);
-
-    let path = config.path.as_deref().unwrap_or("./ferron.conf");
-
-    if adapter_name.is_none()
-        && let Some(ext) = std::path::Path::new(&path)
-            .extension()
-            .and_then(|s| s.to_str())
-    {
-        for (name, adapter) in &config_registry {
-            if adapter.file_extension().iter().any(|e| e == &ext) {
-                adapter_name = Some(name);
-                break;
-            }
-        }
-    }
-
-    if adapter_params.is_empty() {
-        adapter_params.insert("file".to_string(), path.to_owned());
-    }
-
-    let adapter_name = adapter_name.ok_or_else(|| {
-        anyhow::anyhow!(
-            "Configuration adapter not specified and could not be determined from file extension"
-        )
-    })?;
-
-    let config_adapter = config_registry
-        .remove(adapter_name)
-        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
+    let ResolvedAdapter {
+        adapter: config_adapter,
+        params: adapter_params,
+    } = resolve_config_adapter(config, &mut config_registry)?;
 
     Ok(ConfigLoadResult {
         loaders,
@@ -574,7 +600,7 @@ pub(crate) fn run(
         ferron_core::log_warn!("{e:#}");
     }
 
-    let mut config_registry = HashMap::new();
+    let mut config_registry = ConfigAdapterRegistry::new();
     let mut registry_builder = RegistryBuilder::new();
     let mut global_validator_registry = Vec::new();
     let mut per_protocol_validator_registry = HashMap::new();
@@ -589,37 +615,10 @@ pub(crate) fn run(
     }
     let registry = registry_builder.build();
 
-    let mut config_adapter_name = config.adapter.as_deref();
-    let mut config_adapter_params = config.params.as_deref().map_or_default(parse_config_params);
-
-    let path = config.path.as_deref().unwrap_or("./ferron.conf");
-
-    if config_adapter_name.is_none()
-        && let Some(ext) = std::path::Path::new(&path)
-            .extension()
-            .and_then(|s| s.to_str())
-    {
-        for (name, adapter) in &config_registry {
-            if adapter.file_extension().iter().any(|e| e == &ext) {
-                config_adapter_name = Some(name);
-                break;
-            }
-        }
-    }
-
-    if config_adapter_params.is_empty() {
-        config_adapter_params.insert("file".to_string(), path.to_owned());
-    }
-
-    let config_adapter_name = config_adapter_name.ok_or_else(|| {
-        anyhow::anyhow!(
-            "Configuration adapter not specified and could not be determined from file extension"
-        )
-    })?;
-
-    let config_adapter = config_registry
-        .get(config_adapter_name)
-        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
+    let ResolvedAdapter {
+        adapter: config_adapter,
+        params: config_adapter_params,
+    } = resolve_config_adapter(config, &mut config_registry)?;
 
     load_modules(
         loaders,
@@ -962,4 +961,137 @@ fn load_modules_config(
     }
 
     Ok((config, watcher, modules, metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An adapter told apart from the others by the extensions it claims.
+    struct ClaimsExtensions(&'static [&'static str]);
+
+    impl ConfigurationAdapter for ClaimsExtensions {
+        fn adapt(
+            &self,
+            _params: &HashMap<String, String>,
+        ) -> ferron_core::config::adapter::AdaptResult {
+            Err("test adapters read no configuration".into())
+        }
+
+        fn file_extension(&self) -> Vec<&'static str> {
+            self.0.to_vec()
+        }
+    }
+
+    fn registry(adapters: &[(&'static str, &'static [&'static str])]) -> ConfigAdapterRegistry {
+        adapters
+            .iter()
+            .map(|&(name, extensions)| {
+                (
+                    name,
+                    Box::new(ClaimsExtensions(extensions)) as Box<dyn ConfigurationAdapter>,
+                )
+            })
+            .collect()
+    }
+
+    fn source(path: Option<&str>, params: Option<&str>, adapter: Option<&str>) -> ConfigSource {
+        ConfigSource {
+            path: path.map(str::to_owned),
+            params: params.map(str::to_owned),
+            adapter: adapter.map(str::to_owned),
+        }
+    }
+
+    fn file_param(path: &str) -> HashMap<String, String> {
+        HashMap::from([("file".to_string(), path.to_string())])
+    }
+
+    const JSON_AND_CONF: &[(&str, &[&str])] = &[("json", &["json"]), ("ferronconf", &["conf"])];
+
+    #[test]
+    fn extension_selects_adapter_and_path_becomes_file_param() {
+        let mut registry = registry(JSON_AND_CONF);
+        let resolved =
+            resolve_config_adapter(&source(Some("site.json"), None, None), &mut registry).unwrap();
+        assert_eq!(resolved.adapter.file_extension(), ["json"]);
+        assert_eq!(resolved.params, file_param("site.json"));
+    }
+
+    #[test]
+    fn default_path_is_ferron_conf() {
+        let mut registry = registry(JSON_AND_CONF);
+        let resolved = resolve_config_adapter(&source(None, None, None), &mut registry).unwrap();
+        assert_eq!(resolved.adapter.file_extension(), ["conf"]);
+        assert_eq!(resolved.params, file_param("./ferron.conf"));
+    }
+
+    #[test]
+    fn named_adapter_overrides_extension() {
+        let mut registry = registry(JSON_AND_CONF);
+        let resolved = resolve_config_adapter(
+            &source(Some("site.json"), None, Some("ferronconf")),
+            &mut registry,
+        )
+        .unwrap();
+        assert_eq!(resolved.adapter.file_extension(), ["conf"]);
+        assert_eq!(resolved.params, file_param("site.json"));
+    }
+
+    #[test]
+    fn config_params_replace_file_param() {
+        let mut registry = registry(JSON_AND_CONF);
+        let resolved = resolve_config_adapter(
+            &source(Some("site.json"), Some("url = x ; mode=y"), None),
+            &mut registry,
+        )
+        .unwrap();
+        assert_eq!(resolved.adapter.file_extension(), ["json"]);
+        assert_eq!(
+            resolved.params,
+            HashMap::from([
+                ("url".to_string(), "x".to_string()),
+                ("mode".to_string(), "y".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn shared_extension_selects_smallest_adapter_name() {
+        let mut registry = registry(&[
+            ("zeta", &["shared", "zeta"]),
+            ("alpha", &["shared", "alpha"]),
+            ("mid", &["shared", "mid"]),
+        ]);
+        let resolved =
+            resolve_config_adapter(&source(Some("site.shared"), None, None), &mut registry)
+                .unwrap();
+        assert_eq!(resolved.adapter.file_extension(), ["shared", "alpha"]);
+    }
+
+    #[test]
+    fn unclaimed_extension_is_refused() {
+        let mut registry = registry(JSON_AND_CONF);
+        let Err(error) =
+            resolve_config_adapter(&source(Some("site.yaml"), None, None), &mut registry)
+        else {
+            panic!("an unclaimed extension resolved to an adapter");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Configuration adapter not specified and could not be determined from file extension"
+        );
+    }
+
+    #[test]
+    fn unregistered_named_adapter_is_refused() {
+        let mut registry = registry(JSON_AND_CONF);
+        let Err(error) = resolve_config_adapter(
+            &source(Some("site.json"), None, Some("yaml")),
+            &mut registry,
+        ) else {
+            panic!("an unregistered adapter name resolved to an adapter");
+        };
+        assert_eq!(error.to_string(), "Configuration adapter not found");
+    }
 }
