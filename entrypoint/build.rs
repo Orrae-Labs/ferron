@@ -14,14 +14,14 @@ fn main() -> io::Result<()> {
         let atomic_name = env::var("DEP_ATOMIC").map_or(Cow::Borrowed("atomic"), |atomic_name| {
             Cow::Owned(atomic_name)
         });
-        println!("cargo:rustc-link-lib={atomic_name}");
+        println!("cargo::rustc-link-lib={atomic_name}");
     }
 
     if target_os == "windows" {
         // https://github.com/microsoft/mimalloc/blob/af21001f7a65eafb8fb16460b018ebf9d75e2ad8/CMakeLists.txt#L487
 
         for lib in ["psapi", "shell32", "user32", "advapi32", "bcrypt"] {
-            println!("cargo:rustc-link-lib={lib}");
+            println!("cargo::rustc-link-lib={lib}");
         }
     }
 
