@@ -287,9 +287,14 @@ fn count_to_i64(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }
 
+/// Converts a count to an access log value, capping at `u64::MAX`.
+fn count_to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
 /// Converts a 0-based rule position to the 1-based rule number shown in observability output.
-fn rule_number(rule_index: usize) -> i64 {
-    count_to_i64(rule_index).saturating_add(1)
+const fn rule_number(rule_index: usize) -> usize {
+    rule_index.saturating_add(1)
 }
 
 fn rule_name(rules: &[RewriteRule], rule_index: usize) -> Option<&str> {
@@ -300,7 +305,7 @@ fn rule_name(rules: &[RewriteRule], rule_index: usize) -> Option<&str> {
 fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_index: usize) {
     let mut invalid_attrs = vec![(
         "ferron.rewrite.rule_index",
-        MetricAttributeValue::I64(rule_number(rule_index)),
+        MetricAttributeValue::I64(count_to_i64(rule_number(rule_index))),
     )];
     if let Some(name) = rule_name(rules, rule_index) {
         invalid_attrs.push((
@@ -325,7 +330,7 @@ fn record_invalid_rewrite(ctx: &mut HttpContext, rules: &[RewriteRule], rule_ind
     );
     sa.insert(
         "ferron.rewrite.rule_index",
-        TraceAttributeValue::I64(rule_number(rule_index)),
+        TraceAttributeValue::I64(count_to_i64(rule_number(rule_index))),
     );
 }
 
@@ -344,7 +349,7 @@ fn log_rewrite_steps(ctx: &HttpContext, rules: &[RewriteRule], steps: &[RewriteS
             ),
             (
                 "ferron.rewrite.rule_index",
-                LogAttributeValue::I64(rule_number(step.rule_index)),
+                LogAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
             ),
         ];
         if let Some(name) = rule_name(rules, step.rule_index) {
@@ -371,7 +376,7 @@ fn emit_rewrite_metrics(ctx: &HttpContext, rules: &[RewriteRule], steps: &[Rewri
     for step in steps {
         let mut metric_attrs = vec![(
             "ferron.rewrite.rule_index",
-            MetricAttributeValue::I64(rule_number(step.rule_index)),
+            MetricAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
         )];
         if let Some(name) = rule_name(rules, step.rule_index) {
             metric_attrs.push((
@@ -409,7 +414,7 @@ fn record_rewrite_applied(ctx: &mut HttpContext, rules: &[RewriteRule], steps: &
     if let Some(step) = first_step {
         sa.insert(
             "ferron.rewrite.rule_index",
-            TraceAttributeValue::I64(rule_number(step.rule_index)),
+            TraceAttributeValue::I64(count_to_i64(rule_number(step.rule_index))),
         );
     }
     if let Some(name) = first_rule_name {
@@ -425,12 +430,12 @@ fn record_rewrite_applied(ctx: &mut HttpContext, rules: &[RewriteRule], steps: &
     );
     log_fields.insert(
         "ferron.rewrite.matched_rules".into(),
-        CustomAccessLogField::U64(steps.len() as u64),
+        CustomAccessLogField::U64(count_to_u64(steps.len())),
     );
     if let Some(step) = first_step {
         log_fields.insert(
             "ferron.rewrite.rule_index".into(),
-            CustomAccessLogField::U64(step.rule_index as u64 + 1),
+            CustomAccessLogField::U64(count_to_u64(rule_number(step.rule_index))),
         );
     }
     if let Some(name) = first_rule_name {
