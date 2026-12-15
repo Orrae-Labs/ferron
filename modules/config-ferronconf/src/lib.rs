@@ -14,7 +14,7 @@ use ferron_core::loader::ModuleLoader;
 mod translation;
 mod watcher;
 
-use translation::{load_top_level_statements, translate_configuration};
+use translation::{LoadedSource, load_configuration, translate_configuration};
 use watcher::{DisabledConfigurationWatcher, FerronConfConfigurationWatcher};
 
 struct FerronConfConfigurationAdapter;
@@ -42,13 +42,10 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
             anyhow!("'file' parameter is required for 'ferronconf' configuration adapter")
         })?;
 
-        let mut include_stack = Vec::new();
-        let mut loaded_files = Vec::new();
-        let statements = load_top_level_statements(
-            std::path::Path::new(filename),
-            &mut include_stack,
-            &mut loaded_files,
-        )?;
+        let LoadedSource {
+            statements,
+            files: loaded_files,
+        } = load_configuration(std::path::Path::new(filename))?;
 
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         let mut latest_mtime = SystemTime::UNIX_EPOCH;

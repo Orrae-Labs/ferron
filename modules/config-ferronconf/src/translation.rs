@@ -134,103 +134,128 @@ struct HostMergeKey {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn load_top_level_statements(
-    path: &Path,
-    include_stack: &mut Vec<PathBuf>,
-    loaded_files: &mut Vec<PathBuf>,
-) -> Result<Vec<SourceStatement>, ConfigurationAdapterError> {
-    let path = fs::canonicalize(path)
-        .with_context(|| format!("Failed to resolve configuration file '{}'", path.display()))?;
+pub(crate) fn load_configuration(path: &Path) -> Result<LoadedSource, ConfigurationAdapterError> {
+    let mut loader = SourceLoader::default();
+    let statements = loader.load(path)?;
+    Ok(LoadedSource {
+        statements,
+        files: loader.loaded_files,
+    })
+}
 
-    if let Some(existing) = include_stack.iter().position(|included| included == &path) {
-        let mut cycle = include_stack
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LoadedSource {
+    pub(crate) statements: Vec<SourceStatement>,
+    /// Every file read, main file first, each listed once.
+    pub(crate) files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct SourceLoader {
+    include_stack: Vec<PathBuf>,
+    loaded_files: Vec<PathBuf>,
+}
+
+impl SourceLoader {
+    fn load(&mut self, path: &Path) -> Result<Vec<SourceStatement>, ConfigurationAdapterError> {
+        let path = fs::canonicalize(path).with_context(|| {
+            format!("Failed to resolve configuration file '{}'", path.display())
+        })?;
+
+        if let Some(existing) = self
+            .include_stack
             .iter()
-            .skip(existing)
-            .map(|entry| entry.display().to_string())
-            .collect::<Vec<_>>();
-        cycle.push(path.display().to_string());
-        Err(anyhow::anyhow!(
-            "Include cycle detected: {}",
-            cycle.join(" -> ")
-        ))?;
-    }
+            .position(|included| included == &path)
+        {
+            let mut cycle = self
+                .include_stack
+                .iter()
+                .skip(existing)
+                .map(|entry| entry.display().to_string())
+                .collect::<Vec<_>>();
+            cycle.push(path.display().to_string());
+            Err(anyhow::anyhow!(
+                "Include cycle detected: {}",
+                cycle.join(" -> ")
+            ))?;
+        }
 
-    if !loaded_files.iter().any(|loaded| loaded == &path) {
-        loaded_files.push(path.clone());
-    }
+        if !self.loaded_files.iter().any(|loaded| loaded == &path) {
+            self.loaded_files.push(path.clone());
+        }
 
-    let source = fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read configuration file '{}'", path.display()))?;
-    let config = Config::from_str(&source).map_err(|e| ConfigurationAdapterError {
-        inner: anyhow::anyhow!(
-            "Failed to parse configuration file '{}': {e}",
-            path.display()
-        )
-        .into_boxed_dyn_error(),
-        span: Some(ServerConfigurationSpan {
-            line: e.span.line,
-            column: e.span.column,
-            file: Some(path.display().to_string()),
-        }),
-    })?;
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read configuration file '{}'", path.display()))?;
+        let config = Config::from_str(&source).map_err(|e| ConfigurationAdapterError {
+            inner: anyhow::anyhow!(
+                "Failed to parse configuration file '{}': {e}",
+                path.display()
+            )
+            .into_boxed_dyn_error(),
+            span: Some(ServerConfigurationSpan {
+                line: e.span.line,
+                column: e.span.column,
+                file: Some(path.display().to_string()),
+            }),
+        })?;
 
-    include_stack.push(path.clone());
+        self.include_stack.push(path.clone());
 
-    let mut statements = Vec::new();
-    for statement in config.statements {
-        match statement {
-            Statement::Directive(directive) if directive.name == "include" => {
-                let mut include_glob = extract_top_level_include_path(&directive, &path)?;
-                if PathBuf::from_str(&include_glob).is_ok_and(|s| !s.has_root()) {
-                    include_glob = path
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .join(include_glob)
-                        .to_string_lossy()
-                        .to_string();
-                }
-                let mut include_paths = glob::glob(&include_glob)
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "Failed to expand top-level include path \"{include_glob}\": {e}"
-                        )
-                    })?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "Failed to expand top-level include path \"{include_glob}\": {e}"
-                        )
-                    })?;
-                include_paths.sort_unstable();
-                for include_pathbuf in include_paths {
-                    statements.extend(load_top_level_statements(
-                        include_pathbuf.as_path(),
-                        include_stack,
-                        loaded_files,
-                    )?);
+        let mut statements = Vec::new();
+        for statement in config.statements {
+            match statement {
+                Statement::Directive(directive) if directive.name == "include" => {
+                    let mut include_glob = extract_top_level_include_path(&directive, &path)?;
+                    if PathBuf::from_str(&include_glob).is_ok_and(|s| !s.has_root()) {
+                        include_glob = path
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(include_glob)
+                            .to_string_lossy()
+                            .to_string();
+                    }
+                    let mut include_paths = glob::glob(&include_glob)
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                "Failed to expand top-level include path \"{include_glob}\": {e}"
+                            )
+                        })?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                "Failed to expand top-level include path \"{include_glob}\": {e}"
+                            )
+                        })?;
+                    include_paths.sort_unstable();
+                    for include_pathbuf in include_paths {
+                        statements.extend(self.load(include_pathbuf.as_path())?);
 
-                    if let Some(block) = directive.block.clone() {
-                        statements.push(SourceStatement {
-                            statement: Statement::GlobalBlock(block),
-                            file: path.clone(),
-                        });
+                        if let Some(block) = directive.block.clone() {
+                            statements.push(SourceStatement {
+                                statement: Statement::GlobalBlock(block),
+                                file: path.clone(),
+                            });
+                        }
                     }
                 }
+                statement @ (Statement::Directive(_)
+                | Statement::HostBlock(_)
+                | Statement::MatchBlock(_)
+                | Statement::GlobalBlock(_)
+                | Statement::SnippetBlock(_)
+                | Statement::Comment(..)) => statements.push(SourceStatement {
+                    statement,
+                    file: path.clone(),
+                }),
             }
-            statement @ (Statement::Directive(_)
-            | Statement::HostBlock(_)
-            | Statement::MatchBlock(_)
-            | Statement::GlobalBlock(_)
-            | Statement::SnippetBlock(_)
-            | Statement::Comment(..)) => statements.push(SourceStatement {
-                statement,
-                file: path.clone(),
-            }),
         }
-    }
 
-    include_stack.pop();
-    Ok(statements)
+        self.include_stack.pop();
+        Ok(statements)
+    }
 }
 
 fn extract_top_level_include_path(directive: &Directive, file: &Path) -> anyhow::Result<String> {
