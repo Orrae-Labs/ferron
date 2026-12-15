@@ -1,10 +1,9 @@
 //! Streaming body replacement utility.
 //!
-//! Provides `BodyReplacer` which wraps an HTTP body stream and performs
+//! Provides `ReplaceBody`, which wraps an HTTP body stream and performs
 //! byte-level string replacement without buffering the entire body.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -12,45 +11,12 @@ use http_body::{Body, Frame};
 use memchr::memmem::Finder;
 use pin_project_lite::pin_project;
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct BodyReplacer {
-    searched: Arc<Vec<u8>>,
-    replacement: Arc<Vec<u8>>,
-    once: bool,
-}
-
-impl BodyReplacer {
-    pub(crate) fn new(searched: &[u8], replacement: &[u8], once: bool) -> Self {
-        Self {
-            searched: Arc::new(searched.to_vec()),
-            replacement: Arc::new(replacement.to_vec()),
-            once,
-        }
-    }
-
-    pub(crate) fn wrap<B>(&self, body: B) -> ReplaceBody<B>
-    where
-        B: Body,
-    {
-        ReplaceBody {
-            searched: self.searched.clone(),
-            replacement: self.replacement.clone(),
-            once: self.once,
-            replaced: false,
-            buffer: None,
-            pending_frame: None,
-            inner: body,
-        }
-    }
-}
+use crate::config::ReplaceRule;
 
 pin_project! {
     pub struct ReplaceBody<B> {
-        searched: Arc<Vec<u8>>,
-        replacement: Arc<Vec<u8>>,
+        finder: Finder<'static>,
+        replacement: Vec<u8>,
         once: bool,
         replaced: bool,
         buffer: Option<Vec<u8>>,
@@ -58,6 +24,25 @@ pin_project! {
         pending_frame: Option<Frame<Bytes>>,
         #[pin]
         inner: B,
+    }
+}
+
+impl<B> ReplaceBody<B> {
+    pub(crate) fn new(inner: B, rule: ReplaceRule) -> Self {
+        let ReplaceRule {
+            searched,
+            replacement,
+            once,
+        } = rule;
+        Self {
+            finder: Finder::new(&searched).into_owned(),
+            replacement,
+            once,
+            replaced: false,
+            buffer: None,
+            pending_frame: None,
+            inner,
+        }
     }
 }
 
@@ -107,7 +92,7 @@ where
         let data_len = data.remaining();
         let data_bytes = data.copy_to_bytes(data_len);
 
-        if (*this.replaced && *this.once) || this.searched.is_empty() {
+        if (*this.replaced && *this.once) || this.finder.needle().is_empty() {
             return match this.buffer.take() {
                 Some(buffer) if !buffer.is_empty() => {
                     let mut combined = BytesMut::with_capacity(buffer.len() + data_len);
@@ -120,7 +105,7 @@ where
         }
 
         let mut replaced = Vec::with_capacity(data_len);
-        let finder = Finder::new(this.searched.as_slice());
+        let needle_len = this.finder.needle().len();
 
         let combined_bytes = if let Some(buffer) = this.buffer.take() {
             let mut combined_bytes = BytesMut::with_capacity(buffer.len() + data_len);
@@ -134,16 +119,14 @@ where
         // Find and replace all occurrences. `remaining` is the part of the input after the last
         // replaced match.
         let mut remaining: &[u8] = &combined_bytes;
-        while let Some(index) = finder.find(remaining) {
+        while let Some(index) = this.finder.find(remaining) {
             let Some((before_match, match_and_after)) = remaining.split_at_checked(index) else {
                 break;
             };
             replaced.extend_from_slice(before_match);
-            replaced.extend_from_slice(this.replacement.as_slice());
+            replaced.extend_from_slice(this.replacement);
 
-            remaining = match_and_after
-                .get(this.searched.len()..)
-                .unwrap_or_default();
+            remaining = match_and_after.get(needle_len..).unwrap_or_default();
             *this.replaced = true;
             if *this.once {
                 break;
@@ -157,7 +140,7 @@ where
         let keep_from = if *this.replaced && *this.once {
             remaining.len()
         } else {
-            remaining.len().saturating_sub(this.searched.len())
+            remaining.len().saturating_sub(needle_len)
         };
         let (output, tail) = remaining.split_at(keep_from);
         replaced.extend_from_slice(output);
@@ -170,6 +153,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rule(searched: &[u8], replacement: &[u8], once: bool) -> ReplaceRule {
+        ReplaceRule {
+            searched: searched.to_vec(),
+            replacement: replacement.to_vec(),
+            once,
+        }
+    }
 
     async fn collect_body_bytes<B>(body: B) -> Result<Vec<u8>, B::Error>
     where
@@ -223,9 +214,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_multiple_replacements() {
-        let replacer = BodyReplacer::new(b"foo", b"bar", false);
         let body = TestBody::new(vec![b"foo test foo end foo".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"foo", b"bar", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"bar test bar end bar");
@@ -233,9 +223,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_single_replacement_with_once() {
-        let replacer = BodyReplacer::new(b"foo", b"bar", true);
         let body = TestBody::new(vec![b"foo test foo end foo".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"foo", b"bar", true));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"bar test foo end foo");
@@ -243,9 +232,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_no_matches() {
-        let replacer = BodyReplacer::new(b"xyz", b"abc", false);
         let body = TestBody::new(vec![b"Hello world".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"xyz", b"abc", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"Hello world");
@@ -253,9 +241,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_body() {
-        let replacer = BodyReplacer::new(b"test", b"replaced", false);
         let body = TestBody::new(vec![]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"test", b"replaced", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"");
@@ -263,9 +250,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_pattern_spanning_chunks() {
-        let replacer = BodyReplacer::new(b"world", b"Rust", false);
         let body = TestBody::new(vec![b"Hello wo".to_vec(), b"rld test".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"world", b"Rust", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"Hello Rust test");
@@ -273,13 +259,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_multiple_chunks_with_multiple_replacements() {
-        let replacer = BodyReplacer::new(b"test", b"demo", false);
         let body = TestBody::new(vec![
             b"test one ".to_vec(),
             b"test two ".to_vec(),
             b"test three".to_vec(),
         ]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"test", b"demo", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"demo one demo two demo three");
@@ -287,9 +272,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_replacement() {
-        let replacer = BodyReplacer::new(b"remove", b"", false);
         let body = TestBody::new(vec![b"keep remove this remove text".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"remove", b"", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"keep  this  text");
@@ -297,9 +281,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_search_pattern() {
-        let replacer = BodyReplacer::new(b"", b"X", false);
         let body = TestBody::new(vec![b"test".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"", b"X", false));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         // Empty search pattern should not match anything
@@ -308,9 +291,8 @@ mod tests {
 
     #[tokio::test]
     async fn once_mode_keeps_bytes_in_order_across_frames() {
-        let replacer = BodyReplacer::new(b"ab", b"Z", true);
         let body = TestBody::new(vec![b"xabcd".to_vec(), b"ef".to_vec(), b"gh".to_vec()]);
-        let replaced_body = replacer.wrap(body);
+        let replaced_body = ReplaceBody::new(body, rule(b"ab", b"Z", true));
 
         let result = collect_body_bytes(replaced_body).await.unwrap();
         assert_eq!(result, b"xZcdefgh");
@@ -325,8 +307,7 @@ mod tests {
             Ok(Frame::trailers(trailers)),
         ];
         let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
-        let replacer = BodyReplacer::new(b"ab", b"Z", false);
-        let mut body = std::pin::pin!(replacer.wrap(body));
+        let mut body = std::pin::pin!(ReplaceBody::new(body, rule(b"ab", b"Z", false)));
 
         let mut order = Vec::new();
         while let Some(frame) =

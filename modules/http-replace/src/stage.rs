@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
 
-use crate::body_replacer::BodyReplacer;
+use crate::body_replacer::ReplaceBody;
 use crate::config::{MimeFilter, ReplaceConfig, ReplaceRule};
 
 /// Metric unit for counters that count responses (a UCUM annotation, not a format argument).
@@ -47,7 +47,7 @@ impl HttpReplaceStage {
 
     fn apply_replacement(
         response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
-        rules: &[ReplaceRule],
+        rules: Vec<ReplaceRule>,
     ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
         let (mut parts, body) = response.into_parts();
 
@@ -58,9 +58,8 @@ impl HttpReplaceStage {
         // ones before it. Wrapping in reverse makes the last rule run first, so each rule sees the
         // output of the rules after it instead.
         let mut wrapped_body = body;
-        for rule in rules.iter().rev() {
-            let replacer = BodyReplacer::new(&rule.searched, &rule.replacement, rule.once);
-            wrapped_body = replacer.wrap(wrapped_body).boxed_unsync();
+        for rule in rules.into_iter().rev() {
+            wrapped_body = ReplaceBody::new(wrapped_body, rule).boxed_unsync();
         }
 
         http::Response::from_parts(parts, wrapped_body)
@@ -187,7 +186,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
             return Ok(());
         }
 
-        let mut replaced_response = Self::apply_replacement(response, &config.rules);
+        let mut replaced_response = Self::apply_replacement(response, config.rules);
 
         if !config.preserve_last_modified {
             replaced_response.headers_mut().remove(LAST_MODIFIED);
