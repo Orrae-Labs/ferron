@@ -13,14 +13,14 @@ pub(crate) struct ScgiConfiguration {
 
 impl ScgiConfiguration {
     pub(crate) fn from_http_ctx(ctx: &HttpContext) -> Option<Self> {
-        let cgi_config = ctx.configuration.get_entry("scgi", false)?;
-        let mut backend_server = cgi_config
+        let scgi_entry = ctx.configuration.get_entry("scgi", false)?;
+        let mut backend_server = scgi_entry
             .get_value()
             .and_then(|v| v.as_string_with_interpolations(ctx));
-        if backend_server.is_none() && !cgi_config.get_flag() {
+        if backend_server.is_none() && !scgi_entry.get_flag() {
             return None;
         }
-        let Some(cgi_children) = cgi_config.children.as_ref() else {
+        let Some(scgi_children) = scgi_entry.children.as_ref() else {
             return Some(Self {
                 backend_server: backend_server?,
                 environment: HashMap::new(),
@@ -28,13 +28,13 @@ impl ScgiConfiguration {
         };
 
         if backend_server.is_none() {
-            backend_server = cgi_children
+            backend_server = scgi_children
                 .get_value("backend")
                 .and_then(|v| v.as_string_with_interpolations(ctx));
         }
 
         let mut environment = HashMap::new();
-        if let Some(entries) = cgi_children.directives.get("environment") {
+        if let Some(entries) = scgi_children.directives.get("environment") {
             for entry in entries {
                 let mut args_iter = entry.args.iter();
                 if let Some(name) = args_iter.next().and_then(|v| v.as_str())
