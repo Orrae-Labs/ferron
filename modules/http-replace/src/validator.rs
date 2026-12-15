@@ -38,9 +38,9 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
                 }
 
                 if let Some(children) = &entry.children {
-                    let mut sub = std::collections::HashSet::new();
+                    let mut used_subdirectives = std::collections::HashSet::new();
                     if let Some(once_entries) = children.directives.get("once") {
-                        sub.insert("once".to_string());
+                        used_subdirectives.insert("once".to_string());
                         for once_entry in once_entries {
                             let [once_value, other_args @ ..] = once_entry.args.as_slice() else {
                                 continue;
@@ -61,7 +61,7 @@ impl ConfigurationValidator for ReplaceConfigurationValidator {
                     }
                     ferron_core::check_unused_subdirectives!(
                         children,
-                        sub,
+                        used_subdirectives,
                         &mut ctx.diagnostics,
                         ctx.scope.clone()
                     );
