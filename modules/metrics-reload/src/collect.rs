@@ -7,7 +7,6 @@ use ferron_observability::{
     MetricType, MetricValue,
 };
 
-/// Runs the background reload API metrics collection loop.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
