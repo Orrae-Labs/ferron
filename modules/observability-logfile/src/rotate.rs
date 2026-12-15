@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use ferron_core::config::ServerConfigurationBlock;
 
@@ -9,24 +10,27 @@ use ferron_core::config::ServerConfigurationBlock;
 )]
 pub(crate) async fn rotate_log_file(
     log_filename: &str,
-    rotate_keep: Option<usize>,
+    keep: Keep,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    // If we are not keeping any logs, just delete the current log file
-    if rotate_keep == Some(0) {
-        tokio::fs::remove_file(log_filename).await?;
-        return Ok(());
-    }
+    let keep_limit = match keep {
+        Keep::Delete => {
+            tokio::fs::remove_file(log_filename).await?;
+            return Ok(());
+        }
+        Keep::Unlimited => None,
+        Keep::Last(count) => Some(count.get()),
+    };
 
     // Find the oldest log file
     let mut oldest_log_file_suffix = 0;
-    while rotate_keep.is_none_or(|k| oldest_log_file_suffix < k)
+    while keep_limit.is_none_or(|k| oldest_log_file_suffix < k)
         && tokio::fs::try_exists(format!("{log_filename}.{}", oldest_log_file_suffix + 1)).await?
     {
         oldest_log_file_suffix += 1;
     }
 
     // Delete the oldest log file if we are keeping too many
-    if rotate_keep.is_some_and(|k| oldest_log_file_suffix >= k) {
+    if keep_limit.is_some_and(|k| oldest_log_file_suffix >= k) {
         tokio::fs::remove_file(format!("{log_filename}.{oldest_log_file_suffix}")).await?;
         oldest_log_file_suffix -= 1;
     }
@@ -56,48 +60,117 @@ pub(crate) async fn rotate_log_file(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct RotationConfig {
+pub(crate) struct Rotation {
     /// Rotate when file size exceeds this value (in bytes)
-    pub(crate) rotate_size: Option<u64>,
-    /// Number of rotated log files to keep
-    pub(crate) rotate_keep: Option<usize>,
+    pub(crate) size: NonZeroU64,
+    pub(crate) keep: Keep,
 }
 
-impl RotationConfig {
-    /// Read rotation configuration from the log config block
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Keep {
+    Unlimited,
+    /// A keep count of 0: the log file is deleted instead of rotated.
+    Delete,
+    Last(NonZeroUsize),
+}
+
+impl Rotation {
+    /// Returns `None` unless the size directive holds a positive number: a
+    /// keep count alone does not enable rotation. A keep count that is not a
+    /// valid `usize` (a negative number) keeps every rotated file.
     pub(crate) fn read_from_config(
         log_config: &ServerConfigurationBlock,
         rotate_size_directive: &str,
         rotate_keep_directive: &str,
     ) -> Option<Self> {
-        let rotate_size = log_config
+        let size = log_config
             .get_value(rotate_size_directive)
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
             .and_then(|v| u64::try_from(v).ok())
-            .filter(|&v| v > 0);
+            .and_then(NonZeroU64::new)?;
 
-        let rotate_keep = log_config
+        let keep = log_config
             .get_value(rotate_keep_directive)
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-            .and_then(|v| usize::try_from(v).ok());
+            .and_then(|v| usize::try_from(v).ok())
+            .map_or(Keep::Unlimited, |count| {
+                NonZeroUsize::new(count).map_or(Keep::Delete, Keep::Last)
+            });
 
-        // Only return Some if at least one rotation setting is configured
-        if rotate_size.is_some() || rotate_keep.is_some() {
-            Some(Self {
-                rotate_size,
-                rotate_keep,
-            })
-        } else {
-            None
-        }
+        Some(Self { size, keep })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+
     use crate::FileWriter;
 
     use super::*;
+
+    fn keep_last(count: usize) -> Keep {
+        Keep::Last(NonZeroUsize::new(count).unwrap())
+    }
+
+    fn config_with(directives: &[(&str, i64)]) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                directives
+                    .iter()
+                    .map(|&(name, value)| {
+                        (
+                            name.to_string(),
+                            vec![ServerConfigurationDirectiveEntry {
+                                args: vec![ServerConfigurationValue::Number(value, None)],
+                                children: None,
+                                span: None,
+                            }],
+                        )
+                    })
+                    .collect(),
+            ),
+            matchers: std::collections::HashMap::default(),
+            span: None,
+        }
+    }
+
+    fn read(directives: &[(&str, i64)]) -> Option<Rotation> {
+        Rotation::read_from_config(&config_with(directives), "size", "keep")
+    }
+
+    // Requirement: rotation is enabled by a positive size; a keep count alone
+    // does not enable it.
+    #[test]
+    fn read_from_config_requires_a_positive_size() {
+        assert!(read(&[]).is_none());
+        assert!(read(&[("keep", 3)]).is_none());
+        assert!(read(&[("size", 0), ("keep", 3)]).is_none());
+        assert!(read(&[("size", -1), ("keep", 3)]).is_none());
+
+        let rotation = read(&[("size", 10), ("keep", 3)]).unwrap();
+        assert_eq!(rotation.size.get(), 10);
+        assert_eq!(rotation.keep, keep_last(3));
+    }
+
+    // Requirement: no keep count keeps every rotated file, and a keep count of
+    // 0 deletes the log file instead of rotating it.
+    #[test]
+    fn read_from_config_maps_keep_count() {
+        assert_eq!(read(&[("size", 10)]).unwrap().keep, Keep::Unlimited);
+        assert_eq!(
+            read(&[("size", 10), ("keep", 0)]).unwrap().keep,
+            Keep::Delete
+        );
+        assert_eq!(
+            read(&[("size", 10), ("keep", -1)]).unwrap().keep,
+            Keep::Unlimited
+        );
+    }
 
     #[tokio::test]
     async fn test_rotate_log_file_multiple_rotations() {
@@ -106,10 +179,10 @@ mod tests {
 
         tokio::fs::write(&log_path, b"first").await.unwrap();
         let path_str = log_path.to_string_lossy().to_string();
-        rotate_log_file(&path_str, Some(5)).await.unwrap();
+        rotate_log_file(&path_str, keep_last(5)).await.unwrap();
 
         tokio::fs::write(&log_path, b"second").await.unwrap();
-        rotate_log_file(&path_str, Some(5)).await.unwrap();
+        rotate_log_file(&path_str, keep_last(5)).await.unwrap();
 
         let r1 = tokio::fs::read(format!("{path_str}.1")).await.unwrap();
         let r2 = tokio::fs::read(format!("{path_str}.2")).await.unwrap();
@@ -126,7 +199,7 @@ mod tests {
             .unwrap();
 
         let path_str = log_path.to_string_lossy().to_string();
-        rotate_log_file(&path_str, Some(0)).await.unwrap();
+        rotate_log_file(&path_str, Keep::Delete).await.unwrap();
 
         assert!(!tokio::fs::try_exists(&log_path).await.unwrap());
         assert!(
@@ -144,7 +217,7 @@ mod tests {
 
         for content in [b"a", b"b", b"c", b"d", b"e"] {
             tokio::fs::write(&log_path, content).await.unwrap();
-            rotate_log_file(&path_str, None).await.unwrap();
+            rotate_log_file(&path_str, Keep::Unlimited).await.unwrap();
         }
 
         for i in 1..=5 {
@@ -163,7 +236,7 @@ mod tests {
         let log_path = dir.path().join("nonexistent.log");
         let path_str = log_path.to_string_lossy().to_string();
 
-        let result = rotate_log_file(&path_str, Some(3)).await;
+        let result = rotate_log_file(&path_str, keep_last(3)).await;
         assert!(result.is_err());
     }
 
@@ -173,9 +246,9 @@ mod tests {
         let log_path = dir.path().join("access.log");
         let path_str = log_path.to_string_lossy().to_string();
 
-        let rotation = Some(RotationConfig {
-            rotate_size: Some(3),
-            rotate_keep: Some(5),
+        let rotation = Some(Rotation {
+            size: NonZeroU64::new(3).unwrap(),
+            keep: keep_last(5),
         });
 
         let mut writer = FileWriter::new();
@@ -211,9 +284,9 @@ mod tests {
         let log_path = dir.path().join("access.log");
         let path_str = log_path.to_string_lossy().to_string();
 
-        let rotation = Some(RotationConfig {
-            rotate_size: Some(4),
-            rotate_keep: Some(3),
+        let rotation = Some(Rotation {
+            size: NonZeroU64::new(4).unwrap(),
+            keep: keep_last(3),
         });
 
         let mut writer = FileWriter::new();
@@ -247,9 +320,9 @@ mod tests {
             .await
             .unwrap();
 
-        let rotation = Some(RotationConfig {
-            rotate_size: Some(25),
-            rotate_keep: Some(3),
+        let rotation = Some(Rotation {
+            size: NonZeroU64::new(25).unwrap(),
+            keep: keep_last(3),
         });
 
         let mut writer = FileWriter::new();
@@ -269,9 +342,9 @@ mod tests {
         let log_path = dir.path().join("access.log");
         let path_str = log_path.to_string_lossy().to_string();
 
-        let rotation = Some(RotationConfig {
-            rotate_size: Some(3),
-            rotate_keep: Some(2),
+        let rotation = Some(Rotation {
+            size: NonZeroU64::new(3).unwrap(),
+            keep: keep_last(2),
         });
 
         let mut writer = FileWriter::new();

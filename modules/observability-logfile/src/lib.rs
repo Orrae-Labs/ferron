@@ -22,7 +22,7 @@ use ferron_observability::{
     LogAttributeValue, LogEvent, LogFormatterContext, ObservabilityContext,
 };
 
-use crate::rotate::{RotationConfig, rotate_log_file};
+use crate::rotate::{Rotation, rotate_log_file};
 
 mod rotate;
 mod validator;
@@ -141,18 +141,17 @@ impl FileWriter {
         &mut self,
         path: &str,
         content: &[u8],
-        rotation: Option<RotationConfig>,
+        rotation: Option<Rotation>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.ensure_handle(path).await?;
 
         // Check if rotation is needed
-        let needs_rotation = rotation.and_then(|r| r.rotate_size).is_some_and(|rot| {
-            self.handles
+        if let Some(rotation) = rotation
+            && self
+                .handles
                 .get(path)
-                .is_some_and(|h| h.current_size >= rot)
-        });
-
-        if needs_rotation {
+                .is_some_and(|h| h.current_size >= rotation.size.get())
+        {
             // Flush and remove the old handle
             if let Some(mut handle) = self.handles.remove(path)
                 && let Err(e) = handle.writer.flush().await
@@ -160,8 +159,7 @@ impl FileWriter {
                 log_error!("Failed to flush log file before rotation {}: {}", path, e);
             }
 
-            let rotate_keep = rotation.and_then(|r| r.rotate_keep);
-            if let Err(e) = rotate_log_file(path, rotate_keep).await {
+            if let Err(e) = rotate_log_file(path, rotation.keep).await {
                 log_error!("Failed to rotate log file {}: {}", path, e);
             }
 
@@ -255,7 +253,7 @@ impl Module for LogFileObservabilityModule {
                                             line.push('\n');
 
                                             // Read rotation config
-                                            let rotation = RotationConfig::read_from_config(
+                                            let rotation = Rotation::read_from_config(
                                                 &msg.log_config,
                                                 "access_log_rotate_size",
                                                 "access_log_rotate_keep",
@@ -284,7 +282,7 @@ impl Module for LogFileObservabilityModule {
                                         message.push('\n');
 
                                         // Read rotation config for error log
-                                        let rotation = RotationConfig::read_from_config(
+                                        let rotation = Rotation::read_from_config(
                                             &msg.log_config,
                                             "error_log_rotate_size",
                                             "error_log_rotate_keep",
