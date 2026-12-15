@@ -6,7 +6,6 @@ use ferron_http::abuse::AbuseEventType;
 
 use crate::registry::{AbuseRegistryConfig, ErrorRateThresholdConfig, EventThreshold};
 
-/// Parsed abuse protection configuration from ferron.conf.
 #[derive(Debug, Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -21,24 +20,6 @@ pub(crate) struct AbuseProtectionConfig {
     pub log_rejections: bool,
 }
 
-/// Parse `abuse_protection { }` directive from configuration.
-///
-/// Example configuration:
-/// ```ferron
-/// abuse_protection {
-///     ban_duration 15
-///
-///     rate_limit_threshold {
-///         events 5
-///         window 300
-///     }
-///
-///     brute_force_threshold {
-///         events 3
-///         window 120
-///     }
-/// }
-/// ```
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -75,9 +56,8 @@ fn parse_abuse_protection_block(
     let ban_duration_secs = block
         .get_value("ban_duration")
         .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
-        .map_or(AbuseRegistryConfig::DEFAULT_BAN_DURATION_SECS, |d| {
-            d.as_secs()
-        });
+        .unwrap_or(AbuseRegistryConfig::DEFAULT_BAN_DURATION)
+        .as_secs();
 
     let mut thresholds = Vec::new();
 

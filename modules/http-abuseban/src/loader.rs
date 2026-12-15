@@ -1,5 +1,3 @@
-//! Module loader for HTTP abuse protection.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -11,7 +9,6 @@ use crate::registry::AbuseRegistry;
 use crate::stage::AbuseProtectionStage;
 use crate::validator::AbuseProtectionValidator;
 
-/// Module loader for HTTP abuse protection.
 #[derive(Default)]
 pub struct HttpAbuseProtectionModuleLoader;
 

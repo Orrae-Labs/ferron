@@ -18,7 +18,6 @@ use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult}
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct EventThreshold {
-    /// Event type this threshold applies to.
     pub event_type: AbuseEventType,
     /// Number of events required to trigger a ban within the window.
     pub events_count: usize,
@@ -73,9 +72,7 @@ impl ErrorRateThresholdConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct AbuseRegistryConfig {
-    /// Whether abuse protection is enabled.
     pub enabled: bool,
-    /// Duration of bans in seconds.
     pub ban_duration_secs: u64,
     /// Per-event-type thresholds.
     pub thresholds: Vec<EventThreshold>,
@@ -86,14 +83,14 @@ pub(crate) struct AbuseRegistryConfig {
 }
 
 impl AbuseRegistryConfig {
-    pub(crate) const DEFAULT_BAN_DURATION_SECS: u64 = 900; // 15 minutes
+    pub(crate) const DEFAULT_BAN_DURATION: Duration = Duration::from_mins(15);
 }
 
 impl Default for AbuseRegistryConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            ban_duration_secs: Self::DEFAULT_BAN_DURATION_SECS,
+            ban_duration_secs: Self::DEFAULT_BAN_DURATION.as_secs(),
             thresholds: vec![
                 EventThreshold::new(AbuseEventType::RateLimitExceeded, 5, 300),
                 EventThreshold::new(AbuseEventType::BruteForceFailure, 3, 120),
@@ -118,12 +115,10 @@ struct BanEntry {
 }
 
 impl BanEntry {
-    /// Check if this ban is still active.
     fn is_active(&self) -> bool {
         Instant::now() < self.expires_at
     }
 
-    /// Get the remaining ban duration.
     fn time_remaining(&self) -> Duration {
         self.expires_at
             .checked_duration_since(Instant::now())
@@ -143,7 +138,6 @@ impl EventTracker {
         Self { events: Vec::new() }
     }
 
-    /// Prune events outside the given time window.
     fn prune(&mut self, window: Duration) {
         let cutoff = Instant::now()
             .checked_sub(window)
@@ -151,12 +145,10 @@ impl EventTracker {
         self.events.retain(|&t| t >= cutoff);
     }
 
-    /// Record a new event.
     fn record(&mut self) {
         self.events.push(Instant::now());
     }
 
-    /// Get the count of events in the window.
     const fn count(&self) -> usize {
         self.events.len()
     }
@@ -212,7 +204,6 @@ impl Default for AbuseRegistry {
 }
 
 impl AbuseRegistry {
-    /// Create a new abuse registry with the given configuration.
     pub(crate) fn new() -> Self {
         Self {
             bans: DashMap::with_hasher(FxBuildHasher),
@@ -221,7 +212,6 @@ impl AbuseRegistry {
         }
     }
 
-    /// Check if an IP is allowlisted and therefore exempt from bans.
     fn is_allowlisted(ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
         config.allowlist.iter().any(|cidr| cidr.contains(&ip))
     }
@@ -242,7 +232,6 @@ impl AbuseRegistry {
             return BanCheck::Clean;
         }
 
-        // Read-lock fast path (write-lock path below is mutually exclusive to single thread)
         match self.bans.get(&ip) {
             Some(entry) => {
                 if entry.is_active() {
@@ -276,7 +265,6 @@ impl AbuseRegistry {
         }
     }
 
-    /// Current number of active (unexpired) bans.
     pub(crate) fn active_ban_count(&self) -> u64 {
         self.active_bans.load(Ordering::Relaxed)
     }
@@ -562,7 +550,6 @@ pub(crate) fn emit_ban_expired(ctx: &HttpContext, ip: IpAddr, reason: &str, acti
     emit_active_bans_gauge(ctx, active_bans);
 }
 
-/// Emit the current active-ban count gauge.
 fn emit_active_bans_gauge(ctx: &HttpContext, active_bans: u64) {
     ctx.events.emit(ferron_observability::Event::Metric(
         ferron_observability::MetricEvent {

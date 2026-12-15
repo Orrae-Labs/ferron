@@ -30,7 +30,6 @@ impl AbuseProtectionStage {
 
     fn run_abuse_protection(&self, context: &mut HttpContext) -> bool {
         let Some(config) = parse_abuse_protection_config(&context.configuration) else {
-            // No abuse protection config, skip this stage
             return true;
         };
 
