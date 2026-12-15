@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use dns_update_lite::DnsUpdater;
+use dns_update_lite::providers::rfc2136::DnsAddress;
 use ferron_core::providers::Provider;
 use ferron_dns::DnsContext;
 
@@ -22,27 +23,21 @@ impl Provider<DnsContext> for Rfc2136DnsProvider {
             .parse()
             .map_err(|e| anyhow::anyhow!("Invalid RFC 2136 server address: {e}"))?;
 
-        let resolve = |scheme: &str| -> Result<_, anyhow::Error> {
-            let host = url
-                .authority()
-                .map(hyper::http::uri::Authority::as_str)
-                .ok_or_else(|| anyhow::anyhow!("Missing RFC 2136 server address hostname"))?;
-            let addr = host
-                .to_socket_addrs()
-                .map_err(|e| anyhow::anyhow!("Failed to resolve RFC 2136 server address: {e}"))?
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("No RFC 2136 server addresses found"))?;
-            match scheme {
-                "tcp" => Ok(dns_update_lite::providers::rfc2136::DnsAddress::Tcp(addr)),
-                "udp" => Ok(dns_update_lite::providers::rfc2136::DnsAddress::Udp(addr)),
-                _ => Err(anyhow::anyhow!("Invalid RFC 2136 server address scheme")),
-            }
-        };
-
-        let addr = match url.scheme().map(hyper::http::uri::Scheme::as_str) {
-            Some(s @ ("tcp" | "udp")) => resolve(s)?,
+        let make_address = match url.scheme().map(hyper::http::uri::Scheme::as_str) {
+            Some("tcp") => DnsAddress::Tcp,
+            Some("udp") => DnsAddress::Udp,
             _ => Err(anyhow::anyhow!("Invalid RFC 2136 server address scheme"))?,
         };
+        let host = url
+            .authority()
+            .map(hyper::http::uri::Authority::as_str)
+            .ok_or_else(|| anyhow::anyhow!("Missing RFC 2136 server address hostname"))?;
+        let socket_address = host
+            .to_socket_addrs()
+            .map_err(|e| anyhow::anyhow!("Failed to resolve RFC 2136 server address: {e}"))?
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("No RFC 2136 server addresses found"))?;
+        let addr = make_address(socket_address);
 
         let key_name = required_string(ctx, "key_name", "rfc2136")?;
         let key = base64::engine::general_purpose::STANDARD
