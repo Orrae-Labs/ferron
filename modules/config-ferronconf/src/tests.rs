@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
+use ferron_core::config::ServerConfigurationHostFilters;
 
 struct TestDir {
     path: PathBuf,
@@ -368,5 +369,48 @@ fn adapt_strict_hosts_rejects_wildcard_host_across_files() {
     assert!(
         error.contains("Host 'http *:8080'"),
         "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn adapt_orders_hosts_wildcard_then_names_then_ips() {
+    // Requirement: within one port, merged hosts come out wildcard first, then
+    // hostnames in name order, then IP addresses in address order.
+    let dir = TestDir::new();
+    let main = dir.write(
+        "main.conf",
+        "10.0.0.1 {\n    root /a\n}\nb.example.com {\n    root /b\n}\n* {\n    root /c\n}\na.example.com {\n    root /d\n}\n",
+    );
+
+    let config = adapt_file(&main);
+    let http_ports = config.ports.get("http").expect("http ports should exist");
+    assert_eq!(http_ports.len(), 1);
+    let filters = http_ports[0]
+        .hosts
+        .iter()
+        .map(|(filters, _)| filters.clone())
+        .collect::<Vec<_>>();
+
+    let ip = "10.0.0.1".parse().expect("valid IP address");
+    assert_eq!(
+        filters,
+        [
+            ServerConfigurationHostFilters {
+                ip: None,
+                host: None
+            },
+            ServerConfigurationHostFilters {
+                ip: None,
+                host: Some("a.example.com".to_string()),
+            },
+            ServerConfigurationHostFilters {
+                ip: None,
+                host: Some("b.example.com".to_string()),
+            },
+            ServerConfigurationHostFilters {
+                ip: Some(ip),
+                host: None
+            },
+        ]
     );
 }

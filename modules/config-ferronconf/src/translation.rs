@@ -126,8 +126,34 @@ impl From<ServerConfigurationBlock> for MergedBlock {
 struct HostMergeKey {
     protocol: String,
     port: Option<u16>,
-    ip: Option<IpAddr>,
-    host: Option<String>,
+    label: HostLabel,
+}
+
+/// Variant order is the merged hosts' output order within a port.
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+enum HostLabel {
+    Wildcard,
+    Name(String),
+    Ip(IpAddr),
+}
+
+impl From<HostLabel> for ServerConfigurationHostFilters {
+    fn from(label: HostLabel) -> Self {
+        match label {
+            HostLabel::Wildcard => Self {
+                ip: None,
+                host: None,
+            },
+            HostLabel::Name(host) => Self {
+                ip: None,
+                host: Some(host),
+            },
+            HostLabel::Ip(ip) => Self {
+                ip: Some(ip),
+                host: None,
+            },
+        }
+    }
 }
 
 #[expect(
@@ -351,13 +377,7 @@ impl<'a> HostCollector<'a> {
         let mut seen_keys = BTreeSet::new();
 
         for host_pattern in &host_block.hosts {
-            let (protocol, filters, port) = translate_host_pattern(host_pattern);
-            let key = HostMergeKey {
-                protocol,
-                port,
-                ip: filters.ip,
-                host: filters.host,
-            };
+            let key = translate_host_pattern(host_pattern);
 
             if !seen_keys.insert(key.clone()) {
                 continue;
@@ -406,13 +426,7 @@ fn group_hosts_by_port(
             .or_default()
             .entry(key.port)
             .or_default()
-            .push((
-                ServerConfigurationHostFilters {
-                    ip: key.ip,
-                    host: key.host,
-                },
-                block.into_block(),
-            ));
+            .push((key.label.into(), block.into_block()));
     }
 
     grouped_ports
@@ -637,36 +651,32 @@ fn resolve_snippet_directive(
         .map(|snippet| (snippet_name, snippet)))
 }
 
-fn translate_host_pattern(
-    host_pattern: &ferronconf::HostPattern,
-) -> (String, ServerConfigurationHostFilters, Option<u16>) {
+fn translate_host_pattern(host_pattern: &ferronconf::HostPattern) -> HostMergeKey {
     let protocol = host_pattern
         .protocol
         .clone()
         .unwrap_or_else(|| "http".to_string());
 
-    let filters = match &host_pattern.labels {
-        HostLabels::IpAddr(ip) => ServerConfigurationHostFilters {
-            ip: Some(*ip),
-            host: None,
-        },
-        HostLabels::Hostname(labels) => ServerConfigurationHostFilters {
-            ip: None,
-            host: Some(labels.join(".")),
-        },
-        HostLabels::Wildcard => ServerConfigurationHostFilters::default(),
+    let label = match &host_pattern.labels {
+        HostLabels::IpAddr(ip) => HostLabel::Ip(*ip),
+        HostLabels::Hostname(labels) => HostLabel::Name(labels.join(".")),
+        HostLabels::Wildcard => HostLabel::Wildcard,
     };
 
-    (protocol, filters, host_pattern.port)
+    HostMergeKey {
+        protocol,
+        port: host_pattern.port,
+        label,
+    }
 }
 
 /// Human-readable form of a host key, e.g. `http example.com:8080`.
 fn describe_host_key(key: &HostMergeKey) -> String {
-    let host = match (&key.host, &key.ip) {
-        (Some(host), _) => host.clone(),
-        (None, Some(IpAddr::V6(ip))) => format!("[{ip}]"),
-        (None, Some(ip)) => ip.to_string(),
-        (None, None) => "*".to_string(),
+    let host = match &key.label {
+        HostLabel::Name(host) => host.clone(),
+        HostLabel::Ip(IpAddr::V6(ip)) => format!("[{ip}]"),
+        HostLabel::Ip(IpAddr::V4(ip)) => ip.to_string(),
+        HostLabel::Wildcard => "*".to_string(),
     };
     key.port.map_or_else(
         || format!("{} {host}", key.protocol),
