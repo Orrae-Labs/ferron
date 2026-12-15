@@ -173,25 +173,23 @@ impl AbuseProtectionValidator {
             }
         }
 
-        let events_entry = block.directives.get("events");
-        if events_entry.is_none() {
+        let Some(events_entries) = block.directives.get("events") else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `{threshold_name}` — missing required `events` directive"
             )));
-        }
+        };
 
-        for entry in events_entry.into_iter().flatten() {
+        for entry in events_entries {
             Self::validate_number_entry(entry, "events", 1)?;
         }
 
-        let window_entry = block.directives.get("window");
-        if window_entry.is_none() {
+        let Some(window_entries) = block.directives.get("window") else {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `{threshold_name}` — missing required `window` directive"
             )));
-        }
+        };
 
-        for entry in window_entry.into_iter().flatten() {
+        for entry in window_entries {
             Self::validate_duration_entry(entry, "window")?;
         }
 

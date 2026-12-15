@@ -415,8 +415,6 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         };
 
-        let mut overall_result = EventResult::Recorded;
-
         for error_threshold in &config.error_rate_thresholds {
             if !error_threshold.status_codes.contains(&status_code) {
                 continue;
@@ -436,15 +434,13 @@ impl AbuseRegistry {
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            if self.record_tracked_event(key, &error_threshold.event_threshold, event, config)
-                == EventResult::BanTriggered
-            {
-                overall_result = EventResult::BanTriggered;
-                break;
+            match self.record_tracked_event(key, &error_threshold.event_threshold, event, config) {
+                EventResult::BanTriggered => return EventResult::BanTriggered,
+                EventResult::Recorded => {}
             }
         }
 
-        overall_result
+        EventResult::Recorded
     }
 
     /// Get the total number of bans triggered since startup.

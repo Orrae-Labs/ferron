@@ -83,32 +83,30 @@ fn parse_abuse_protection_block(
 
     if let Some(entries) = block.directives.get("rate_limit_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children
-                && let Some(threshold) =
-                    parse_threshold_block(AbuseEventType::RateLimitExceeded, children)?
-            {
-                thresholds.push(threshold);
+            if let Some(children) = &entry.children {
+                thresholds.push(parse_threshold_block(
+                    AbuseEventType::RateLimitExceeded,
+                    children,
+                )?);
             }
         }
     }
 
     if let Some(entries) = block.directives.get("brute_force_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children
-                && let Some(threshold) =
-                    parse_threshold_block(AbuseEventType::BruteForceFailure, children)?
-            {
-                thresholds.push(threshold);
+            if let Some(children) = &entry.children {
+                thresholds.push(parse_threshold_block(
+                    AbuseEventType::BruteForceFailure,
+                    children,
+                )?);
             }
         }
     }
 
     if let Some(entries) = block.directives.get("custom_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children
-                && let Some(threshold) = parse_threshold_block(AbuseEventType::Custom, children)?
-            {
-                thresholds.push(threshold);
+            if let Some(children) = &entry.children {
+                thresholds.push(parse_threshold_block(AbuseEventType::Custom, children)?);
             }
         }
     }
@@ -155,7 +153,7 @@ fn parse_abuse_protection_block(
 fn parse_threshold_block(
     event_type: AbuseEventType,
     block: &ServerConfigurationBlock,
-) -> Result<Option<EventThreshold>, String> {
+) -> Result<EventThreshold, String> {
     let events_count = block
         .get_value("events")
         .and_then(ferron_core::config::ServerConfigurationValue::as_number)
@@ -169,11 +167,7 @@ fn parse_threshold_block(
         .map(|d| d.as_secs())
         .ok_or_else(|| "threshold: 'window' must be a duration".to_string())?;
 
-    Ok(Some(EventThreshold::new(
-        event_type,
-        events_count,
-        window_secs,
-    )))
+    Ok(EventThreshold::new(event_type, events_count, window_secs))
 }
 
 fn parse_error_rate_threshold_block(
