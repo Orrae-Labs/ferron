@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use async_trait::async_trait;
 use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
@@ -58,7 +57,6 @@ pub struct TlsLocalResolver {
     config: Arc<ServerConfig>,
 }
 
-#[async_trait]
 impl TlsResolver for TlsLocalResolver {
     #[inline]
     fn get_tls_config(&self) -> Arc<ServerConfig> {
