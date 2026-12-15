@@ -224,7 +224,6 @@ fn parse_tlsa_record(
         "2" => dns_update_lite::TlsaMatching::Sha512,
         _ => return Err(ferron_dns::DnsProviderError::new("invalid TLSA record")),
     };
-    // Hex decode the certificate
     let cert_data: Vec<u8> = hex::decode(cert_data)
         .map_err(|_| ferron_dns::DnsProviderError::new("invalid TLSA record"))?;
     Ok(dns_update_lite::TLSARecord {

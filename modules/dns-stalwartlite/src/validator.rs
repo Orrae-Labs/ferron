@@ -205,20 +205,13 @@ fn req_str(
     }
 }
 
-/// Register an optional string directive (String or `InterpolatedString`).
 fn opt_str(ctx: &mut ConfigurationValidatorContext, key: &str) {
     ctx.used_directives.insert(key.to_string());
 }
 
-/// Register an optional boolean directive.
 fn opt_bool(ctx: &mut ConfigurationValidatorContext, key: &str) {
     ctx.used_directives.insert(key.to_string());
 }
-
-/*/// Register an optional numeric directive.
-fn opt_num(ctx: &mut ConfigurationValidatorContext, key: &str) {
-    ctx.used_directives.insert(key.to_string());
-}*/
 
 /// Validate that a required directive is present and its string value is one of the allowed values.
 fn req_enum(
