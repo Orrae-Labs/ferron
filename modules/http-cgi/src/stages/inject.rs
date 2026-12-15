@@ -41,40 +41,40 @@ impl Stage<HttpContext> for CgiInjectStage {
             return Ok(true);
         };
 
-        if ctx.configuration.get_entry("index", false).is_none() {
-            // Inject default index extensions
-            let mut index_inject_ext = vec![
-                "index.html".to_string(),
-                "index.htm".to_string(),
-                "index.xhtml".to_string(),
-            ];
-            if config.additional_extensions.contains(".cgi") {
-                index_inject_ext.insert(0, "index.cgi".to_string());
-            }
-            if config.additional_extensions.contains(".php") {
-                index_inject_ext.insert(0, "index.php".to_string());
-            }
-            if index_inject_ext.len() > 3 {
-                let mut directives = FxHashMap::default();
-                directives.insert(
-                    "index".to_string(),
-                    vec![ServerConfigurationDirectiveEntry {
-                        args: index_inject_ext
-                            .into_iter()
-                            .map(|s| ServerConfigurationValue::String(s, None))
-                            .collect(),
-                        children: None,
-                        span: None,
-                    }],
-                );
-                let block = ServerConfigurationBlock {
-                    directives: Arc::new(directives),
-                    matchers: FxHashMap::default(),
-                    span: None,
-                };
-                ctx.configuration.add_layer(Arc::new(block));
-            }
+        if ctx.configuration.get_entry("index", false).is_some() {
+            return Ok(true);
         }
+
+        let cgi_index_names: Vec<&str> = [(".php", "index.php"), (".cgi", "index.cgi")]
+            .into_iter()
+            .filter(|(extension, _)| config.additional_extensions.contains(*extension))
+            .map(|(_, index_name)| index_name)
+            .collect();
+        if cgi_index_names.is_empty() {
+            return Ok(true);
+        }
+
+        let mut directives = FxHashMap::default();
+        directives.insert(
+            "index".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: cgi_index_names
+                    .into_iter()
+                    .chain(["index.html", "index.htm", "index.xhtml"])
+                    .map(|index_name| {
+                        ServerConfigurationValue::String(index_name.to_string(), None)
+                    })
+                    .collect(),
+                children: None,
+                span: None,
+            }],
+        );
+        let block = ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            matchers: FxHashMap::default(),
+            span: None,
+        };
+        ctx.configuration.add_layer(Arc::new(block));
 
         Ok(true)
     }

@@ -29,13 +29,10 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
                         )).with_span(entry_span(directive)));
                     };
 
-                    let mut strings_only = true;
-                    for arg in &directive.args {
-                        if !matches!(arg, ServerConfigurationValue::String(_, _)) {
-                            strings_only = false;
-                            break;
-                        }
-                    }
+                    let strings_only = directive
+                        .args
+                        .iter()
+                        .all(|arg| matches!(arg, ServerConfigurationValue::String(_, _)));
                     if !strings_only {
                         if !matches!(first_arg, ServerConfigurationValue::String(_, _))
                         {

@@ -51,23 +51,13 @@ impl CgiConfiguration {
             for entry in entries {
                 let mut args_iter = entry.args.iter();
                 if let Some(extension) = args_iter.next().and_then(|v| v.as_str()) {
-                    let mut interpeter_args = Vec::new();
-                    for arg in args_iter {
-                        if arg.as_boolean() == Some(false) {
-                            interpeter_args.clear();
-                            break;
-                        } else if let Some(arg) = arg.as_str() {
-                            interpeter_args.push(arg.to_string());
-                        }
-                    }
-
+                    let is_disabled = args_iter.clone().any(|arg| arg.as_boolean() == Some(false));
+                    let interpreter_args: Vec<String> = args_iter
+                        .filter_map(|arg| arg.as_str().map(str::to_owned))
+                        .collect();
                     interpreters.insert(
                         extension.to_string(),
-                        if interpeter_args.is_empty() {
-                            None
-                        } else {
-                            Some(interpeter_args)
-                        },
+                        (!is_disabled && !interpreter_args.is_empty()).then_some(interpreter_args),
                     );
                 }
             }
