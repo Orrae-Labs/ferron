@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
@@ -19,7 +19,7 @@ use ferron_http::access_log::{CustomAccessLogField, CustomAccessLogFields};
 use ferron_http::mtls::MtlsCertificates;
 use ferron_http::variables::canonicalize_ip;
 use ferron_http::{
-    trace_context, HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse,
+    HttpContext, HttpErrorContext, HttpFileContext, HttpRequest, HttpResponse, trace_context,
 };
 use ferron_observability::{
     CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
@@ -34,16 +34,16 @@ use crate::config::ThreeStageResolver;
 use crate::util::canonicalize_url::canonicalize_path;
 
 use self::observability::{
-    build_metric_attributes, get_error_log_attributes, http_version_access_string, next_span_key,
-    resolve_request_trace_context, route_template, to_event_trace_context, HttpAccessLog,
-    TraceContextPolicy,
+    HttpAccessLog, TraceContextPolicy, build_metric_attributes, get_error_log_attributes,
+    http_version_access_string, next_span_key, resolve_request_trace_context, route_template,
+    to_event_trace_context,
 };
-use self::pipeline::{execute_pipeline_stages, PipelineRun};
+use self::pipeline::{PipelineRun, execute_pipeline_stages};
 use self::request_utils::{
-    add_http3_alt_svc_header, builtin_error_response, check_backslash_in_path,
-    convert_control_plane_span_links, emit_error_with_trace, execute_error_pipeline,
-    get_http_nested_boolean, is_options_star_request, normalize_host_header,
-    normalize_http2_http3_request, sanitize_request_url, ActiveRequestGuard, ErrorPipelineInput,
+    ActiveRequestGuard, ErrorPipelineInput, add_http3_alt_svc_header, builtin_error_response,
+    check_backslash_in_path, convert_control_plane_span_links, emit_error_with_trace,
+    execute_error_pipeline, get_http_nested_boolean, is_options_star_request,
+    normalize_host_header, normalize_http2_http3_request, sanitize_request_url,
 };
 
 const LOG_TARGET: &str = "ferron-http-server";
@@ -62,7 +62,7 @@ type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use bad_request::{bad_request_handler, RejectedConnection};
+pub(crate) use bad_request::{RejectedConnection, bad_request_handler};
 
 /// Host-level control plane metadata attached to request events.
 type ControlPlaneMetadata = Option<Arc<BTreeMap<String, String>>>;

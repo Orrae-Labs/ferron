@@ -1,11 +1,11 @@
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferron_core::pipeline::{PipelineError, Stage, StageHooks};
 use ferron_http::access_log::CustomAccessLogField;
 use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{trace_context, HttpRequest};
+use ferron_http::{HttpRequest, trace_context};
 use ferron_observability::{
     AccessEvent, AccessVisitor, CompositeEventSink, Event, EventTraceContext, LogAttributeValue,
     MetricAttributeValue, Parent, TraceAttributeValue, TraceEvent,
@@ -341,14 +341,14 @@ impl AccessEvent for HttpAccessLog {
             );
         }
         // Optionally include trace identifiers when available
-        if let Some(trace_context) = &self.trace_context {
-            if let (Ok(trace_id_str), Ok(span_id_str)) = (
+        if let Some(trace_context) = &self.trace_context
+            && let (Ok(trace_id_str), Ok(span_id_str)) = (
                 std::str::from_utf8(&trace_context.trace_id),
                 std::str::from_utf8(&trace_context.span_id),
-            ) {
-                visitor.field_string("trace_id", trace_id_str);
-                visitor.field_string("span_id", span_id_str);
-            }
+            )
+        {
+            visitor.field_string("trace_id", trace_id_str);
+            visitor.field_string("span_id", span_id_str);
         }
         // Optionally include custom access log fields
         if let Some(custom_fields) = &self.custom_fields {

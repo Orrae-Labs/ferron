@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use ferron_core::config::ServerConfigurationMatcherExpr;
 use ferron_http::HttpContext;
 
-use super::matcher::{evaluate_matcher_conditions, CompiledMatcherExpr};
+use super::matcher::{CompiledMatcherExpr, evaluate_matcher_conditions};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct ConditionalLookupKey {
@@ -81,11 +81,7 @@ impl ConditionalMatcher {
     #[inline]
     fn matches(&self, ctx: &HttpContext) -> bool {
         let matched = evaluate_matcher_conditions(&self.compiled_exprs, ctx);
-        if self.negated {
-            !matched
-        } else {
-            matched
-        }
+        if self.negated { !matched } else { matched }
     }
 }
 

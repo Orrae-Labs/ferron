@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ferron_core::pipeline::Pipeline;
 use ferron_http::span::HttpContextSpanExt;
-use ferron_http::{trace_context, HttpContext, HttpFileContext, HttpResponse};
+use ferron_http::{HttpContext, HttpFileContext, HttpResponse, trace_context};
 use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, Parent, TraceAttributeValue, TraceEvent,
 };
@@ -12,7 +12,7 @@ use ferron_observability::{
 use super::observability::PerStageSpanHooks;
 
 use super::file_pipeline::{
-    execute_http_file_pipeline, strip_matched_path_prefix, FilePipelineExecutionError,
+    FilePipelineExecutionError, execute_http_file_pipeline, strip_matched_path_prefix,
 };
 use super::request_utils::emit_error_with_trace;
 
@@ -182,8 +182,8 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
     };
 
     if let Some(executed_stages) = executed_stages {
-        if ctx.res.is_none() {
-            if let Err(error) = execute_http_file_pipeline(
+        if ctx.res.is_none()
+            && let Err(error) = execute_http_file_pipeline(
                 ctx,
                 file_pipeline,
                 timeout_duration.map(|d| d.saturating_sub(instant.elapsed())),
@@ -191,9 +191,8 @@ pub(super) async fn execute_pipeline_stages(ctx: &mut HttpContext, run: Pipeline
                 control_plane_metadata.clone(),
             )
             .await
-            {
-                apply_file_pipeline_error(ctx, error, &run, log_trace_context.clone());
-            }
+        {
+            apply_file_pipeline_error(ctx, error, &run, log_trace_context.clone());
         }
 
         if let Err(error) = pipeline

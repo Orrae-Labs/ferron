@@ -96,10 +96,10 @@ impl<T: Clone> RadixTree<T> {
     #[inline]
     pub(super) fn lookup_ip_and_hostname(&self, ip: IpAddr, hostname: &str) -> Option<T> {
         // 1) ip-specific hostname tree
-        if let Some(tree) = self.ip_host_trees.get(&ip.to_canonical()) {
-            if let Some(v) = tree.get(hostname) {
-                return Some(v.clone());
-            }
+        if let Some(tree) = self.ip_host_trees.get(&ip.to_canonical())
+            && let Some(v) = tree.get(hostname)
+        {
+            return Some(v.clone());
         }
 
         // 2) ip-only

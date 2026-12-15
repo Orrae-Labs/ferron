@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{Pipeline, PipelineError};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::{HttpContext, HttpFileContext, HttpResponse};
 use ferron_observability::{
@@ -647,8 +647,8 @@ async fn resolve_http_file_target(
             })?;
 
         // Optimization inspired by NGINX (kernel caching data)
-        if let Some(idx) = index_files.and_then(|idf| idf.first()) {
-            if let Some(index_file) = try_resolve_index_files(
+        if let Some(idx) = index_files.and_then(|idf| idf.first())
+            && let Some(index_file) = try_resolve_index_files(
                 &candidate_path,
                 std::slice::from_ref(idx),
                 root_path,
@@ -656,11 +656,10 @@ async fn resolve_http_file_target(
                 request_path,
             )
             .await?
-            {
-                let mut resolved_file = index_file;
-                resolved_file.etag = resolved_file.compute_etag();
-                return Ok(Some(resolved_file));
-            }
+        {
+            let mut resolved_file = index_file;
+            resolved_file.etag = resolved_file.compute_etag();
+            return Ok(Some(resolved_file));
         }
 
         let opened =
@@ -676,22 +675,20 @@ async fn resolve_http_file_target(
             Err(error) => return candidate_error(error, request_path, &candidate_path),
         };
 
-        if metadata.is_dir() {
-            if let Some(index_files) = index_files {
-                if let Some(index_file) = try_resolve_index_files(
-                    &candidate_path,
-                    index_files.get(1..).unwrap_or_default(),
-                    root_path,
-                    disable_symlinks,
-                    request_path,
-                )
-                .await?
-                {
-                    let mut resolved_file = index_file;
-                    resolved_file.etag = resolved_file.compute_etag();
-                    return Ok(Some(resolved_file));
-                }
-            }
+        if metadata.is_dir()
+            && let Some(index_files) = index_files
+            && let Some(index_file) = try_resolve_index_files(
+                &candidate_path,
+                index_files.get(1..).unwrap_or_default(),
+                root_path,
+                disable_symlinks,
+                request_path,
+            )
+            .await?
+        {
+            let mut resolved_file = index_file;
+            resolved_file.etag = resolved_file.compute_etag();
+            return Ok(Some(resolved_file));
         }
 
         let mut resolved = ResolvedHttpFile {
@@ -735,7 +732,7 @@ async fn try_resolve_index_files(
                 Err(error) if error.kind() == io::ErrorKind::InvalidFilename => {
                     return Err(FilePipelineExecutionError::BadRequest {
                         request_path: request_path.to_string(),
-                    })
+                    });
                 }
                 Err(error) => {
                     return Err(FilePipelineExecutionError::Io(error));

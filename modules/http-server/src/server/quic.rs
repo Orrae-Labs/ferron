@@ -10,13 +10,13 @@ use tokio_util::sync::CancellationToken;
 use zincio_http::{Http3, Http3Options, HttpProtocol};
 
 use crate::server::common::{
+    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, NoCertResolver,
     build_request_handler, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
-    resolve_observability_sink, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
-    NoCertResolver,
+    resolve_observability_sink,
 };
 use crate::server::native_sockets::{
-    emit_connection_error_metric, report_transport_error, ConnectionAddr, HttpConnection,
-    Transport, TransportErrorKind,
+    ConnectionAddr, HttpConnection, Transport, TransportErrorKind, emit_connection_error_metric,
+    report_transport_error,
 };
 use crate::server::sni::CustomSniResolver;
 use crate::util::quinn_mt::{QuinnMTChannels, QuinnMTRuntime};

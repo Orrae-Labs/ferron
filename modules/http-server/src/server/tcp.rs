@@ -16,14 +16,14 @@ use tokio_util::sync::CancellationToken;
 use crate::util::proxy_protocol::read_proxy_header;
 
 use super::common::{
+    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
     emit_error, normalize_host_for_lookup, resolve_http_connection_options,
-    resolve_observability_sink, resolve_root_observability_sink, ConfigArcSwap,
-    ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
+    resolve_observability_sink, resolve_root_observability_sink,
 };
 use super::native_sockets::{
+    ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
     emit_connection_error_metric, handle_http1_connection, handle_http1_connection_zerocopy,
-    handle_http2_connection, record_handshake_success, report_handshake_failure, ConnectionAddr,
-    HandshakeFailure, HttpConnection, NegotiatedTls, DEFAULT_SOCKET_BACKLOG,
+    handle_http2_connection, record_handshake_success, report_handshake_failure,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

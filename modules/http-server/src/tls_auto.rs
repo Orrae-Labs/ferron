@@ -182,10 +182,12 @@ mod tests {
     #[test]
     fn test_synthetic_tls_directive_creation() {
         let directive = create_synthetic_tls_directive("local");
-        assert!(directive
-            .args
-            .iter()
-            .any(|arg| matches!(arg, ServerConfigurationValue::Boolean(true, _))));
+        assert!(
+            directive
+                .args
+                .iter()
+                .any(|arg| matches!(arg, ServerConfigurationValue::Boolean(true, _)))
+        );
 
         let children = directive.children.unwrap();
         let provider_directive = children.directives.get("provider").unwrap();

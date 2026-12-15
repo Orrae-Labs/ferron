@@ -4,8 +4,8 @@ use ferron_core::config::{
     ServerConfigurationMatcherExpr, ServerConfigurationMatcherOperand,
     ServerConfigurationMatcherOperator,
 };
-use ferron_http::variables::resolve_variable;
 use ferron_http::HttpContext;
+use ferron_http::variables::resolve_variable;
 use regex::Regex;
 
 /// A matcher expression with pre-compiled regex patterns for efficient evaluation.
@@ -148,8 +148,8 @@ fn resolve_matcher_operand(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::ServerConfigurationMatcherExpr;
+    use ferron_core::config::layer::LayeredConfiguration;
     use ferron_http::HttpRequest;
     use ferron_observability::CompositeEventSink;
 

@@ -344,10 +344,10 @@ impl ThreeStageResolver {
         let mut branches = HostLookupTree::new();
 
         for matcher in &block.matches {
-            if let Some((branch_key, child_block)) = Self::compile_match_branch(matcher) {
-                if let Some(slot) = branches.insert_node(branch_key) {
-                    *slot = Some(child_block);
-                }
+            if let Some((branch_key, child_block)) = Self::compile_match_branch(matcher)
+                && let Some(slot) = branches.insert_node(branch_key)
+            {
+                *slot = Some(child_block);
             }
         }
 

@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::pipeline::Pipeline;
@@ -15,12 +15,12 @@ use http::{HeaderValue, Response};
 
 use crate::handler::observability::get_error_log_attributes;
 
+use super::ResponseBody;
 use super::observability::next_span_key;
 use super::request_utils::{
-    builtin_error_response, convert_control_plane_span_links, emit_error, execute_error_pipeline,
-    ErrorPipelineInput,
+    ErrorPipelineInput, builtin_error_response, convert_control_plane_span_links, emit_error,
+    execute_error_pipeline,
 };
-use super::ResponseBody;
 
 /// The connection whose request is rejected before request handling.
 #[expect(

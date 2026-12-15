@@ -19,14 +19,14 @@ use tokio_util::sync::CancellationToken;
 use crate::server::tls_resolve::RadixTree;
 
 use super::common::{
+    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, HttpServerConfig, NoCertResolver,
     emit_error, normalize_host_for_lookup, resolve_observability_sink,
-    resolve_root_observability_sink, ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions,
-    HttpServerConfig, NoCertResolver,
+    resolve_root_observability_sink,
 };
 use super::native_sockets::{
+    ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
     emit_connection_error_metric, handle_http1_connection, handle_http1_connection_zerocopy,
-    handle_http2_connection, record_handshake_success, report_handshake_failure, ConnectionAddr,
-    HandshakeFailure, HttpConnection, NegotiatedTls, DEFAULT_SOCKET_BACKLOG,
+    handle_http2_connection, record_handshake_success, report_handshake_failure,
 };
 
 #[derive(Clone, Debug)]
@@ -523,10 +523,10 @@ pub(super) fn resolve_unix_listener_options(
         }
 
         let mut path = PathBuf::from(raw);
-        if !path.is_absolute() {
-            if let Ok(new_path) = path.canonicalize() {
-                path = new_path;
-            }
+        if !path.is_absolute()
+            && let Ok(new_path) = path.canonicalize()
+        {
+            path = new_path;
         }
 
         // Length check (sun_path max ~108)
@@ -644,10 +644,10 @@ fn build_unix_listener(
             }
         }
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
 
     // Use socket2 to allow backlog customization
@@ -667,10 +667,10 @@ fn build_unix_listener(
         perms.set_mode(mode);
         std::fs::set_permissions(path, perms)?;
     }
-    if options.owner.is_some() || options.group.is_some() {
-        if let Err(e) = apply_ownership(path, options.owner.as_deref(), options.group.as_deref()) {
-            log_warn!("Failed to chown {}: {}", path.display(), e);
-        }
+    if (options.owner.is_some() || options.group.is_some())
+        && let Err(e) = apply_ownership(path, options.owner.as_deref(), options.group.as_deref())
+    {
+        log_warn!("Failed to chown {}: {}", path.display(), e);
     }
     Ok(std_listener)
 }

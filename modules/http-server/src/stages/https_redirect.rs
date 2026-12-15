@@ -102,15 +102,14 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             return Ok(true);
         }
 
-        if let Some(req) = ctx.req.as_ref() {
-            if req
+        if let Some(req) = ctx.req.as_ref()
+            && req
                 .headers()
                 .get("x-forwarded-proto")
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("https"))
-            {
-                return Ok(true);
-            }
+        {
+            return Ok(true);
         }
 
         // Check per-host configuration: `https_redirect false` disables the redirect

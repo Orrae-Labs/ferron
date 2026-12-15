@@ -10,12 +10,12 @@ use http::{HeaderMap, HeaderValue, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::util::error_pages::generate_default_error_page;
 
-use super::{ResponseBody, LOG_TARGET};
+use super::{LOG_TARGET, ResponseBody};
 
 static ERROR_PIPELINE_SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -50,23 +50,21 @@ pub(super) fn normalize_http2_http3_request(request: &mut HttpRequest) {
             cookie_normalized.push_str(cookie);
         }
     }
-    if cookie_set {
-        if let Ok(cookie_value) = HeaderValue::from_bytes(cookie_normalized.as_bytes()) {
-            headers.insert(http::header::COOKIE, cookie_value);
-        }
+    if cookie_set && let Ok(cookie_value) = HeaderValue::from_bytes(cookie_normalized.as_bytes()) {
+        headers.insert(http::header::COOKIE, cookie_value);
     }
 
     // HTTP/2 and HTTP/3 extended CONNECT would be converted to HTTP/1.x Upgrade as well
     let ext_connect_protocol = request.extensions().get::<zincio_http::Protocol>().cloned();
-    if let Some(proto) = ext_connect_protocol.and_then(|p| HeaderValue::from_str(p.as_str()).ok()) {
-        if request.method() == http::Method::CONNECT {
-            request.headers_mut().insert(
-                http::header::CONNECTION,
-                HeaderValue::from_static("upgrade"),
-            );
-            request.headers_mut().insert(http::header::UPGRADE, proto);
-            *request.method_mut() = http::Method::GET; // HTTP/1.x upgrades would be GET...
-        }
+    if let Some(proto) = ext_connect_protocol.and_then(|p| HeaderValue::from_str(p.as_str()).ok())
+        && request.method() == http::Method::CONNECT
+    {
+        request.headers_mut().insert(
+            http::header::CONNECTION,
+            HeaderValue::from_static("upgrade"),
+        );
+        request.headers_mut().insert(http::header::UPGRADE, proto);
+        *request.method_mut() = http::Method::GET; // HTTP/1.x upgrades would be GET...
     }
 }
 
@@ -327,8 +325,8 @@ pub(super) async fn execute_error_pipeline(
 
 #[inline]
 pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: Option<u16>) {
-    if let Some(http3_alt_port) = http3_alt_port {
-        if let Ok(header_value) = headers.get(http::header::ALT_SVC).map_or_else(
+    if let Some(http3_alt_port) = http3_alt_port
+        && let Ok(header_value) = headers.get(http::header::ALT_SVC).map_or_else(
             || {
                 HeaderValue::from_bytes(
                     format!("h3=\":{http3_alt_port}\", h3-29=\":{http3_alt_port}\"").as_bytes(),
@@ -357,9 +355,9 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, http3_alt_port: 
                     }
                 }
             },
-        ) {
-            headers.insert(http::header::ALT_SVC, header_value);
-        }
+        )
+    {
+        headers.insert(http::header::ALT_SVC, header_value);
     }
 }
 

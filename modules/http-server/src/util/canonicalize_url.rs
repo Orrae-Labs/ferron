@@ -102,11 +102,7 @@ const fn is_unreserved(b: u8) -> bool {
 /// `0`-`9` and `A`-`F` sort below `a`.
 #[inline]
 const fn up(h: u8) -> u8 {
-    if h >= b'a' {
-        h - 32
-    } else {
-        h
-    }
+    if h >= b'a' { h - 32 } else { h }
 }
 
 /// Pops the last segment from a `/`-joined buffer built by pushing

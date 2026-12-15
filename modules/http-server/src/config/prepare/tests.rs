@@ -169,10 +169,12 @@ fn test_location_directive_duplicate_merged() {
 
     let location_match = &result.matches[0];
     assert!(location_match.config.directives.contains_key("proxy_pass"));
-    assert!(location_match
-        .config
-        .directives
-        .contains_key("proxy_set_header"));
+    assert!(
+        location_match
+            .config
+            .directives
+            .contains_key("proxy_set_header")
+    );
 }
 
 #[test]
@@ -289,10 +291,12 @@ fn test_if_directive_undefined_matcher_error() {
     let result = prepare_host_block(block);
 
     assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("Undefined matcher"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Undefined matcher")
+    );
 }
 
 #[test]
@@ -462,14 +466,18 @@ fn test_handle_error_duplicate_merged() {
     let result = prepare_host_block(block).unwrap();
 
     assert_eq!(result.error_config.len(), 1);
-    assert!(result.error_config[0]
-        .config
-        .directives
-        .contains_key("return"));
-    assert!(result.error_config[0]
-        .config
-        .directives
-        .contains_key("add_header"));
+    assert!(
+        result.error_config[0]
+            .config
+            .directives
+            .contains_key("return")
+    );
+    assert!(
+        result.error_config[0]
+            .config
+            .directives
+            .contains_key("add_header")
+    );
 }
 
 #[test]
@@ -519,10 +527,12 @@ fn test_handle_error_missing_block_error() {
     let result = prepare_host_block(block);
 
     assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("Error directive must have a block"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Error directive must have a block")
+    );
 }
 
 #[test]
@@ -685,10 +695,12 @@ fn test_location_missing_children_error() {
     let result = prepare_host_block(block);
 
     assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("Location directive must have a block"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Location directive must have a block")
+    );
 }
 
 #[test]
@@ -720,8 +732,10 @@ fn test_if_not_missing_children_error() {
     let result = prepare_host_block(block);
 
     assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("`if_not` directive must have a block"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("`if_not` directive must have a block")
+    );
 }

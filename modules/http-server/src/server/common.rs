@@ -14,13 +14,13 @@ use ferron_observability::{
     ObservabilityContext,
 };
 use http::Request;
-use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::config::{HttpTraceSettings, ThreeStageResolver};
 use crate::handler::request_handler;
-use crate::server::tls_resolve::RadixTree;
 pub(super) use crate::server::HttpServerConfig;
+use crate::server::tls_resolve::RadixTree;
 
 const LOG_TARGET: &str = "ferron-http-server";
 type ResponseBody = UnsyncBoxBody<bytes::Bytes, io::Error>;
@@ -171,10 +171,10 @@ fn initialize_sinks_from_providers(
             sink: None,
             control_plane_metadata: control_plane_metadata.clone(),
         };
-        if matches!(provider.execute(&mut ctx), Ok(())) {
-            if let Some(sink) = ctx.sink {
-                sinks.push(sink);
-            }
+        if matches!(provider.execute(&mut ctx), Ok(()))
+            && let Some(sink) = ctx.sink
+        {
+            sinks.push(sink);
         }
     }
     sinks
@@ -236,10 +236,10 @@ pub(super) fn resolve_host_control_plane_metadata(
     {
         return Some(metadata);
     }
-    if let Some(root_entries) = observability_resolver.root_data() {
-        if let Some((_, _, metadata, _)) = root_entries.first() {
-            return metadata.clone();
-        }
+    if let Some(root_entries) = observability_resolver.root_data()
+        && let Some((_, _, metadata, _)) = root_entries.first()
+    {
+        return metadata.clone();
     }
     None
 }
@@ -265,10 +265,10 @@ pub(super) fn resolve_host_control_plane_span_links(
     {
         return Some(span_links);
     }
-    if let Some(root_entries) = observability_resolver.root_data() {
-        if let Some((_, _, _, span_links)) = root_entries.first() {
-            return span_links.clone();
-        }
+    if let Some(root_entries) = observability_resolver.root_data()
+        && let Some((_, _, _, span_links)) = root_entries.first()
+    {
+        return span_links.clone();
     }
     None
 }

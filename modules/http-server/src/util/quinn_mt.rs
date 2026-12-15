@@ -296,12 +296,11 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
                         // lets us copy from `src` into `keep` without aliasing
                         // the same mutable borrow of `bufs`.
                         if keep != src {
-                            if let Some((left, right)) = bufs.split_at_mut_checked(src) {
-                                if let (Some(dst), Some(src_buf)) =
+                            if let Some((left, right)) = bufs.split_at_mut_checked(src)
+                                && let (Some(dst), Some(src_buf)) =
                                     (left.get_mut(keep), right.first())
-                                {
-                                    copy_prefix(dst, src_buf.get(..len).unwrap_or_default());
-                                }
+                            {
+                                copy_prefix(dst, src_buf.get(..len).unwrap_or_default());
                             }
                             if let Some(slot) = meta.get_mut(keep) {
                                 *slot = src_meta;

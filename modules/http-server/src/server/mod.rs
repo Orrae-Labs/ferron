@@ -28,13 +28,13 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use ferron_core::Module;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationHostFilters,
     ServerConfigurationValue,
 };
 use ferron_core::pipeline::Pipeline;
 use ferron_core::runtime::Runtime;
-use ferron_core::Module;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_observability::sampler::TraceSamplingConfig;
 use ferron_observability::{ObservabilityConfigExtractor, ObservabilityContext};
@@ -43,7 +43,7 @@ use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    prepare_host_config, resolve_trace_settings, HttpTraceSettings, ThreeStageResolver,
+    HttpTraceSettings, ThreeStageResolver, prepare_host_config, resolve_trace_settings,
 };
 use crate::server::quic::{QuicTlsResolver, QuicTlsSniResolvers};
 use crate::server::tls_resolve::{RadixTree, TlsResolverRadixTree};
@@ -313,14 +313,14 @@ fn resolve_http_u32_in_range(
     let parsed = u32::try_from(size)
         .map_err(|_| anyhow::anyhow!("http.{directive} must be a non-negative integer"))?;
 
-    if let Some(range) = valid_range {
-        if !range.contains(&parsed) {
-            anyhow::bail!(
-                "http.{directive} must be between {} and {}",
-                range.start(),
-                range.end()
-            );
-        }
+    if let Some(range) = valid_range
+        && !range.contains(&parsed)
+    {
+        anyhow::bail!(
+            "http.{directive} must be between {} and {}",
+            range.start(),
+            range.end()
+        );
     }
 
     Ok(Some(parsed))

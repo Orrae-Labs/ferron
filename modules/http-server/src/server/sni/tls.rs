@@ -52,10 +52,10 @@ impl ResolvesServerCert for CustomSniResolver {
         let hostname = client_hello
             .server_name()
             .map(|hn| hn.strip_suffix('.').unwrap_or(hn));
-        if let Some(hostname) = hostname {
-            if let Some(resolver) = self.resolvers.get(hostname).cloned() {
-                return resolver.resolve(client_hello);
-            }
+        if let Some(hostname) = hostname
+            && let Some(resolver) = self.resolvers.get(hostname).cloned()
+        {
+            return resolver.resolve(client_hello);
         }
         self.fallback_resolver
             .as_ref()

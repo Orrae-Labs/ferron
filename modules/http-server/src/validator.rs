@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use cidr::IpCidr;
 use ferron_core::config::validator::{
-    entry_span, first_entry_span, validate_scoped_block, ConfigurationValidationError,
-    ConfigurationValidatorContext,
+    ConfigurationValidationError, ConfigurationValidatorContext, entry_span, first_entry_span,
+    validate_scoped_block,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -162,13 +162,13 @@ fn validate_http_block(
         let mut sub = std::collections::HashSet::new();
 
         validate_nested!(http, used(sub), protocols, args(*) => [ServerConfigurationValue::String(_, _)]);
-        if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.first()) {
-            if let Err(e) = crate::server::resolve_http_protocols(Some(http)) {
-                return Err(
-                    ferron_core::config::validator::ConfigurationValidationError::from(e)
-                        .with_span(protocols.span.clone()),
-                );
-            }
+        if let Some(protocols) = http.directives.get("protocols").and_then(|p| p.first())
+            && let Err(e) = crate::server::resolve_http_protocols(Some(http))
+        {
+            return Err(
+                ferron_core::config::validator::ConfigurationValidationError::from(e)
+                    .with_span(protocols.span.clone()),
+            );
         }
 
         // OPTIONS * allowed methods
@@ -181,14 +181,12 @@ fn validate_http_block(
             .directives
             .get("options_allowed_methods")
             .and_then(|entries| entries.first())
+            && let Some(ServerConfigurationValue::String(value, span)) = entry.args.first()
+            && http::HeaderValue::from_str(value).is_err()
         {
-            if let Some(ServerConfigurationValue::String(value, span)) = entry.args.first() {
-                if http::HeaderValue::from_str(value).is_err() {
-                    return Err(ferron_core::config::validator::ConfigurationValidationError::from(
+            return Err(ferron_core::config::validator::ConfigurationValidationError::from(
                         "`options_allowed_methods` value is not a valid `Allow` header value; it must not contain control bytes or line breaks",
                     ).with_span(span.clone()));
-                }
-            }
         }
 
         // Timeout
@@ -394,13 +392,13 @@ fn validate_subblocks(
                         .with_span(entry_span(if_block)),
                 );
             }
-            if let Some(matcher) = if_block.get_value().and_then(|v| v.as_str()) {
-                if !config.matchers.contains_key(matcher) {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Undefined matcher '{matcher}' for `if` block"
-                    ))
-                    .with_span(entry_span(if_block)));
-                }
+            if let Some(matcher) = if_block.get_value().and_then(|v| v.as_str())
+                && !config.matchers.contains_key(matcher)
+            {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Undefined matcher '{matcher}' for `if` block"
+                ))
+                .with_span(entry_span(if_block)));
             }
         }
     }
@@ -418,13 +416,13 @@ fn validate_subblocks(
                 )
                 .with_span(entry_span(if_not_block)));
             }
-            if let Some(matcher) = if_not_block.get_value().and_then(|v| v.as_str()) {
-                if !config.matchers.contains_key(matcher) {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Undefined matcher '{matcher}' for `if_not` block"
-                    ))
-                    .with_span(entry_span(if_not_block)));
-                }
+            if let Some(matcher) = if_not_block.get_value().and_then(|v| v.as_str())
+                && !config.matchers.contains_key(matcher)
+            {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Undefined matcher '{matcher}' for `if_not` block"
+                ))
+                .with_span(entry_span(if_not_block)));
             }
         }
     }
@@ -550,15 +548,14 @@ fn add_http_only_best_practice_diagnostics(
         return;
     }
 
-    if let Some(scope) = &ctx.scope {
-        if let Some(hostname) = extract_hostname_from_scope(scope) {
-            if !is_localhost_hostname(&hostname) {
-                ctx.add_best_practice_violation(
+    if let Some(scope) = &ctx.scope
+        && let Some(hostname) = extract_hostname_from_scope(scope)
+        && !is_localhost_hostname(&hostname)
+    {
+        ctx.add_best_practice_violation(
                     "HTTP-only deployment detected. Ensure TLS termination is performed by an upstream proxy or load balancer.",
                     config.span.clone(),
                 );
-            }
-        }
     }
 }
 

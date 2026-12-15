@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol};
 
 use super::common::{
+    HttpConnectionOptions, HttpServerConfig, RequestHandlerFuture, RequestHandlerState,
     build_request_handler, emit_error, resolve_host_control_plane_metadata,
-    resolve_host_control_plane_span_links, HttpConnectionOptions, HttpServerConfig,
-    RequestHandlerFuture, RequestHandlerState,
+    resolve_host_control_plane_span_links,
 };
 
 // Backlog size of -1 is supported on macOS, *BSD and Windows (Winsock)
@@ -172,15 +172,15 @@ pub(super) fn report_handshake_failure(
     resolver: &dyn ferron_tls::TlsResolver,
 ) {
     let lowercase_error = error.to_string().to_lowercase();
-    if lowercase_error.contains("resolve") || lowercase_error.contains("resolution") {
-        if let Some(possible_cause) = resolver.get_tls_background_error() {
-            failure.message.push_str("\nPossible cause: ");
-            failure.message.push_str(&possible_cause);
-            failure.attrs.push((
-                "ferron.error.possible_cause",
-                LogAttributeValue::String(possible_cause),
-            ));
-        }
+    if (lowercase_error.contains("resolve") || lowercase_error.contains("resolution"))
+        && let Some(possible_cause) = resolver.get_tls_background_error()
+    {
+        failure.message.push_str("\nPossible cause: ");
+        failure.message.push_str(&possible_cause);
+        failure.attrs.push((
+            "ferron.error.possible_cause",
+            LogAttributeValue::String(possible_cause),
+        ));
     }
     let observability = failure.observability;
     emit_error(observability, failure.message, failure.attrs);

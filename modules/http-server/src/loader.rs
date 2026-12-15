@@ -85,23 +85,23 @@ fn expand_default_ports(
     }
 
     // HTTP listener gets all hosts (including localhost), only if default HTTP port is enabled
-    if let Some(http_port) = default_port {
-        if !plain_hosts.is_empty() {
-            let mut http_config = port_config.clone();
-            http_config.port = Some(http_port);
-            http_config.hosts = plain_hosts;
-            expanded.push(http_config);
-        }
+    if let Some(http_port) = default_port
+        && !plain_hosts.is_empty()
+    {
+        let mut http_config = port_config.clone();
+        http_config.port = Some(http_port);
+        http_config.hosts = plain_hosts;
+        expanded.push(http_config);
     }
 
     // HTTPS listener only gets non-localhost hosts, only if default HTTPS port is enabled
-    if let Some(https_port) = default_https {
-        if !tls_hosts.is_empty() {
-            let mut https_config = port_config.clone();
-            https_config.port = Some(https_port);
-            https_config.hosts = tls_hosts;
-            expanded.push(https_config);
-        }
+    if let Some(https_port) = default_https
+        && !tls_hosts.is_empty()
+    {
+        let mut https_config = port_config.clone();
+        https_config.port = Some(https_port);
+        https_config.hosts = tls_hosts;
+        expanded.push(https_config);
     }
 
     // Warn if neither default is enabled and no explicit port was set
@@ -417,9 +417,33 @@ fn reg(
 
 fn register_http_server_base_directives(registry: &mut DirectiveRegistry) {
     let d = DirectiveSubblock::default();
-    reg(registry, "default_http_port", "default_http_port <port>", "This directive specifies the default HTTP port when no port is specified in a host block. Must be a positive integer <= 65535, or false to disable the default HTTP listener entirely. Default: 80", true, None, d);
-    reg(registry, "default_https_port", "default_https_port <port>", "This directive specifies the default HTTPS port used for HTTP-to-HTTPS redirects and URL generation. Must be a positive integer <= 65535, or false to disable. Default: 443", true, None, d);
-    reg(registry, "tls", "tls [bool] | tls <cert> <key> | tls { ... }", "This directive configures TLS for the host. Accepts a boolean to disable, cert and key paths as a shorthand for the manual provider, or a block with provider-specific configuration.", false, Some(DirectiveSubblock::custom("tls")), d);
+    reg(
+        registry,
+        "default_http_port",
+        "default_http_port <port>",
+        "This directive specifies the default HTTP port when no port is specified in a host block. Must be a positive integer <= 65535, or false to disable the default HTTP listener entirely. Default: 80",
+        true,
+        None,
+        d,
+    );
+    reg(
+        registry,
+        "default_https_port",
+        "default_https_port <port>",
+        "This directive specifies the default HTTPS port used for HTTP-to-HTTPS redirects and URL generation. Must be a positive integer <= 65535, or false to disable. Default: 443",
+        true,
+        None,
+        d,
+    );
+    reg(
+        registry,
+        "tls",
+        "tls [bool] | tls <cert> <key> | tls { ... }",
+        "This directive configures TLS for the host. Accepts a boolean to disable, cert and key paths as a shorthand for the manual provider, or a block with provider-specific configuration.",
+        false,
+        Some(DirectiveSubblock::custom("tls")),
+        d,
+    );
     reg(
         registry,
         "root",
@@ -438,7 +462,15 @@ fn register_http_server_base_directives(registry: &mut DirectiveRegistry) {
         None,
         d,
     );
-    reg(registry, "admin_email", "admin_email <email>", "This directive specifies the server administrator's email address. Used in built-in error responses. Interpolation is supported.", false, None, d);
+    reg(
+        registry,
+        "admin_email",
+        "admin_email <email>",
+        "This directive specifies the server administrator's email address. Used in built-in error responses. Interpolation is supported.",
+        false,
+        None,
+        d,
+    );
     reg(
         registry,
         "index",
@@ -448,15 +480,55 @@ fn register_http_server_base_directives(registry: &mut DirectiveRegistry) {
         None,
         d,
     );
-    reg(registry, "trailing_slash_redirect", "trailing_slash_redirect [bool]", "This directive specifies whether requests for directories without a trailing slash are redirected to include one.", false, None, d);
-    reg(registry, "https_redirect", "https_redirect [bool]", "This directive specifies whether automatic HTTP-to-HTTPS redirects are enabled. Uses 308 Permanent Redirect. Default: true (when TLS is enabled)", false, None, d);
-    reg(registry, "client_ip_from_header", "client_ip_from_header <header> { trusted_proxy ... }", "This directive specifies the header to read the client IP from. Supported values: x-forwarded-for, forwarded.", false, Some(DirectiveSubblock::custom("client_ip")), d);
+    reg(
+        registry,
+        "trailing_slash_redirect",
+        "trailing_slash_redirect [bool]",
+        "This directive specifies whether requests for directories without a trailing slash are redirected to include one.",
+        false,
+        None,
+        d,
+    );
+    reg(
+        registry,
+        "https_redirect",
+        "https_redirect [bool]",
+        "This directive specifies whether automatic HTTP-to-HTTPS redirects are enabled. Uses 308 Permanent Redirect. Default: true (when TLS is enabled)",
+        false,
+        None,
+        d,
+    );
+    reg(
+        registry,
+        "client_ip_from_header",
+        "client_ip_from_header <header> { trusted_proxy ... }",
+        "This directive specifies the header to read the client IP from. Supported values: x-forwarded-for, forwarded.",
+        false,
+        Some(DirectiveSubblock::custom("client_ip")),
+        d,
+    );
 }
 
 fn register_http_server_conditional_directives(registry: &mut DirectiveRegistry) {
     let d = DirectiveSubblock::default();
-    reg(registry, "if", "if <condition> { ... }", "This directive defines a conditional block that is evaluated when the given condition matches.", false, Some(d), d);
-    reg(registry, "if_not", "if_not <condition> { ... }", "This directive defines a conditional block that is evaluated when the given condition does not match.", false, Some(d), d);
+    reg(
+        registry,
+        "if",
+        "if <condition> { ... }",
+        "This directive defines a conditional block that is evaluated when the given condition matches.",
+        false,
+        Some(d),
+        d,
+    );
+    reg(
+        registry,
+        "if_not",
+        "if_not <condition> { ... }",
+        "This directive defines a conditional block that is evaluated when the given condition does not match.",
+        false,
+        Some(d),
+        d,
+    );
     reg(
         registry,
         "location",
@@ -488,12 +560,60 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         Some(http),
         DirectiveSubblock::default(),
     );
-    reg(registry, "protocols", "protocols <name>...", "This directive specifies the enabled HTTP protocols. Supported values: h1 (HTTP/1.1), h2 (HTTP/2), h3 (HTTP/3). Default: h1 h2 h3", false, None, http);
-    reg(registry, "options_allowed_methods", "options_allowed_methods <methods>", "This directive specifies the HTTP methods advertised in the Allow header for OPTIONS * requests. Default: GET, HEAD, POST, OPTIONS", false, None, http);
-    reg(registry, "timeout", "timeout <duration>", "This directive specifies the pipeline execution timeout. Accepts a duration string (e.g. 30m, 90s), a number in seconds, or false to disable. Default: 5m", false, None, http);
-    reg(registry, "url_sanitize", "url_sanitize [bool]", "This directive specifies whether URL path sanitization is enabled. When enabled, dangerous sequences such as path traversal attempts, null bytes, and invalid percent-encodings are removed or normalized. Default: enabled", true, Some(http), http);
-    reg(registry, "url_reject_backslash", "url_reject_backslash [bool]", "This directive specifies whether URLs containing backslashes are rejected. When enabled, requests with literal \\ or percent-encoded backslashes in the path are rejected with 400. Default: enabled", true, Some(http), http);
-    reg(registry, "h1_enable_early_hints", "h1_enable_early_hints [bool]", "This directive specifies whether HTTP/1.1 early hints (103 Early Hints) support is enabled. Default: disabled", false, None, http);
+    reg(
+        registry,
+        "protocols",
+        "protocols <name>...",
+        "This directive specifies the enabled HTTP protocols. Supported values: h1 (HTTP/1.1), h2 (HTTP/2), h3 (HTTP/3). Default: h1 h2 h3",
+        false,
+        None,
+        http,
+    );
+    reg(
+        registry,
+        "options_allowed_methods",
+        "options_allowed_methods <methods>",
+        "This directive specifies the HTTP methods advertised in the Allow header for OPTIONS * requests. Default: GET, HEAD, POST, OPTIONS",
+        false,
+        None,
+        http,
+    );
+    reg(
+        registry,
+        "timeout",
+        "timeout <duration>",
+        "This directive specifies the pipeline execution timeout. Accepts a duration string (e.g. 30m, 90s), a number in seconds, or false to disable. Default: 5m",
+        false,
+        None,
+        http,
+    );
+    reg(
+        registry,
+        "url_sanitize",
+        "url_sanitize [bool]",
+        "This directive specifies whether URL path sanitization is enabled. When enabled, dangerous sequences such as path traversal attempts, null bytes, and invalid percent-encodings are removed or normalized. Default: enabled",
+        true,
+        Some(http),
+        http,
+    );
+    reg(
+        registry,
+        "url_reject_backslash",
+        "url_reject_backslash [bool]",
+        "This directive specifies whether URLs containing backslashes are rejected. When enabled, requests with literal \\ or percent-encoded backslashes in the path are rejected with 400. Default: enabled",
+        true,
+        Some(http),
+        http,
+    );
+    reg(
+        registry,
+        "h1_enable_early_hints",
+        "h1_enable_early_hints [bool]",
+        "This directive specifies whether HTTP/1.1 early hints (103 Early Hints) support is enabled. Default: disabled",
+        false,
+        None,
+        http,
+    );
     reg(
         registry,
         "early_hints",
@@ -503,6 +623,31 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         Some(http),
         http,
     );
+    register_http_server_h2_h3_directives(registry, http);
+    reg(
+        registry,
+        "protocol_proxy",
+        "protocol_proxy [bool]",
+        "This directive specifies whether PROXY protocol v1/v2 parsing is enabled for incoming TCP connections. When enabled, Ferron reads the PROXY protocol header before processing the HTTP request. Read from the global `http` block or from a host block without a hostname. Default: disabled",
+        false,
+        None,
+        http,
+    );
+    reg(
+        registry,
+        "trusted_proxy",
+        "trusted_proxy <ip-or-cidr>...",
+        "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers. Repeatable — each occurrence adds one entry.",
+        false,
+        None,
+        DirectiveSubblock::custom("client_ip"),
+    );
+}
+
+fn register_http_server_h2_h3_directives(
+    registry: &mut DirectiveRegistry,
+    http: DirectiveSubblock,
+) {
     reg(
         registry,
         "h2_initial_window_size",
@@ -539,7 +684,15 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         None,
         http,
     );
-    reg(registry, "h2_enable_connect_protocol", "h2_enable_connect_protocol [bool]", "This directive specifies whether the HTTP/2 extended CONNECT protocol is enabled. Default: disabled", false, None, http);
+    reg(
+        registry,
+        "h2_enable_connect_protocol",
+        "h2_enable_connect_protocol [bool]",
+        "This directive specifies whether the HTTP/2 extended CONNECT protocol is enabled. Default: disabled",
+        false,
+        None,
+        http,
+    );
     reg(
         registry,
         "h3_qpack_max_table_capacity",
@@ -567,9 +720,15 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         None,
         http,
     );
-    reg(registry, "h3_enable_connect_protocol", "h3_enable_connect_protocol [bool]", "This directive specifies whether the HTTP/3 extended CONNECT protocol is enabled. Default: disabled", false, None, http);
-    reg(registry, "protocol_proxy", "protocol_proxy [bool]", "This directive specifies whether PROXY protocol v1/v2 parsing is enabled for incoming TCP connections. When enabled, Ferron reads the PROXY protocol header before processing the HTTP request. Read from the global `http` block or from a host block without a hostname. Default: disabled", false, None, http);
-    reg(registry, "trusted_proxy", "trusted_proxy <ip-or-cidr>...", "This directive specifies trusted reverse-proxy IPs or CIDR ranges allowed to supply forwarded client IP headers. Repeatable — each occurrence adds one entry.", false, None, DirectiveSubblock::custom("client_ip"));
+    reg(
+        registry,
+        "h3_enable_connect_protocol",
+        "h3_enable_connect_protocol [bool]",
+        "This directive specifies whether the HTTP/3 extended CONNECT protocol is enabled. Default: disabled",
+        false,
+        None,
+        http,
+    );
 }
 
 fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
@@ -592,8 +751,24 @@ fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {
         None,
         DirectiveSubblock::custom("http"),
     );
-    reg(registry, "generate", "generate [bool]", "This directive specifies whether trace IDs are generated for requests that do not carry a W3C traceparent header. Default: enabled", false, None, trace);
-    reg(registry, "trust_request", "trust_request [bool]", "This directive specifies whether the incoming W3C traceparent header is trusted and propagated through the pipeline.", false, None, trace);
+    reg(
+        registry,
+        "generate",
+        "generate [bool]",
+        "This directive specifies whether trace IDs are generated for requests that do not carry a W3C traceparent header. Default: enabled",
+        false,
+        None,
+        trace,
+    );
+    reg(
+        registry,
+        "trust_request",
+        "trust_request [bool]",
+        "This directive specifies whether the incoming W3C traceparent header is trusted and propagated through the pipeline.",
+        false,
+        None,
+        trace,
+    );
 }
 
 #[cfg(test)]
