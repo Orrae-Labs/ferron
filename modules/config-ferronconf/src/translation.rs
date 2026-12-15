@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::Context;
-use ferron_core::config::adapter::ConfigurationAdapterError;
+use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
 use ferron_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
@@ -176,7 +175,7 @@ impl From<HostLabel> for ServerConfigurationHostFilters {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn load_configuration(path: &Path) -> Result<LoadedSource, ConfigurationAdapterError> {
+pub(crate) fn load_configuration(path: &Path) -> Result<LoadedSource, TranslationError> {
     let mut loader = SourceLoader::default();
     let statements = loader.load(path)?;
     Ok(LoadedSource {
@@ -202,9 +201,10 @@ struct SourceLoader {
 }
 
 impl SourceLoader {
-    fn load(&mut self, path: &Path) -> Result<Vec<SourceStatement>, ConfigurationAdapterError> {
-        let path = fs::canonicalize(path).with_context(|| {
-            format!("Failed to resolve configuration file '{}'", path.display())
+    fn load(&mut self, path: &Path) -> Result<Vec<SourceStatement>, TranslationError> {
+        let path = fs::canonicalize(path).map_err(|source| TranslationError::ResolveFile {
+            path: path.to_path_buf(),
+            source,
         })?;
 
         if let Some(existing) = self
@@ -212,37 +212,23 @@ impl SourceLoader {
             .iter()
             .position(|included| included == &path)
         {
-            let mut cycle = self
-                .include_stack
-                .iter()
-                .skip(existing)
-                .map(|entry| entry.display().to_string())
-                .collect::<Vec<_>>();
-            cycle.push(path.display().to_string());
-            Err(anyhow::anyhow!(
-                "Include cycle detected: {}",
-                cycle.join(" -> ")
-            ))?;
+            let mut chain = self.include_stack.split_off(existing);
+            chain.push(path);
+            return Err(TranslationError::IncludeCycle { chain });
         }
 
         if !self.loaded_files.iter().any(|loaded| loaded == &path) {
             self.loaded_files.push(path.clone());
         }
 
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read configuration file '{}'", path.display()))?;
-        let config = Config::from_str(&source).map_err(|e| ConfigurationAdapterError {
-            inner: anyhow::anyhow!(
-                "Failed to parse configuration file '{}': {e}",
-                path.display()
-            )
-            .into_boxed_dyn_error(),
-            span: Some(ServerConfigurationSpan {
-                line: e.span.line,
-                column: e.span.column,
-                file: Some(path.display().to_string()),
-            }),
-        })?;
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(source) => return Err(TranslationError::ReadFile { path, source }),
+        };
+        let config = match Config::from_str(&text) {
+            Ok(config) => config,
+            Err(source) => return Err(TranslationError::Parse { path, source }),
+        };
 
         self.include_stack.push(path.clone());
 
@@ -259,18 +245,20 @@ impl SourceLoader {
                             .to_string_lossy()
                             .to_string();
                     }
-                    let mut include_paths = glob::glob(&include_glob)
-                        .map_err(|e| {
-                            anyhow::anyhow!(
-                                "Failed to expand top-level include path \"{include_glob}\": {e}"
-                            )
-                        })?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|e| {
-                            anyhow::anyhow!(
-                                "Failed to expand top-level include path \"{include_glob}\": {e}"
-                            )
-                        })?;
+                    let mut include_paths = match glob::glob(&include_glob) {
+                        Ok(paths) => paths,
+                        Err(source) => {
+                            return Err(TranslationError::IncludePattern {
+                                pattern: include_glob,
+                                source,
+                            });
+                        }
+                    }
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|source| TranslationError::IncludeEntry {
+                        pattern: include_glob,
+                        source,
+                    })?;
                     include_paths.sort_unstable();
                     for include_pathbuf in include_paths {
                         statements.extend(self.load(include_pathbuf.as_path())?);
@@ -300,15 +288,17 @@ impl SourceLoader {
     }
 }
 
-fn extract_top_level_include_path(directive: &Directive, file: &Path) -> anyhow::Result<String> {
+fn extract_top_level_include_path(
+    directive: &Directive,
+    file: &Path,
+) -> Result<String, TranslationError> {
     let [include_path] = directive.args.as_slice() else {
-        anyhow::bail!(
-            "Top-level include directives require exactly one string argument ({})",
-            format_source_location(file, directive.span.line, directive.span.column)
-        );
+        return Err(TranslationError::IncludeArgumentCount {
+            at: position(file, directive.span.line, directive.span.column),
+        });
     };
 
-    value_to_plain_string(include_path, file, "Top-level include directives")
+    value_to_plain_string(include_path, file, PlainStringUse::TopLevelInclude)
 }
 
 #[expect(
@@ -317,7 +307,7 @@ fn extract_top_level_include_path(directive: &Directive, file: &Path) -> anyhow:
 )]
 pub(crate) fn translate_configuration(
     statements: &[SourceStatement],
-) -> anyhow::Result<ServerConfiguration> {
+) -> Result<ServerConfiguration, TranslationError> {
     let top_scope = TranslationScope {
         definitions: collect_top_level_scope(statements)?,
         parent: None,
@@ -363,10 +353,9 @@ pub(crate) fn translate_configuration(
 
     let global = global.into_block();
     if global.get_flag("strict_hosts") && !hosts.cross_file_duplicates.is_empty() {
-        anyhow::bail!(
-            "{} (`strict_hosts` is enabled)",
-            hosts.cross_file_duplicates.join("; ")
-        );
+        return Err(TranslationError::HostsInSeveralFiles {
+            duplicates: hosts.cross_file_duplicates,
+        });
     }
 
     Ok(ServerConfiguration {
@@ -380,7 +369,7 @@ pub(crate) fn translate_configuration(
 #[derive(Default)]
 struct HostCollector<'a> {
     hosts: BTreeMap<HostMergeKey, HostEntry<'a>>,
-    cross_file_duplicates: Vec<String>,
+    cross_file_duplicates: Vec<CrossFileHost>,
 }
 
 struct HostEntry<'a> {
@@ -394,6 +383,12 @@ struct SourceLocation<'a> {
     file: &'a Path,
     line: usize,
     column: usize,
+}
+
+impl SourceLocation<'_> {
+    fn to_position(self) -> SourcePosition {
+        position(self.file, self.line, self.column)
+    }
 }
 
 impl<'a> HostCollector<'a> {
@@ -439,12 +434,11 @@ impl<'a> HostCollector<'a> {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 let first = entry.get().origin;
                 if first.file != origin.file {
-                    self.cross_file_duplicates.push(format!(
-                        "Host '{}' is defined in more than one file: first in {}, again in {}",
-                        describe_host_key(entry.key()),
-                        format_source_location(first.file, first.line, first.column),
-                        format_source_location(origin.file, origin.line, origin.column)
-                    ));
+                    self.cross_file_duplicates.push(CrossFileHost {
+                        host: describe_host_key(entry.key()),
+                        first: first.to_position(),
+                        again: origin.to_position(),
+                    });
                 }
                 entry.get_mut().block.merge(block);
             }
@@ -481,7 +475,9 @@ fn group_hosts_by_port(
         .collect::<BTreeMap<_, _>>()
 }
 
-fn collect_top_level_scope(statements: &[SourceStatement]) -> anyhow::Result<ScopeDefinitions<'_>> {
+fn collect_top_level_scope(
+    statements: &[SourceStatement],
+) -> Result<ScopeDefinitions<'_>, TranslationError> {
     let mut scope = ScopeDefinitions::default();
 
     for statement in statements {
@@ -495,7 +491,7 @@ fn collect_global_scope_from_statement<'a>(
     statement: &'a Statement,
     file: &'a Path,
     scope: &mut ScopeDefinitions<'a>,
-) -> anyhow::Result<()> {
+) -> Result<(), TranslationError> {
     match statement {
         Statement::MatchBlock(match_block) => register_matcher(scope, match_block, file)?,
         Statement::SnippetBlock(snippet_block) => register_snippet(scope, snippet_block, file)?,
@@ -513,7 +509,7 @@ fn collect_global_scope_from_statement<'a>(
 fn collect_block_scope<'a>(
     statements: &'a [Statement],
     file: &'a Path,
-) -> anyhow::Result<ScopeDefinitions<'a>> {
+) -> Result<ScopeDefinitions<'a>, TranslationError> {
     let mut scope = ScopeDefinitions::default();
 
     for statement in statements {
@@ -536,18 +532,17 @@ fn register_matcher(
     scope: &mut ScopeDefinitions<'_>,
     match_block: &MatchBlock,
     file: &Path,
-) -> anyhow::Result<()> {
+) -> Result<(), TranslationError> {
     let matcher = translate_match_block(match_block, file);
     if scope
         .matchers
         .insert(match_block.matcher.clone(), matcher)
         .is_some()
     {
-        anyhow::bail!(
-            "Duplicate matcher '{}' ({})",
-            match_block.matcher,
-            format_source_location(file, match_block.span.line, match_block.span.column)
-        );
+        return Err(TranslationError::DuplicateMatcher {
+            name: match_block.matcher.clone(),
+            at: position(file, match_block.span.line, match_block.span.column),
+        });
     }
 
     Ok(())
@@ -557,7 +552,7 @@ fn register_snippet<'a>(
     scope: &mut ScopeDefinitions<'a>,
     snippet_block: &'a SnippetBlock,
     file: &'a Path,
-) -> anyhow::Result<()> {
+) -> Result<(), TranslationError> {
     let snippet = SnippetDefinition {
         name: &snippet_block.name,
         block: &snippet_block.block,
@@ -569,11 +564,10 @@ fn register_snippet<'a>(
         .insert(&snippet_block.name, snippet)
         .is_some()
     {
-        anyhow::bail!(
-            "Duplicate snippet '{}' ({})",
-            snippet_block.name,
-            format_source_location(file, snippet_block.span.line, snippet_block.span.column)
-        );
+        return Err(TranslationError::DuplicateSnippet {
+            name: snippet_block.name.clone(),
+            at: position(file, snippet_block.span.line, snippet_block.span.column),
+        });
     }
 
     Ok(())
@@ -584,7 +578,7 @@ fn translate_block<'a>(
     file: &'a Path,
     inherited_scope: &TranslationScope<'_, 'a>,
     snippet_stack: &mut Vec<&'a str>,
-) -> anyhow::Result<ServerConfigurationBlock> {
+) -> Result<ServerConfigurationBlock, TranslationError> {
     let scope = TranslationScope {
         definitions: collect_block_scope(&block.statements, file)?,
         parent: Some(inherited_scope),
@@ -613,10 +607,9 @@ fn translate_block<'a>(
                 )?));
             }
             Statement::HostBlock(_) => {
-                anyhow::bail!(
-                    "Host blocks are only supported at the top level ({})",
-                    format_source_location(file, block.span.line, block.span.column)
-                );
+                return Err(TranslationError::NestedHostBlock {
+                    at: position(file, block.span.line, block.span.column),
+                });
             }
             Statement::MatchBlock(_) | Statement::SnippetBlock(_) | Statement::Comment(..) => {}
         }
@@ -631,12 +624,15 @@ fn merge_directive_into_block<'a>(
     scope: &TranslationScope<'_, 'a>,
     block: &mut MergedBlock,
     snippet_stack: &mut Vec<&'a str>,
-) -> anyhow::Result<()> {
+) -> Result<(), TranslationError> {
     if let Some(snippet) = resolve_snippet_directive(directive, scope, file)? {
         if snippet_stack.contains(&snippet.name) {
-            let mut cycle = snippet_stack.clone();
-            cycle.push(snippet.name);
-            anyhow::bail!("Snippet cycle detected: {}", cycle.join(" -> "));
+            let mut chain = snippet_stack
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>();
+            chain.push(snippet.name.to_string());
+            return Err(TranslationError::SnippetCycle { chain });
         }
 
         snippet_stack.push(snippet.name);
@@ -675,7 +671,7 @@ fn resolve_snippet_directive<'a>(
     directive: &Directive,
     scope: &TranslationScope<'_, 'a>,
     file: &Path,
-) -> anyhow::Result<Option<SnippetDefinition<'a>>> {
+) -> Result<Option<SnippetDefinition<'a>>, TranslationError> {
     if directive.block.is_some() {
         return Ok(None);
     }
@@ -688,7 +684,7 @@ fn resolve_snippet_directive<'a>(
         return Ok(None);
     };
 
-    let snippet_name = value_to_plain_string(snippet_arg, file, "Snippet references")?;
+    let snippet_name = value_to_plain_string(snippet_arg, file, PlainStringUse::SnippetReference)?;
 
     Ok(scope.snippet(&snippet_name))
 }
@@ -801,7 +797,11 @@ fn translate_string_part(part: &StringPart) -> ServerConfigurationInterpolatedSt
     }
 }
 
-fn value_to_plain_string(value: &Value, file: &Path, context: &str) -> anyhow::Result<String> {
+fn value_to_plain_string(
+    value: &Value,
+    file: &Path,
+    usage: PlainStringUse,
+) -> Result<String, TranslationError> {
     let plain = match value {
         Value::String(value, _) => Some(value.clone()),
         // An interpolated string is plain only when every part is a literal.
@@ -814,12 +814,9 @@ fn value_to_plain_string(value: &Value, file: &Path, context: &str) -> anyhow::R
             .collect::<Option<String>>(),
         Value::Integer(..) | Value::Float(..) | Value::Boolean(..) => None,
     };
-    plain.ok_or_else(|| {
-        anyhow::anyhow!(
-            "{} must use a plain string literal ({})",
-            context,
-            format_source_location(file, value.span().line, value.span().column)
-        )
+    plain.ok_or_else(|| TranslationError::NotPlainString {
+        usage,
+        at: position(file, value.span().line, value.span().column),
     })
 }
 
@@ -833,11 +830,10 @@ fn span_from(file: &Path, line: usize, column: usize) -> ServerConfigurationSpan
 }
 
 #[inline]
-fn format_source_location(file: &Path, line: usize, column: usize) -> String {
-    format!(
-        "file '{}' at line {}, column {}",
-        file.display(),
+fn position(file: &Path, line: usize, column: usize) -> SourcePosition {
+    SourcePosition {
+        file: file.to_path_buf(),
         line,
-        column
-    )
+        column,
+    }
 }

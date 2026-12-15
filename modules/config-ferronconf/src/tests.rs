@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
+use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
 use ferron_core::config::ServerConfigurationHostFilters;
 
 struct TestDir {
@@ -208,24 +209,70 @@ fn adapt_rejects_include_cycles() {
     let main = dir.write("main.conf", "include \"other.conf\"\n");
     dir.write("other.conf", "include \"main.conf\"\n");
 
-    let mut params = HashMap::new();
-    params.insert("file".to_string(), main.display().to_string());
+    let main = fs::canonicalize(main).expect("main.conf should resolve");
+    let other = fs::canonicalize(dir.path.join("other.conf")).expect("other.conf should resolve");
 
-    let result = FerronConfConfigurationAdapter::new().adapt(&params);
-    assert!(result.is_err(), "cyclic includes should fail");
-    let error = result.err().expect("result should contain an error");
+    let error = adapt_file_error(&main);
 
-    assert!(error.to_string().contains("Include cycle detected"));
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::IncludeCycle { chain } if *chain == [main.clone(), other.clone(), main.clone()]
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Include cycle detected: {} -> {} -> {}",
+            main.display(),
+            other.display(),
+            main.display()
+        )
+    );
+    assert!(error.span.is_none());
 }
 
-fn adapt_file_err(path: &Path) -> String {
+fn adapt_file_error(path: &Path) -> ConfigurationAdapterError {
     let mut params = HashMap::new();
     params.insert("file".to_string(), path.display().to_string());
 
     match FerronConfConfigurationAdapter::new().adapt(&params) {
         Ok(_) => panic!("configuration should fail to adapt"),
-        Err(error) => error.to_string(),
+        Err(error) => error,
     }
+}
+
+fn adapt_file_err(path: &Path) -> String {
+    adapt_file_error(path).to_string()
+}
+
+fn translation_error(error: &ConfigurationAdapterError) -> &TranslationError {
+    error
+        .inner
+        .downcast_ref::<TranslationError>()
+        .expect("error should be a translation error")
+}
+
+fn cross_file_hosts(error: &TranslationError) -> &[CrossFileHost] {
+    match error {
+        TranslationError::HostsInSeveralFiles { duplicates } => duplicates,
+        TranslationError::ResolveFile { .. }
+        | TranslationError::ReadFile { .. }
+        | TranslationError::Parse { .. }
+        | TranslationError::IncludeCycle { .. }
+        | TranslationError::IncludeArgumentCount { .. }
+        | TranslationError::IncludePattern { .. }
+        | TranslationError::IncludeEntry { .. }
+        | TranslationError::NotPlainString { .. }
+        | TranslationError::DuplicateMatcher { .. }
+        | TranslationError::DuplicateSnippet { .. }
+        | TranslationError::NestedHostBlock { .. }
+        | TranslationError::SnippetCycle { .. } => {
+            panic!("expected a cross-file host error, got: {error}")
+        }
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).expect("path should resolve")
 }
 
 /// Write a main config that includes `sites/*.ferron` plus two site files
@@ -276,14 +323,31 @@ fn adapt_strict_hosts_rejects_same_host_across_files() {
     let dir = TestDir::new();
     let main = write_two_sites_claiming_same_host(&dir, "{\n    strict_hosts\n}\n");
 
-    let error = adapt_file_err(&main);
+    let error = adapt_file_error(&main);
 
+    let duplicates = cross_file_hosts(translation_error(&error));
+    let [duplicate] = duplicates else {
+        panic!("expected one duplicate host, got: {duplicates:?}");
+    };
+    assert_eq!(duplicate.host, "http shop.example.com");
+    assert_eq!(
+        duplicate.first.file,
+        canonical(&dir.path.join("sites/org-a.ferron"))
+    );
+    assert_eq!(
+        duplicate.again.file,
+        canonical(&dir.path.join("sites/org-b.ferron"))
+    );
+
+    let error = error.to_string();
     assert!(
         error.contains("Host 'http shop.example.com' is defined in more than one file"),
         "unexpected error: {error}"
     );
-    assert!(error.contains("org-a.ferron"), "unexpected error: {error}");
-    assert!(error.contains("org-b.ferron"), "unexpected error: {error}");
+    assert!(
+        error.ends_with(" (`strict_hosts` is enabled)"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]
@@ -365,7 +429,15 @@ fn adapt_strict_hosts_rejects_wildcard_host_across_files() {
         "{\n    strict_hosts\n}\n*:8080 {\n    root /srv/a\n}\ninclude \"other.conf\"\n",
     );
 
-    let error = adapt_file_err(&main);
+    let error = adapt_file_error(&main);
+    let duplicates = cross_file_hosts(translation_error(&error));
+    let hosts = duplicates
+        .iter()
+        .map(|duplicate| duplicate.host.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(hosts, ["http *:8080"]);
+
+    let error = error.to_string();
     assert!(
         error.contains("Host 'http *:8080'"),
         "unexpected error: {error}"
@@ -462,4 +534,160 @@ outer.example.com {
         header_name_of("outer.example.com").as_deref(),
         Some("X-Outer")
     );
+}
+
+#[test]
+fn adapt_rejects_snippet_cycles() {
+    let dir = TestDir::new();
+    let main = dir.write(
+        "main.conf",
+        "snippet a {\n    use b\n}\nsnippet b {\n    use a\n}\nexample.com {\n    use a\n}\n",
+    );
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::SnippetCycle { chain } if *chain == ["a", "b", "a"]
+    );
+    assert_eq!(error.to_string(), "Snippet cycle detected: a -> b -> a");
+}
+
+#[test]
+fn adapt_rejects_duplicate_matchers() {
+    let dir = TestDir::new();
+    let main = dir.write(
+        "main.conf",
+        "match api {\n    request.path ~ \"^/api\"\n}\nmatch api {\n    request.path ~ \"^/v2\"\n}\n",
+    );
+    let at = SourcePosition {
+        file: canonical(&main),
+        line: 4,
+        column: 1,
+    };
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::DuplicateMatcher { name, at: reported } if name == "api" && *reported == at
+    );
+    assert_eq!(error.to_string(), format!("Duplicate matcher 'api' ({at})"));
+}
+
+#[test]
+fn adapt_rejects_duplicate_snippets() {
+    let dir = TestDir::new();
+    let main = dir.write(
+        "main.conf",
+        "snippet common {\n    header X-A 1\n}\nsnippet common {\n    header X-B 1\n}\n",
+    );
+    let at = SourcePosition {
+        file: canonical(&main),
+        line: 4,
+        column: 1,
+    };
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::DuplicateSnippet { name, at: reported } if name == "common" && *reported == at
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("Duplicate snippet 'common' ({at})")
+    );
+}
+
+#[test]
+fn adapt_rejects_non_string_snippet_reference() {
+    let dir = TestDir::new();
+    let main = dir.write("main.conf", "example.com {\n    use 5\n}\n");
+    let at = SourcePosition {
+        file: canonical(&main),
+        line: 2,
+        column: 9,
+    };
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::NotPlainString { usage: PlainStringUse::SnippetReference, at: reported } if *reported == at
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("Snippet references must use a plain string literal ({at})")
+    );
+}
+
+#[test]
+fn adapt_rejects_top_level_include_with_two_arguments() {
+    let dir = TestDir::new();
+    let main = dir.write("main.conf", "include \"a.conf\" \"b.conf\"\n");
+    let at = SourcePosition {
+        file: canonical(&main),
+        line: 1,
+        column: 1,
+    };
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::IncludeArgumentCount { at: reported } if *reported == at
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("Top-level include directives require exactly one string argument ({at})")
+    );
+}
+
+#[test]
+fn adapt_parse_error_carries_its_span() {
+    let dir = TestDir::new();
+    let main = dir.write("main.conf", "example.com {\n    root /srv\n");
+    let main = canonical(&main);
+
+    let error = adapt_file_error(&main);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::Parse { path, .. } if *path == main
+    );
+    let span = error.span.as_ref().expect("parse errors carry a span");
+    assert_eq!(
+        span.file.as_deref(),
+        Some(main.display().to_string().as_str())
+    );
+    let prefix = format!(
+        "Failed to parse configuration file '{}': Parse error at line {}, column {}: ",
+        main.display(),
+        span.line,
+        span.column
+    );
+    let error = error.to_string();
+    assert!(error.starts_with(&prefix), "unexpected error: {error}");
+}
+
+#[test]
+fn adapt_reports_missing_file() {
+    let dir = TestDir::new();
+    let missing = dir.path.join("missing.conf");
+
+    let error = adapt_file_error(&missing);
+
+    std::assert_matches!(
+        translation_error(&error),
+        TranslationError::ResolveFile { path, .. } if *path == missing
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to resolve configuration file '{}'",
+            missing.display()
+        )
+    );
+    assert!(std::error::Error::source(&*error.inner).is_some());
 }

@@ -11,6 +11,7 @@ use ferron_core::config::adapter::{
 };
 use ferron_core::loader::ModuleLoader;
 
+mod error;
 mod translation;
 mod watcher;
 
