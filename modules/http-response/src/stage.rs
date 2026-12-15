@@ -3,6 +3,7 @@
 //! Evaluates `abort`, `block`/`allow`, and `status` directives
 //! to short-circuit requests before content handling.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, StatusRule};
@@ -120,18 +121,17 @@ impl HttpResponseStage {
         }
 
         let request_path = match &ctx.routing_uri {
-            Some(uri) => uri.path().to_string(),
-            None => ctx
-                .req
-                .as_ref()
-                .map_or_default(|req| req.uri().path().to_string()),
+            Some(uri) => uri.path(),
+            None => ctx.req.as_ref().map_or("", |req| req.uri().path()),
         };
 
-        for (rule_index, rule) in status_rules.iter().enumerate() {
-            let Some(path_match) = Self::rule_matches(rule, &request_path) else {
+        for (rule_index, rule) in status_rules.into_iter().enumerate() {
+            let Some(path_match) = Self::rule_matches(&rule, request_path) else {
                 continue;
             };
 
+            let status_code = rule.status_code;
+            let rule_id = Self::rule_id(&rule, rule_index);
             let response = Self::build_response(rule, path_match)?;
             ctx.res = Some(response);
 
@@ -140,12 +140,9 @@ impl HttpResponseStage {
                 attributes: vec![
                     (
                         "http.response.status_code",
-                        MetricAttributeValue::I64(i64::from(rule.status_code.as_u16())),
+                        MetricAttributeValue::I64(i64::from(status_code.as_u16())),
                     ),
-                    (
-                        "ferron.rule_id",
-                        MetricAttributeValue::String(Self::rule_id(rule, rule_index)),
-                    ),
+                    ("ferron.rule_id", MetricAttributeValue::String(rule_id)),
                 ],
                 ty: MetricType::Counter,
                 value: MetricValue::U64(1),
@@ -160,7 +157,7 @@ impl HttpResponseStage {
             );
             ctx.get_span_attributes().insert(
                 "http.response.status_code",
-                TraceAttributeValue::I64(i64::from(rule.status_code.as_u16())),
+                TraceAttributeValue::I64(i64::from(status_code.as_u16())),
             );
             custom_access_log_fields(ctx).insert(
                 "ferron.response.action".into(),
@@ -213,18 +210,17 @@ impl HttpResponseStage {
         }
     }
 
-    fn build_response(
-        rule: &StatusRule,
-        request_path: &str,
-    ) -> Result<HttpResponse, PipelineError> {
+    fn build_response(rule: StatusRule, request_path: &str) -> Result<HttpResponse, PipelineError> {
         let status_code = rule.status_code;
         if status_code.is_redirection()
             && let Some(location) = &rule.location
         {
-            let location = rule.regex.as_ref().map_or_else(
-                || location.clone(),
-                |regex| regex.replace(request_path, location).to_string(),
-            );
+            let location = rule
+                .regex
+                .as_ref()
+                .map_or(Cow::Borrowed(location.as_str()), |regex| {
+                    regex.replace(request_path, location.as_str())
+                });
             let mut headers = HeaderMap::new();
             headers.insert(
                 LOCATION,
@@ -232,8 +228,8 @@ impl HttpResponseStage {
                     .map_err(|e| PipelineError::custom(e.to_string()))?,
             );
 
-            if let Some(body) = &rule.body {
-                let body_bytes = Bytes::from(body.clone());
+            if let Some(body) = rule.body {
+                let body_bytes = Bytes::from(body);
                 let content_length = body_bytes.len();
                 headers.insert(
                     http::header::CONTENT_LENGTH,
@@ -265,8 +261,8 @@ impl HttpResponseStage {
             return Ok(HttpResponse::Custom(response));
         }
 
-        if let Some(body) = &rule.body {
-            let body_bytes = Bytes::from(body.clone());
+        if let Some(body) = rule.body {
+            let body_bytes = Bytes::from(body);
             let content_length = body_bytes.len();
             let mut headers = HeaderMap::new();
             headers.insert(
