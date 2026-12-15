@@ -1,7 +1,7 @@
 [package]
 name = "ferron"
 version = "3.0.0-rc.11"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 ferron-entrypoint = { path = "../entrypoint", features = ["profile-default"] }
