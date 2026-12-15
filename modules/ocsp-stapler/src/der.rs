@@ -1,6 +1,6 @@
 //! Minimal DER parsing helpers used to extract signed bytes from an OCSP response.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 /// Extract the exact DER bytes of `tbsResponseData` (first element of
 /// `BasicOcspResponse` SEQUENCE) from the raw `BasicOcspResponse` DER.

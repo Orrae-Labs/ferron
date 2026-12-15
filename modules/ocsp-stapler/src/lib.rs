@@ -20,7 +20,7 @@ mod verify;
 
 use ferron_core::loader::ModuleLoader;
 use ferron_core::registry::Registry;
-use ferron_core::{log_debug, Module};
+use ferron_core::{Module, log_debug};
 use ferron_observability::build_composite_sink;
 
 struct OcspStaplerModule {

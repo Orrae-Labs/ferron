@@ -2,11 +2,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use anyhow::{anyhow, Context as _};
+use anyhow::{Context as _, anyhow};
 use aws_lc_rs::digest::Context;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
 use hyper::Request;
+use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use rand::random_range;
 use rasn::prelude::*;
@@ -53,10 +53,13 @@ pub(crate) fn build_https_connector() -> Result<
         }
         cert_result => {
             for cert in cert_result.certs {
-                if let Err(err) = root_store.add(cert) {
-                    ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                } else {
-                    found_any = true;
+                match root_store.add(cert) {
+                    Err(err) => {
+                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
+                    }
+                    _ => {
+                        found_any = true;
+                    }
                 }
             }
         }

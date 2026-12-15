@@ -11,40 +11,37 @@ use rustls_pki_types::CertificateDer;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn cert_identifier(chain: &[CertificateDer<'_>]) -> String {
-    if let Some(leaf) = chain.first() {
-        if let Ok(cert) = rasn::der::decode::<Certificate>(leaf) {
-            let rasn_pkix::Name::RdnSequence(s) = cert.tbs_certificate.subject;
-            if let Some(sf) = s.first() {
-                if let Some(cn) = sf
-                    .to_vec()
-                    .iter()
-                    .filter(|satv| {
-                        satv.r#type == Oid::JOINT_ISO_ITU_T_DS_ATTRIBUTE_TYPE_COMMON_NAME
-                    })
-                    .find_map(|satv| {
-                        // Transform Any -> DER -> CommonName
-                        rasn::der::encode(&satv.value)
-                            .ok()
-                            .and_then(|der| rasn::der::decode::<rasn_pkix::CommonName>(&der).ok())
-                    })
-                {
-                    return String::from_utf8_lossy(cn.as_bytes()).to_string();
-                }
-            }
-
-            // Fallback: first 4 bytes of SHA-256 SPKI hash
-            let pub_key = &cert
-                .tbs_certificate
-                .subject_public_key_info
-                .subject_public_key
-                .as_raw_slice();
-            let mut hash_ctx = Context::new(&aws_lc_rs::digest::SHA256);
-            hash_ctx.update(pub_key);
-            let hash = hash_ctx.finish();
-            // A SHA-256 digest is 32 bytes, so the first 4 always exist.
-            let prefix = hash.as_ref().get(..4).unwrap_or_default();
-            return format!("<SPKI {}>", hex::encode(prefix));
+    if let Some(leaf) = chain.first()
+        && let Ok(cert) = rasn::der::decode::<Certificate>(leaf)
+    {
+        let rasn_pkix::Name::RdnSequence(s) = cert.tbs_certificate.subject;
+        if let Some(sf) = s.first()
+            && let Some(cn) = sf
+                .to_vec()
+                .iter()
+                .filter(|satv| satv.r#type == Oid::JOINT_ISO_ITU_T_DS_ATTRIBUTE_TYPE_COMMON_NAME)
+                .find_map(|satv| {
+                    // Transform Any -> DER -> CommonName
+                    rasn::der::encode(&satv.value)
+                        .ok()
+                        .and_then(|der| rasn::der::decode::<rasn_pkix::CommonName>(&der).ok())
+                })
+        {
+            return String::from_utf8_lossy(cn.as_bytes()).to_string();
         }
+
+        // Fallback: first 4 bytes of SHA-256 SPKI hash
+        let pub_key = &cert
+            .tbs_certificate
+            .subject_public_key_info
+            .subject_public_key
+            .as_raw_slice();
+        let mut hash_ctx = Context::new(&aws_lc_rs::digest::SHA256);
+        hash_ctx.update(pub_key);
+        let hash = hash_ctx.finish();
+        // A SHA-256 digest is 32 bytes, so the first 4 always exist.
+        let prefix = hash.as_ref().get(..4).unwrap_or_default();
+        return format!("<SPKI {}>", hex::encode(prefix));
     }
     "<unknown>".to_string()
 }

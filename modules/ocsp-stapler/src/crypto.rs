@@ -1,6 +1,6 @@
 //! Cryptographic hashing helpers for OCSP.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use rasn::types::ObjectIdentifier;
 
 /// Hash the given data using the specified hash algorithm OID.

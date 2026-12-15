@@ -95,7 +95,7 @@ fn verify_signature(
                     return Err(anyhow::anyhow!(
                         "Unsupported signature algorithm OID: {}",
                         signature_algorithm.algorithm
-                    ))
+                    ));
                 }
             }
         }
@@ -144,7 +144,7 @@ fn verify_signature(
                     return Err(anyhow::anyhow!(
                         "Unsupported signature algorithm OID: {}",
                         signature_algorithm.algorithm
-                    ))
+                    ));
                 }
             }
         }
@@ -153,7 +153,7 @@ fn verify_signature(
             return Err(anyhow::anyhow!(
                 "Unsupported signature algorithm OID: {}",
                 signature_algorithm.algorithm
-            ))
+            ));
         }
     };
 

@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::cert;
-use crate::fetch::{build_https_connector, fetch_ocsp_response, OcspHttpClient};
+use crate::fetch::{OcspHttpClient, build_https_connector, fetch_ocsp_response};
 use crate::telemetry::{emit_log, emit_metric};
 
 /// Type alias for the OCSP cache to reduce type complexity.
