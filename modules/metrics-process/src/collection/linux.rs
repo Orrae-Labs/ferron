@@ -4,6 +4,7 @@
 //! metrics for the current process by reading `/proc/self/stat`.
 
 use ferron_core::cast::u64_to_f64;
+use procfs::WithCurrentSystemInfo;
 
 use super::ProcessStateSnapshot;
 
@@ -30,7 +31,7 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     Some(ProcessStateSnapshot {
         cpu_user_time: u64_to_f64(stat.utime) / tps,
         cpu_system_time: u64_to_f64(stat.stime) / tps,
-        rss: stat.rss * procfs::page_size(),
+        rss: stat.rss_bytes().get(),
         vms: stat.vsize,
         fds_open: Some(process.fd_count().unwrap_or(0)),
     })
