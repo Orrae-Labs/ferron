@@ -146,9 +146,13 @@ pub fn init() {
     install_panic_hook();
 }
 
-/// Entrypoint for the application. Initializes logging and runs the main logic,
-/// handling any errors that occur.
-pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) {
+/// Runs the command given on the command line and exits the process: with
+/// status 0 when the command succeeds, and with status 1 after reporting the
+/// error when it fails.
+///
+/// Argument parsing exits on its own first: with status 2
+/// after a usage error, and with status 0 after `--help` or `--version`.
+pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) -> ! {
     if let Err(e) = main_inner(loaders) {
         if e.downcast_ref::<ValidationReported>().is_some() {
             // The JSON result on stdout already describes the failure.
