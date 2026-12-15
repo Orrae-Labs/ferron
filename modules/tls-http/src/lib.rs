@@ -36,14 +36,13 @@ struct PollJob {
     cancel: Arc<CancellationToken>,
 }
 
-/// Global state for on-demand TLS HTTP mode, shared across all on-demand
-/// config blocks and the background listener.
+/// On-demand mode state, shared by every on-demand config block and the
+/// background listener.
 struct TlsHttpTaskState {
     on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     sni_cert_lock: SniCertLock,
-    event_sink: Arc<parking_lot::RwLock<Option<Arc<CompositeEventSink>>>>,
 }
 
 impl TlsHttpTaskState {
@@ -54,43 +53,9 @@ impl TlsHttpTaskState {
             on_demand_tx: tx,
             on_demand_rx: rx,
             sni_cert_lock: Arc::new(RwLock::new(HashMap::new())),
-            event_sink: Arc::new(parking_lot::RwLock::new(None)),
         }
     }
 }
-
-struct GlobalTaskState {
-    inner: std::sync::OnceLock<Arc<TlsHttpTaskState>>,
-    event_sink: parking_lot::Mutex<Option<Arc<CompositeEventSink>>>,
-}
-
-impl GlobalTaskState {
-    const fn new() -> Self {
-        Self {
-            inner: std::sync::OnceLock::new(),
-            event_sink: parking_lot::Mutex::new(None),
-        }
-    }
-
-    fn set_event_sink(&self, event_sink: Arc<CompositeEventSink>) {
-        *self.event_sink.lock() = Some(event_sink);
-    }
-
-    fn get_or_init(&self) -> Arc<TlsHttpTaskState> {
-        let state = self
-            .inner
-            .get_or_init(|| Arc::new(TlsHttpTaskState::new()))
-            .clone();
-        let event_sink = self.event_sink.lock().clone();
-        if let Some(event_sink) = event_sink {
-            *state.event_sink.write() = Some(event_sink);
-        }
-        state
-    }
-}
-
-static GLOBAL_TASK_STATE: std::sync::LazyLock<GlobalTaskState> =
-    std::sync::LazyLock::new(GlobalTaskState::new);
 
 struct TlsHttpResolver {
     config: Arc<ServerConfig>,
@@ -145,6 +110,7 @@ impl TlsHttpResolver {
 
 struct TlsHttpProvider {
     tx: async_channel::Sender<PollJob>,
+    on_demand: Arc<TlsHttpTaskState>,
 }
 
 impl Provider<TlsContext> for TlsHttpProvider {
@@ -165,7 +131,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
 
         match http_config.mode {
             Mode::OnDemand { ask } => {
-                let task_state = GLOBAL_TASK_STATE.get_or_init();
+                let task_state = &self.on_demand;
 
                 let port = ctx.port;
 
@@ -232,6 +198,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
 
 struct TlsHttpModule {
     rx: async_channel::Receiver<PollJob>,
+    on_demand: Arc<TlsHttpTaskState>,
     event_sink: Arc<CompositeEventSink>,
 }
 
@@ -264,7 +231,7 @@ impl ferron_core::Module for TlsHttpModule {
             }
         });
 
-        let task_state = GLOBAL_TASK_STATE.get_or_init();
+        let task_state = &self.on_demand;
         if !task_state.on_demand_configs.blocking_read().is_empty() {
             let on_demand_rx = task_state.on_demand_rx.clone();
             let on_demand_configs = task_state.on_demand_configs.clone();
@@ -290,6 +257,7 @@ impl ferron_core::Module for TlsHttpModule {
 pub struct TlsHttpModuleLoader {
     tx: async_channel::Sender<PollJob>,
     rx: async_channel::Receiver<PollJob>,
+    on_demand: Arc<TlsHttpTaskState>,
     loaded_module: Option<Arc<dyn ferron_core::Module>>,
 }
 
@@ -299,6 +267,7 @@ impl Default for TlsHttpModuleLoader {
         Self {
             tx,
             rx,
+            on_demand: Arc::new(TlsHttpTaskState::new()),
             loaded_module: None,
         }
     }
@@ -310,8 +279,13 @@ impl ModuleLoader for TlsHttpModuleLoader {
         registry: ferron_core::registry::RegistryBuilder,
     ) -> ferron_core::registry::RegistryBuilder {
         let tx = self.tx.clone();
-        registry
-            .with_provider::<TlsContext, _>(move || Arc::new(TlsHttpProvider { tx: tx.clone() }))
+        let on_demand = self.on_demand.clone();
+        registry.with_provider::<TlsContext, _>(move || {
+            Arc::new(TlsHttpProvider {
+                tx: tx.clone(),
+                on_demand: on_demand.clone(),
+            })
+        })
     }
 
     fn register_modules(
@@ -322,11 +296,10 @@ impl ModuleLoader for TlsHttpModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
 
-        GLOBAL_TASK_STATE.set_event_sink(event_sink.clone());
-
         if self.loaded_module.is_none() {
             let module = Arc::new(TlsHttpModule {
                 rx: self.rx.clone(),
+                on_demand: self.on_demand.clone(),
                 event_sink,
             });
             modules.push(module);
