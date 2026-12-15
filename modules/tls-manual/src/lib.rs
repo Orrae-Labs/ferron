@@ -98,7 +98,6 @@ impl Provider<TlsContext> for TlsManualProvider {
         let resolver: Arc<SingleCertAndKey> = Arc::new(certified_key.clone().into());
         let mut config_with_tickets = config_builder.with_cert_resolver(resolver);
 
-        // Attach the ticketer
         if let Some(ticketer) = ticketer {
             config_with_tickets.ticketer = ticketer;
         }
@@ -109,7 +108,6 @@ impl Provider<TlsContext> for TlsManualProvider {
                 .clone_from(alpn_protocols);
         }
 
-        // Wrap cert_resolver with OCSP stapler if enabled
         if tls_config.ocsp.enabled {
             let ocsp_handle = ferron_ocsp::get_service_handle();
             let inner_resolver = config_with_tickets.cert_resolver.clone();
@@ -134,8 +132,6 @@ impl Provider<TlsContext> for TlsManualProvider {
                     );
                 }
             }
-            // It would be already preloaded, even without Must-Staple extension,
-            // no need to check for Must-Staple...
             ocsp_handle.preload_with_host(certified_key.cert.clone(), resolve_host(ctx));
         }
 
