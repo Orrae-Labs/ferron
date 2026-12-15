@@ -32,14 +32,13 @@ use crate::config::{
 };
 use crate::validator::RewriteValidator;
 
-/// Shared state for the http-response module.
-pub struct RewriteEngine {
-    pub compiled_regexes: DashMap<String, Arc<regex::Regex>, FxBuildHasher>,
+struct RewriteEngine {
+    compiled_regexes: DashMap<String, Arc<regex::Regex>, FxBuildHasher>,
 }
 
 impl RewriteEngine {
     #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             compiled_regexes: DashMap::with_hasher(FxBuildHasher),
         }
