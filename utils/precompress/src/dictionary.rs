@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ferron_compression_dictionary::{
-    brotli_window_log, sidecar_file_name, zstd_window_log, AssetKey, DictionaryCoding,
-    DictionaryHash, VersionedName,
+    AssetKey, DictionaryCoding, DictionaryHash, VersionedName, brotli_window_log,
+    sidecar_file_name, zstd_window_log,
 };
 
 /// Zstandard level for deltas. Deltas are built once, so spend the time.
@@ -514,13 +514,13 @@ fn version_directories(
 ) -> Vec<(PathBuf, VersionDirectory)> {
     let directory = asset_directory(asset);
     let mut directories = vec![(directory.to_path_buf(), VersionDirectory::Asset)];
-    if let Some(previous_build) = &sources.previous_build {
-        if let Ok(relative_directory) = directory.strip_prefix(&previous_build.current_root) {
-            directories.push((
-                previous_build.previous_root.join(relative_directory),
-                VersionDirectory::PreviousBuild,
-            ));
-        }
+    if let Some(previous_build) = &sources.previous_build
+        && let Ok(relative_directory) = directory.strip_prefix(&previous_build.current_root)
+    {
+        directories.push((
+            previous_build.previous_root.join(relative_directory),
+            VersionDirectory::PreviousBuild,
+        ));
     }
     directories
 }
@@ -890,9 +890,11 @@ mod tests {
         let reports = build(&asset, &sources(), tiny_plain).expect("built");
 
         assert_eq!(reports.len(), 2);
-        assert!(reports
-            .iter()
-            .all(|report| report.outcome == DeltaOutcome::NotSmaller));
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.outcome == DeltaOutcome::NotSmaller)
+        );
         assert!(!stale.exists());
         let leftover = fs::read_dir(directory.path()).expect("list").count();
         assert_eq!(leftover, 2, "only the two assets remain");
@@ -904,18 +906,22 @@ mod tests {
         let content = pseudo_random(CONTENT_LEN, 1);
         let plain = directory.path().join("app.js");
         fs::write(&plain, &content).expect("write");
-        assert!(build(&plain, &sources(), ANY_DELTA_IS_SMALLER)
-            .expect("built")
-            .is_empty());
+        assert!(
+            build(&plain, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .is_empty()
+        );
 
         // Same bytes under another version: a delta against itself is
         // pointless.
         fs::write(directory.path().join(OLD_NAME), &content).expect("write old");
         let asset = directory.path().join(NEW_NAME);
         fs::write(&asset, &content).expect("write new");
-        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
-            .expect("built")
-            .is_empty());
+        assert!(
+            build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .is_empty()
+        );
     }
 
     /// A fixed modification time `offset_secs` after an arbitrary base, so
@@ -986,9 +992,11 @@ mod tests {
         set_modified(&directory.path().join(NEW_NAME), at(60));
 
         // The old version is the asset now; the new one is newer than it.
-        assert!(build(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
-            .expect("built")
-            .is_empty());
+        assert!(
+            build(&old_path, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .is_empty()
+        );
         // Control: the new version still builds against the old one.
         assert_eq!(
             build(
@@ -1038,9 +1046,11 @@ mod tests {
         let sibling = current.path().join(OLD_NAME);
         fs::copy(&restored, &sibling).expect("copy");
         set_modified(&sibling, at(60));
-        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
-            .expect("built")
-            .is_empty());
+        assert!(
+            build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1065,14 +1075,18 @@ mod tests {
         };
         let reports = build(&asset, &with_previous, ANY_DELTA_IS_SMALLER).expect("built");
         assert_eq!(reports.len(), 2);
-        assert!(reports
-            .iter()
-            .all(|report| report.dictionary == previous.path().join("js").join(OLD_NAME)));
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.dictionary == previous.path().join("js").join(OLD_NAME))
+        );
 
         // Control: without --previous there is nothing to build against.
-        assert!(build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
-            .expect("built")
-            .is_empty());
+        assert!(
+            build(&asset, &sources(), ANY_DELTA_IS_SMALLER)
+                .expect("built")
+                .is_empty()
+        );
     }
 
     #[test]
