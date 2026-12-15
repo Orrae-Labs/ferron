@@ -109,10 +109,8 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
         };
 
         let body = match config.format {
-            JsonErrorFormat::Problem => build_problem_json(status, description, &config, trace_id)
-                .map_err(|e| PipelineError::custom(e.to_string()))?,
-            JsonErrorFormat::Simple => build_simple_json(status, description, trace_id)
-                .map_err(|e| PipelineError::custom(e.to_string()))?,
+            JsonErrorFormat::Problem => build_problem_json(status, description, &config, trace_id),
+            JsonErrorFormat::Simple => build_simple_json(status, description, trace_id),
         };
 
         let content_type = match config.format {
@@ -141,27 +139,30 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
     }
 }
 
+/// The canonical reason phrase for `status`, or `Unknown` when it has none.
+fn status_title(status: u16) -> &'static str {
+    http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("Unknown")
+}
+
 #[inline]
 fn build_problem_json(
     status: u16,
     description: &str,
     config: &JsonErrorConfig,
     trace_id: Option<&str>,
-) -> Result<String, serde_json::Error> {
+) -> String {
     #[expect(
         clippy::literal_string_with_formatting_args,
         reason = "`{status}` is the placeholder users write in `type_uri`, not a format argument"
     )]
     let type_uri = config.type_uri.replace("{status}", &status.to_string());
 
-    let reason = http::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|s| s.canonical_reason().map(std::string::ToString::to_string))
-        .unwrap_or_else(|| "Unknown".to_string());
-
     let mut parts = serde_json::Map::default();
     parts.insert("type".into(), type_uri.into());
-    parts.insert("title".into(), reason.into());
+    parts.insert("title".into(), status_title(status).into());
     parts.insert("status".into(), status.into());
     parts.insert("detail".into(), description.into());
 
@@ -169,22 +170,13 @@ fn build_problem_json(
         parts.insert("trace_id".into(), tid.into());
     }
 
-    serde_json::to_string(&parts)
+    serde_json::Value::Object(parts).to_string()
 }
 
 #[inline]
-fn build_simple_json(
-    status: u16,
-    description: &str,
-    trace_id: Option<&str>,
-) -> Result<String, serde_json::Error> {
-    let reason = http::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|s| s.canonical_reason().map(std::string::ToString::to_string))
-        .unwrap_or_else(|| "Unknown".to_string());
-
+fn build_simple_json(status: u16, description: &str, trace_id: Option<&str>) -> String {
     let mut parts = serde_json::Map::default();
-    parts.insert("error".into(), reason.into());
+    parts.insert("error".into(), status_title(status).into());
     parts.insert("status".into(), status.into());
     parts.insert("detail".into(), description.into());
 
@@ -192,5 +184,5 @@ fn build_simple_json(
         parts.insert("trace_id".into(), tid.into());
     }
 
-    serde_json::to_string(&parts)
+    serde_json::Value::Object(parts).to_string()
 }
