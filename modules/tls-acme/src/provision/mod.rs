@@ -19,14 +19,14 @@ use instant_acme::{AuthorizationStatus, Identifier, NewOrder, OrderStatus, Retry
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::cache::{get_account_cache_key, get_certificate_cache_key, CertificateCacheData};
+use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
 use crate::challenge::tlsalpn01::TlsAlpn01Resolver;
-use crate::config::{build_rustls_client_config, AcmeConfig};
+use crate::config::{AcmeConfig, build_rustls_client_config};
 use crate::errors::acme_error_to_string;
 use crate::{emit_log, emit_metric};
 
 use self::account::{
-    cached_credentials_unless, create_new_account, AccountRequest, HttpsClientForAcme,
+    AccountRequest, HttpsClientForAcme, cached_credentials_unless, create_new_account,
 };
 use self::cert_install::install_certified_key;
 use self::challenge::{cleanup_challenge_data, wait_for_dns_propagation};
@@ -314,7 +314,7 @@ async fn provision_with_providers(
                 config.profile = profile;
                 config.directory = directory;
 
-                if let Err(e) = provision_certificate_inner(
+                match provision_certificate_inner(
                     config,
                     &account_cache_key,
                     &certificate_cache_key,
@@ -323,15 +323,18 @@ async fn provision_with_providers(
                 )
                 .await
                 {
-                    // Try the next provider
-                    if idx == providers.len() - 1 {
-                        return Err(anyhow::anyhow!(
-                            "Error provisioning certificate from {provider_name} provider: {e}"
-                        )
-                        .into_boxed_dyn_error());
+                    Err(e) => {
+                        // Try the next provider
+                        if idx == providers.len() - 1 {
+                            return Err(anyhow::anyhow!(
+                                "Error provisioning certificate from {provider_name} provider: {e}"
+                            )
+                            .into_boxed_dyn_error());
+                        }
                     }
-                } else {
-                    break;
+                    _ => {
+                        break;
+                    }
                 }
             }
             Err(e) => {

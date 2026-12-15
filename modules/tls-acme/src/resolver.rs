@@ -11,8 +11,8 @@ use ferron_tls::TlsResolver;
 use rustls::server::{ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
 use tokio::sync::RwLock;
-use tokio_rustls::server::TlsStream;
 use tokio_rustls::StartHandshake;
+use tokio_rustls::server::TlsStream;
 
 use crate::challenge::ACME_TLS_ALPN_NAME;
 use crate::config::SniResolverLock;
@@ -62,13 +62,12 @@ impl ResolvesServerCert for AcmeResolver {
                 .and_then(move |r| r.resolve(client_hello)),
         };
 
-        if certified_key_option.is_none() {
-            if let Some((tx, port)) = &self.on_demand_tx {
-                if let Some(server_name) = server_name_string {
-                    // On-demand TLS channel would be unbounded...
-                    let _request_not_queued = tx.try_send((server_name, *port));
-                }
-            }
+        if certified_key_option.is_none()
+            && let Some((tx, port)) = &self.on_demand_tx
+            && let Some(server_name) = server_name_string
+        {
+            // On-demand TLS channel would be unbounded...
+            let _request_not_queued = tx.try_send((server_name, *port));
         }
 
         certified_key_option
@@ -201,13 +200,13 @@ impl TlsAcmeResolver {
         config.alpn_protocols.clone_from(&self.alpn_protocols);
 
         // Attach OCSP stapler if enabled
-        if self.ocsp_config.enabled {
-            if let Some(ref handle) = self.ocsp_handle {
-                config.cert_resolver = Arc::new(ferron_ocsp::OcspStapler::new(
-                    config.cert_resolver.clone(),
-                    handle,
-                ));
-            }
+        if self.ocsp_config.enabled
+            && let Some(ref handle) = self.ocsp_handle
+        {
+            config.cert_resolver = Arc::new(ferron_ocsp::OcspStapler::new(
+                config.cert_resolver.clone(),
+                handle,
+            ));
         }
 
         // Attach ticket key rotator if configured
@@ -243,10 +242,10 @@ impl TlsResolver for TlsAcmeResolver {
             // then in shared challenge files published by peers.
             let server_name = client_hello.server_name();
             let mut challenge_cert = server_name.and_then(|name| self.find_challenge_cert(name));
-            if challenge_cert.is_none() {
-                if let Some(name) = server_name {
-                    challenge_cert = self.find_challenge_cert_shared(name).await;
-                }
+            if challenge_cert.is_none()
+                && let Some(name) = server_name
+            {
+                challenge_cert = self.find_challenge_cert_shared(name).await;
             }
 
             match challenge_cert {

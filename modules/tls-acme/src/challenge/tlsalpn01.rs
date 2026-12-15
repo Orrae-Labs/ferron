@@ -11,7 +11,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::PrivateKeyDer;
 
-use super::{TlsAlpn01DataLock, ACME_TLS_ALPN_NAME};
+use super::{ACME_TLS_ALPN_NAME, TlsAlpn01DataLock};
 
 /// Challenge certificate with PEM material for distributed sharing:
 /// (certified key, identifier, certificate-chain PEM, private-key PEM).

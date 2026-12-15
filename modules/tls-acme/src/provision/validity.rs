@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 
-use crate::cache::{get_account_cache_key, get_certificate_cache_key, CertificateCacheData};
+use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
 use crate::config::AcmeConfig;
 use crate::provision::account::HttpsClientForAcme;
 
@@ -57,52 +57,45 @@ pub(super) async fn check_certificate_validity_or_install_cached(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     // Check if currently loaded cert is still valid
-    if let Some(certified_key) = config.certified_key_lock.read().await.as_deref() {
-        if let Some(certificate) = certified_key.cert.first() {
-            if let Ok(certificate_id) = cert_id_from_cert(certificate) {
-                if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
-                    if SystemTime::now() < renewal_info.0.suggested_window.start {
-                        return Ok(true);
-                    }
-                } else if check_certificate_validity(certificate, None)? {
+    if let Some(certified_key) = config.certified_key_lock.read().await.as_deref()
+        && let Some(certificate) = certified_key.cert.first()
+    {
+        if let Ok(certificate_id) = cert_id_from_cert(certificate) {
+            if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
+                if SystemTime::now() < renewal_info.0.suggested_window.start {
                     return Ok(true);
                 }
             } else if check_certificate_validity(certificate, None)? {
                 return Ok(true);
             }
+        } else if check_certificate_validity(certificate, None)? {
+            return Ok(true);
         }
     }
 
     let certificate_cache_key = get_certificate_cache_key(config);
-    if let Some(serialized_data) = config.certificate_cache.get(&certificate_cache_key).await {
-        if let Ok(data) = serde_json::from_slice::<CertificateCacheData>(&serialized_data) {
-            if let Ok(certs) = CertificateDer::pem_slice_iter(data.certificate_chain_pem.as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-            {
-                if let Some(certificate) = certs.first() {
-                    let is_valid = if let Ok(certificate_id) = cert_id_from_cert(certificate) {
-                        if let Some(renewal_info) =
-                            get_ari_renewal_info(config, &certificate_id).await
-                        {
-                            SystemTime::now() < renewal_info.0.suggested_window.start
-                        } else {
-                            check_certificate_validity(certificate, None).unwrap_or(false)
-                        }
-                    } else {
-                        check_certificate_validity(certificate, None).unwrap_or(false)
-                    };
-
-                    if is_valid {
-                        if let Ok(private_key) = rustls_pki_types::PrivateKeyDer::from_pem_slice(
-                            data.private_key_pem.as_bytes(),
-                        ) {
-                            install_certified_key(config, certs, private_key, &data, event_sink)
-                                .await?;
-                            return Ok(true);
-                        }
-                    }
-                }
+    if let Some(serialized_data) = config.certificate_cache.get(&certificate_cache_key).await
+        && let Ok(data) = serde_json::from_slice::<CertificateCacheData>(&serialized_data)
+        && let Ok(certs) = CertificateDer::pem_slice_iter(data.certificate_chain_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+        && let Some(certificate) = certs.first()
+    {
+        let is_valid = if let Ok(certificate_id) = cert_id_from_cert(certificate) {
+            if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
+                SystemTime::now() < renewal_info.0.suggested_window.start
+            } else {
+                check_certificate_validity(certificate, None).unwrap_or(false)
             }
+        } else {
+            check_certificate_validity(certificate, None).unwrap_or(false)
+        };
+
+        if is_valid
+            && let Ok(private_key) =
+                rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
+        {
+            install_certified_key(config, certs, private_key, &data, event_sink).await?;
+            return Ok(true);
         }
     }
 
@@ -160,19 +153,16 @@ async fn get_ari_renewal_info(
         let list = config.provider_list.read().await;
         for provider in std::iter::once(&list.primary).chain(list.fallbacks.iter()) {
             let account_cache_key = get_account_cache_key(&provider.contact, &provider.directory);
-            if let Some(credentials_bytes) = config.account_cache.get(&account_cache_key).await {
-                if let Ok(credentials) =
+            if let Some(credentials_bytes) = config.account_cache.get(&account_cache_key).await
+                && let Ok(credentials) =
                     serde_json::from_slice::<instant_acme::AccountCredentials>(&credentials_bytes)
-                {
-                    if let Ok(account) = instant_acme::Account::builder_with_http(Box::new(
-                        HttpsClientForAcme::new(config.rustls_client_config.clone()),
-                    ))
-                    .from_credentials(credentials)
-                    .await
-                    {
-                        acme_accounts.push(account);
-                    }
-                }
+                && let Ok(account) = instant_acme::Account::builder_with_http(Box::new(
+                    HttpsClientForAcme::new(config.rustls_client_config.clone()),
+                ))
+                .from_credentials(credentials)
+                .await
+            {
+                acme_accounts.push(account);
             }
         }
     }

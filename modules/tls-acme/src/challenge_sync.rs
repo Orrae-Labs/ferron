@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls_pki_types::pem::PemObject;
 
-use crate::cache::{get_challenge_http_key, get_challenge_tls_key, AcmeCache};
+use crate::cache::{AcmeCache, get_challenge_http_key, get_challenge_tls_key};
 
 /// How long a published challenge stays valid (order lifetime + slack).
 pub const CHALLENGE_TTL_SECS: u64 = 15 * 60;
@@ -326,9 +326,11 @@ mod tests {
         assert!(loaded.is_some());
         assert_eq!(load_tlsalpn01_challenge_data(&dir, "other.com").await, None);
         remove_tlsalpn01_challenge(&dir, "example.com").await;
-        assert!(load_tlsalpn01_challenge_cert(&dir, "example.com")
-            .await
-            .is_none());
+        assert!(
+            load_tlsalpn01_challenge_cert(&dir, "example.com")
+                .await
+                .is_none()
+        );
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -376,9 +378,11 @@ mod tests {
         publish_http01_challenge(&dir, "fresh", "fresh.auth").await;
         let removed = prune_expired_challenges(&dir).await;
         assert_eq!(removed, 1);
-        assert!(tokio::fs::try_exists(dir.join("certificate_abc"))
-            .await
-            .unwrap());
+        assert!(
+            tokio::fs::try_exists(dir.join("certificate_abc"))
+                .await
+                .unwrap()
+        );
         assert_eq!(
             load_http01_challenge(&dir, "fresh").await,
             Some("fresh.auth".to_string())

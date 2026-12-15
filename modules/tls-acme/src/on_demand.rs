@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::cache::{get_hostname_cache_key, AcmeCache};
+use crate::cache::{AcmeCache, get_hostname_cache_key};
 use crate::config::{
-    build_rustls_client_config, AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles,
+    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, build_rustls_client_config,
 };
 use crate::resolver::AcmeResolver;
 
@@ -21,7 +21,7 @@ pub async fn get_cached_domains(
     sni_hostname: Option<&str>,
     cache_path: &Option<PathBuf>,
 ) -> Vec<String> {
-    if let Some(ref pathbuf) = cache_path {
+    if let Some(pathbuf) = cache_path {
         let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
         let hostname_cache = AcmeCache::File(pathbuf.clone());
         hostname_cache
@@ -53,7 +53,7 @@ pub async fn add_domain_to_cache(
     cache_path: &Option<PathBuf>,
     domain: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(ref pathbuf) = cache_path else {
+    let Some(pathbuf) = cache_path else {
         return Ok(());
     };
     let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
@@ -200,10 +200,10 @@ pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
         return true;
     }
 
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        if let Some((_, rest)) = hostname.split_once('.') {
-            return rest == suffix;
-        }
+    if let Some(suffix) = pattern.strip_prefix("*.")
+        && let Some((_, rest)) = hostname.split_once('.')
+    {
+        return rest == suffix;
     }
 
     false

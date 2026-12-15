@@ -370,8 +370,8 @@ pub fn resolve_cache_path(config: &ServerConfigurationBlock) -> Option<PathBuf> 
     let mut fallback_path = None;
     #[cfg(unix)]
     let mut fallback_path = {
-        use nix::fcntl::{AtFlags, AT_FDCWD};
-        use nix::unistd::{faccessat, AccessFlags};
+        use nix::fcntl::{AT_FDCWD, AtFlags};
+        use nix::unistd::{AccessFlags, faccessat};
 
         if std::fs::metadata("/var/cache/ferron-acme").is_ok_and(|m| m.is_dir())
             && faccessat(
@@ -587,10 +587,13 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
         }
         cert_result => {
             for cert in cert_result.certs {
-                if let Err(err) = root_store.add(cert) {
-                    ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                } else {
-                    found_any = true;
+                match root_store.add(cert) {
+                    Err(err) => {
+                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
+                    }
+                    _ => {
+                        found_any = true;
+                    }
                 }
             }
         }

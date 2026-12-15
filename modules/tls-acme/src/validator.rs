@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    validate_scoped_block, ConfigurationValidator, ConfigurationValidatorContext,
+    ConfigurationValidator, ConfigurationValidatorContext, validate_scoped_block,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
@@ -199,31 +199,30 @@ fn add_non_public_domain_diagnostics(
     if let Some(entries) = config.directives.get("domains") {
         for entry in entries {
             for arg in &entry.args {
-                if let Some(domain) = arg.as_str() {
-                    if is_non_public_domain(domain) {
-                        ctx.add_best_practice_violation(
+                if let Some(domain) = arg.as_str()
+                    && is_non_public_domain(domain)
+                {
+                    ctx.add_best_practice_violation(
                             format!(
                                 "Domain `{domain}` is unlikely to be publicly resolvable; automatic TLS certificate issuance may fail"
                             ),
                             entry_span(entry),
                         );
-                    }
                 }
             }
         }
     }
 
-    if let Some(scope) = &ctx.scope {
-        if let Some(hostname) = extract_hostname_from_scope(scope) {
-            if is_non_public_domain(&hostname) {
-                ctx.add_best_practice_violation(
+    if let Some(scope) = &ctx.scope
+        && let Some(hostname) = extract_hostname_from_scope(scope)
+        && is_non_public_domain(&hostname)
+    {
+        ctx.add_best_practice_violation(
                     format!(
                         "Domain `{hostname}` is unlikely to be publicly resolvable; automatic TLS certificate issuance may fail"
                     ),
                     config.span.clone(),
                 );
-            }
-        }
     }
 }
 

@@ -18,10 +18,10 @@ pub fn try_handle_challenge(path: &str, resolvers: &[Http01DataLock]) -> Option<
     let token = path.strip_prefix(ACME_CHALLENGE_PATH_PREFIX)?;
 
     for lock in resolvers {
-        if let Some(data) = lock.try_read().ok().and_then(|guard| guard.clone()) {
-            if data.0 == token {
-                return Some(data.1);
-            }
+        if let Some(data) = lock.try_read().ok().and_then(|guard| guard.clone())
+            && data.0 == token
+        {
+            return Some(data.1);
         }
     }
     None

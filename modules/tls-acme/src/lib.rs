@@ -36,13 +36,13 @@ use std::sync::Arc;
 
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
-use ferron_core::registry::{ProviderRegistry, RegistryBuilder, GLOBAL_REGISTRY};
+use ferron_core::registry::{GLOBAL_REGISTRY, ProviderRegistry, RegistryBuilder};
 use ferron_core::runtime::Runtime;
-use ferron_core::{config_validator_scoped_key, Module};
+use ferron_core::{Module, config_validator_scoped_key};
 use ferron_dns::{DnsClient, DnsContext};
 use ferron_observability::{
-    build_composite_sink, CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel,
-    MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
+    MetricEvent, MetricType, MetricValue, build_composite_sink,
 };
 use ferron_tls::TlsContext;
 use futures_util::StreamExt;
@@ -50,8 +50,8 @@ use instant_acme::ChallengeType;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{parse_acme_config, AcmeConfigOrOnDemand, SniResolverLock};
-use crate::on_demand::{check_ask_endpoint, get_cached_domains, OnDemandRequest};
+use crate::config::{AcmeConfigOrOnDemand, SniResolverLock, parse_acme_config};
+use crate::on_demand::{OnDemandRequest, check_ask_endpoint, get_cached_domains};
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
 
 /// Shared runtime state for the ACME module.
@@ -168,10 +168,10 @@ impl AcmeTaskState {
 
     fn staging_generation_for(&self, reload_token: Arc<CancellationToken>) -> Arc<AcmeGeneration> {
         let mut staging = self.staging.lock();
-        if let Some(generation) = staging.as_ref() {
-            if Arc::ptr_eq(&generation.reload_token, &reload_token) {
-                return generation.clone();
-            }
+        if let Some(generation) = staging.as_ref()
+            && Arc::ptr_eq(&generation.reload_token, &reload_token)
+        {
+            return generation.clone();
         }
 
         let generation = Arc::new(AcmeGeneration::new(reload_token));
@@ -744,32 +744,25 @@ async fn install_cached_certificates(
             let certificate_cache_key = crate::cache::get_certificate_cache_key(config);
             if let Some(serialized_data) =
                 config.certificate_cache.get(&certificate_cache_key).await
-            {
-                if let Ok(data) =
+                && let Ok(data) =
                     serde_json::from_slice::<crate::cache::CertificateCacheData>(&serialized_data)
-                {
-                    if let Ok(certs) = rustls_pki_types::CertificateDer::pem_slice_iter(
-                        data.certificate_chain_pem.as_bytes(),
-                    )
-                    .collect::<Result<Vec<_>, _>>()
-                    {
-                        if let Ok(private_key) = rustls_pki_types::PrivateKeyDer::from_pem_slice(
-                            data.private_key_pem.as_bytes(),
-                        ) {
-                            // If installation fails, continue anyway.
-                            // This is early and best-effort certificate installation from cache...
-                            let _install_result =
-                                crate::provision::cert_install::install_certified_key(
-                                    config,
-                                    certs,
-                                    private_key,
-                                    &data,
-                                    event_sink,
-                                )
-                                .await;
-                        }
-                    }
-                }
+                && let Ok(certs) = rustls_pki_types::CertificateDer::pem_slice_iter(
+                    data.certificate_chain_pem.as_bytes(),
+                )
+                .collect::<Result<Vec<_>, _>>()
+                && let Ok(private_key) =
+                    rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
+            {
+                // If installation fails, continue anyway.
+                // This is early and best-effort certificate installation from cache...
+                let _install_result = crate::provision::cert_install::install_certified_key(
+                    config,
+                    certs,
+                    private_key,
+                    &data,
+                    event_sink,
+                )
+                .await;
             }
         }
     }
@@ -1070,98 +1063,9 @@ impl ModuleLoader for TlsAcmeModuleLoader {
 
     fn register_directives(&mut self, registry: &mut ferron_core::directives::DirectiveRegistry) {
         let tls = ferron_core::directives::DirectiveSubblock::custom("tls");
-        register_acme_directive(
-            registry,
-            "challenge",
-            "challenge <type>",
-            "This directive specifies the ACME challenge type. Supported: http-01, dns-01.",
-            tls,
-        );
-        register_acme_directive(registry, "contact", "contact <email>", "This directive specifies the ACME account contact email address for certificate expiry and account notices.", tls);
-        register_acme_directive(
-            registry,
-            "directory",
-            "directory <uri>",
-            "This directive specifies the ACME directory URI.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "profile",
-            "profile <name>",
-            "This directive specifies the ACME profile name.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "eab",
-            "eab <key_id> <mac_key>",
-            "This directive specifies External Account Binding credentials for the ACME account.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "cache",
-            "cache <path>",
-            "This directive specifies the directory path for the ACME certificate cache.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "save",
-            "save <path>...",
-            "This directive specifies one or more paths to save obtained ACME certificates.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "post_obtain_command",
-            "post_obtain_command <command>",
-            "This directive specifies a command to run after obtaining an ACME certificate.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "no_verification",
-            "no_verification [bool]",
-            "This directive disables TLS certificate verification for the ACME directory.",
-            tls,
-        );
-        register_acme_directive(registry, "on_demand", "on_demand [bool]", "This directive enables automatic certificate issuance on demand for unknown hostnames.", tls);
-        register_acme_directive(registry, "on_demand_ask", "on_demand_ask <url>", "This directive specifies the approval endpoint URL for on-demand certificate requests.", tls);
-        register_acme_directive(registry, "on_demand_ask_auth", "on_demand_ask_auth <header>", "This directive sets the Authorization header value for the on-demand approval endpoint.", tls);
-        register_acme_directive(
-            registry,
-            "on_demand_ask_no_verification",
-            "on_demand_ask_no_verification [bool]",
-            "This directive disables TLS verification for the on-demand approval endpoint.",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "dns",
-            "dns [bool] | dns { ... }",
-            "This directive enables DNS-01 challenges or specifies a DNS provider block for ACME.",
-            tls,
-        );
-        register_acme_directive(registry, "fallback", "fallback { ... }", "This directive defines fallback ACME provider settings including directory, contact, profile, and eab.", tls);
-        register_acme_directive(
-            registry,
-            "key_algo",
-            "key_algo <key_algo>",
-            "This directive specifies the private key signature algorithm for the certificate \
-            signing request for ACME. Default is ECDSA, unless RSA key size is specified which \
-            would set the default to RSA",
-            tls,
-        );
-        register_acme_directive(
-            registry,
-            "key_size",
-            "key_size <key_size>",
-            "This directive specifies the RSA private key size for the certificate signing \
-            request for ACME. Not supported when using non-RSA key signature algorithms",
-            tls,
-        );
+        for &(name, usage, description) in ACME_DIRECTIVES {
+            register_acme_directive(registry, name, usage, description, tls);
+        }
     }
 
     fn register_scoped_configuration_validators(
@@ -1177,6 +1081,98 @@ impl ModuleLoader for TlsAcmeModuleLoader {
         );
     }
 }
+
+/// `(name, usage, description)` of each directive in an ACME `tls` block.
+const ACME_DIRECTIVES: &[(&str, &str, &str)] = &[
+    (
+        "challenge",
+        "challenge <type>",
+        "This directive specifies the ACME challenge type. Supported: http-01, dns-01.",
+    ),
+    (
+        "contact",
+        "contact <email>",
+        "This directive specifies the ACME account contact email address for certificate expiry and account notices.",
+    ),
+    (
+        "directory",
+        "directory <uri>",
+        "This directive specifies the ACME directory URI.",
+    ),
+    (
+        "profile",
+        "profile <name>",
+        "This directive specifies the ACME profile name.",
+    ),
+    (
+        "eab",
+        "eab <key_id> <mac_key>",
+        "This directive specifies External Account Binding credentials for the ACME account.",
+    ),
+    (
+        "cache",
+        "cache <path>",
+        "This directive specifies the directory path for the ACME certificate cache.",
+    ),
+    (
+        "save",
+        "save <path>...",
+        "This directive specifies one or more paths to save obtained ACME certificates.",
+    ),
+    (
+        "post_obtain_command",
+        "post_obtain_command <command>",
+        "This directive specifies a command to run after obtaining an ACME certificate.",
+    ),
+    (
+        "no_verification",
+        "no_verification [bool]",
+        "This directive disables TLS certificate verification for the ACME directory.",
+    ),
+    (
+        "on_demand",
+        "on_demand [bool]",
+        "This directive enables automatic certificate issuance on demand for unknown hostnames.",
+    ),
+    (
+        "on_demand_ask",
+        "on_demand_ask <url>",
+        "This directive specifies the approval endpoint URL for on-demand certificate requests.",
+    ),
+    (
+        "on_demand_ask_auth",
+        "on_demand_ask_auth <header>",
+        "This directive sets the Authorization header value for the on-demand approval endpoint.",
+    ),
+    (
+        "on_demand_ask_no_verification",
+        "on_demand_ask_no_verification [bool]",
+        "This directive disables TLS verification for the on-demand approval endpoint.",
+    ),
+    (
+        "dns",
+        "dns [bool] | dns { ... }",
+        "This directive enables DNS-01 challenges or specifies a DNS provider block for ACME.",
+    ),
+    (
+        "fallback",
+        "fallback { ... }",
+        "This directive defines fallback ACME provider settings including directory, contact, profile, and eab.",
+    ),
+    (
+        "key_algo",
+        "key_algo <key_algo>",
+        "This directive specifies the private key signature algorithm for the certificate \
+            signing request for ACME. Default is ECDSA, unless RSA key size is specified which \
+            would set the default to RSA",
+    ),
+    (
+        "key_size",
+        "key_size <key_size>",
+        "This directive specifies the RSA private key size for the certificate signing \
+            request for ACME. Not supported when using non-RSA key signature algorithms",
+    ),
+];
 
 fn register_acme_directive(
     registry: &mut ferron_core::directives::DirectiveRegistry,
