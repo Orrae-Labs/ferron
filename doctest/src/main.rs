@@ -60,10 +60,10 @@ fn find_ferron_code_blocks(
 ) -> Vec<(String, Option<markdown::unist::Position>)> {
     let mut result = Vec::new();
 
-    if let markdown::mdast::Node::Code(code_block) = &parsed {
-        if code_block.lang.as_deref() == Some("ferron") {
-            result.push((code_block.value.clone(), code_block.position.clone()));
-        }
+    if let markdown::mdast::Node::Code(code_block) = &parsed
+        && code_block.lang.as_deref() == Some("ferron")
+    {
+        result.push((code_block.value.clone(), code_block.position.clone()));
     }
 
     if let markdown::mdast::Node::Root(root) = parsed {
