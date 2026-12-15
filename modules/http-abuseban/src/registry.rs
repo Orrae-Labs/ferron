@@ -1,8 +1,8 @@
 //! Central abuse registry: tracks bans, records events, and enforces thresholds.
 
 use cidr::IpCidr;
-use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use ferron_http::HttpContext;
 use rustc_hash::FxBuildHasher;
 use std::net::IpAddr;
@@ -253,15 +253,18 @@ impl AbuseRegistry {
         }
 
         // Read-lock fast path (write-lock path below is mutually exclusive to single thread)
-        if let Some(entry) = self.bans.get(&ip) {
-            if entry.is_active() {
-                return BanCheck::Banned {
-                    reason: entry.reason.clone(),
-                    remaining: entry.time_remaining(),
-                };
+        match self.bans.get(&ip) {
+            Some(entry) => {
+                if entry.is_active() {
+                    return BanCheck::Banned {
+                        reason: entry.reason.clone(),
+                        remaining: entry.time_remaining(),
+                    };
+                }
             }
-        } else {
-            return BanCheck::Clean;
+            _ => {
+                return BanCheck::Clean;
+            }
         }
 
         match self.bans.entry(ip) {

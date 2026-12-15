@@ -83,34 +83,32 @@ fn parse_abuse_protection_block(
 
     if let Some(entries) = block.directives.get("rate_limit_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children {
-                if let Some(threshold) =
+            if let Some(children) = &entry.children
+                && let Some(threshold) =
                     parse_threshold_block(AbuseEventType::RateLimitExceeded, children)?
-                {
-                    thresholds.push(threshold);
-                }
+            {
+                thresholds.push(threshold);
             }
         }
     }
 
     if let Some(entries) = block.directives.get("brute_force_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children {
-                if let Some(threshold) =
+            if let Some(children) = &entry.children
+                && let Some(threshold) =
                     parse_threshold_block(AbuseEventType::BruteForceFailure, children)?
-                {
-                    thresholds.push(threshold);
-                }
+            {
+                thresholds.push(threshold);
             }
         }
     }
 
     if let Some(entries) = block.directives.get("custom_threshold") {
         for entry in entries {
-            if let Some(children) = &entry.children {
-                if let Some(threshold) = parse_threshold_block(AbuseEventType::Custom, children)? {
-                    thresholds.push(threshold);
-                }
+            if let Some(children) = &entry.children
+                && let Some(threshold) = parse_threshold_block(AbuseEventType::Custom, children)?
+            {
+                thresholds.push(threshold);
             }
         }
     }
@@ -136,10 +134,10 @@ fn parse_abuse_protection_block(
     if let Some(entries) = block.directives.get("allowlist") {
         for entry in entries {
             for arg in &entry.args {
-                if let Some(s) = arg.as_str() {
-                    if let Ok(cidr) = s.parse::<IpCidr>() {
-                        allowlist.push(cidr);
-                    }
+                if let Some(s) = arg.as_str()
+                    && let Ok(cidr) = s.parse::<IpCidr>()
+                {
+                    allowlist.push(cidr);
                 }
             }
         }
