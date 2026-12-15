@@ -7,7 +7,8 @@ use ferron_core::config::{
 };
 use regex::{Regex, RegexBuilder};
 
-/// A compiled `set_var` rule from configuration.
+const DEFAULT_SET_VAR_VALUE: &str = "1";
+
 #[derive(Debug, Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -16,11 +17,8 @@ use regex::{Regex, RegexBuilder};
 pub(crate) struct SetVarRule {
     /// The source variable name (e.g., `request.uri.path`).
     pub source: String,
-    /// Pre-compiled regex pattern to match against the source value.
     pub pattern: Regex,
-    /// The destination variable name to set on match.
     pub variable: String,
-    /// Value to assign when the pattern matches (default: `"1"`).
     pub value: String,
     pub polarity: MatchPolarity,
 }
@@ -63,7 +61,7 @@ struct SetVarOptions {
 impl Default for SetVarOptions {
     fn default() -> Self {
         Self {
-            value: "1".to_string(),
+            value: DEFAULT_SET_VAR_VALUE.to_string(),
             case_insensitive: false,
             polarity: MatchPolarity::OnMatch,
         }
@@ -77,7 +75,6 @@ impl Default for SetVarOptions {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct LogFieldRule {
-    /// The custom access log field name.
     pub field_name: String,
     /// The source value: either a plain variable name or an interpolated string.
     pub source: LogFieldSource,
@@ -96,7 +93,6 @@ pub(crate) enum LogFieldSource {
     Interpolated(Vec<ferron_core::config::ServerConfigurationInterpolatedStringPart>),
 }
 
-/// Parse all `set_var` directives from the layered configuration.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -111,7 +107,6 @@ pub(crate) fn parse_set_var_rules(config: &LayeredConfiguration) -> Vec<SetVarRu
     rules
 }
 
-/// Parse all `log_field` directives from the layered configuration.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -126,7 +121,6 @@ pub(crate) fn parse_log_field_rules(config: &LayeredConfiguration) -> Vec<LogFie
     rules
 }
 
-/// Parse a single `log_field` entry into a `LogFieldRule`.
 fn parse_log_field_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<LogFieldRule> {
     let [field_name, source] = entry.args.as_slice() else {
         return None;
@@ -146,7 +140,6 @@ fn parse_log_field_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Lo
     Some(LogFieldRule { field_name, source })
 }
 
-/// Parse a single `set_var` entry into a `SetVarRule`.
 fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetVarRule> {
     // Inline form: set_var source regex variable
     // Block form:  set_var source regex variable { ... }
@@ -181,7 +174,6 @@ fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetV
     })
 }
 
-/// Parse the optional block inside a `set_var` directive.
 fn parse_set_var_block(block: &ServerConfigurationBlock) -> SetVarOptions {
     let first_entry = |name: &str| {
         block

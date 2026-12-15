@@ -26,7 +26,6 @@ use ferron_observability::TraceAttributeValue;
 use crate::config::{LogFieldSource, parse_log_field_rules, parse_set_var_rules};
 use crate::validator::VariablesValidator;
 
-/// Module loader for the HTTP variables module.
 #[derive(Default)]
 pub struct HttpVariablesModuleLoader;
 
@@ -154,7 +153,6 @@ impl Stage<HttpContext> for VariablesStage {
             return Ok(());
         }
 
-        // Resolve all values first to avoid borrow conflicts
         let resolved: Vec<(String, String)> = rules
             .into_iter()
             .filter_map(|rule| {
