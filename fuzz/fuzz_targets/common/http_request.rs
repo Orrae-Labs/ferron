@@ -11,12 +11,7 @@ use http_body_util::BodyExt;
 pub fn parse_http_request(
     input: &[u8],
 ) -> Option<http::Request<http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>>> {
-    if input.is_empty() {
-        return None;
-    }
-
-    let mode = input[0];
-    let data = &input[1..];
+    let (&mode, data) = input.split_first()?;
 
     if data.is_empty() {
         return None;

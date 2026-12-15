@@ -28,37 +28,25 @@ struct ParsedInput<'a> {
 ///       [name: name_len bytes (UTF-8)]
 ///   [extra: remaining bytes for target-specific input]
 fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
-    if input.len() < 2 {
-        return None;
-    }
-
-    let selector = input[0];
-    let backend_count = input[1] as usize;
+    let (&selector, rest) = input.split_first()?;
+    let (&backend_count, mut rest) = rest.split_first()?;
+    let backend_count = usize::from(backend_count);
     if !(1..=30).contains(&backend_count) {
         return None;
     }
 
-    let mut pos = 2;
     let mut backends = Vec::with_capacity(backend_count);
     for _ in 0..backend_count {
-        if pos + 4 > input.len() {
-            return None;
-        }
-        let weight =
-            u32::from_le_bytes([input[pos], input[pos + 1], input[pos + 2], input[pos + 3]]);
-        pos += 4;
+        let (weight, after_weight) = rest.split_first_chunk::<4>()?;
+        let weight = u32::from_le_bytes(*weight);
 
-        if pos + 1 > input.len() {
+        let (&name_len, after_name_len) = after_weight.split_first()?;
+        let name_len = usize::from(name_len);
+        if name_len > 128 {
             return None;
         }
-        let name_len = input[pos] as usize;
-        pos += 1;
-
-        if pos + name_len > input.len() || name_len > 128 {
-            return None;
-        }
-        let name_bytes = &input[pos..pos + name_len];
-        pos += name_len;
+        let (name_bytes, after_name) = after_name_len.split_at_checked(name_len)?;
+        rest = after_name;
 
         let proxy_to = String::from_utf8(name_bytes.to_vec()).ok()?;
         backends.push(Arc::new(ResolvedUpstream {
@@ -80,7 +68,7 @@ fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
     Some(ParsedInput {
         selector: selector % 4,
         backends,
-        extra: &input[pos..],
+        extra: rest,
     })
 }
 

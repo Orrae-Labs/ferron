@@ -11,25 +11,13 @@ use ferron_http_ratelimit::fuzz::TokenBucketRegistry;
 fuzz_target!(|data: &[u8]| {
     let mut u = Unstructured::new(data);
 
-    let threads = match u.arbitrary::<u8>() {
-        Ok(t) => ((t as usize) % 32) + 1,
-        Err(_) => 2,
-    };
+    let threads = usize::from(u.arbitrary::<u8>().unwrap_or_default()) % 32 + 1;
 
-    let num_keys = match u.arbitrary::<u8>() {
-        Ok(k) => ((k as usize) % 8) + 1,
-        Err(_) => 1,
-    };
+    let num_keys = usize::from(u.arbitrary::<u8>().unwrap_or_default()) % 8 + 1;
 
-    let num_ops = match u.arbitrary::<u16>() {
-        Ok(n) => ((n as usize) % 1000) + 1,
-        Err(_) => 100,
-    };
+    let num_ops = usize::from(u.arbitrary::<u16>().unwrap_or_default()) % 1000 + 1;
 
-    let capacity = match u.arbitrary::<u16>() {
-        Ok(c) => ((c as u64) % 20) + 1,
-        Err(_) => 5,
-    };
+    let capacity = u64::from(u.arbitrary::<u16>().unwrap_or_default()) % 20 + 1;
 
     let refill_rate = 0.0_f64;
     let ttl_secs = 60u64;

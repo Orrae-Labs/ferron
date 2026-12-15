@@ -35,56 +35,33 @@ fn assert_no_control_chars(s: &str, label: &str) {
 }
 
 fn assert_forwarding_uppercase_hex(forwarding: &str) {
-    let bytes = forwarding.as_bytes();
-    for i in 0..bytes.len().saturating_sub(2) {
-        if bytes[i] == b'%' && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit()
+    for window in forwarding.as_bytes().windows(3) {
+        if let [b'%', h1, h2] = *window
+            && h1.is_ascii_hexdigit()
+            && h2.is_ascii_hexdigit()
+            && (h1.is_ascii_lowercase() || h2.is_ascii_lowercase())
         {
-            let h1 = bytes[i + 1];
-            let h2 = bytes[i + 2];
-            if (b'a'..=b'f').contains(&h1) || (b'a'..=b'f').contains(&h2) {
-                panic!(
-                    "forwarding must use uppercase hex digits: {} (found lowercase)",
-                    &forwarding[i..i + 3]
-                );
-            }
+            panic!(
+                "forwarding must use uppercase hex digits: {} (found lowercase)",
+                window.escape_ascii()
+            );
         }
     }
 }
 
 fn assert_routing_no_unreserved_encoding(routing: &str) {
-    let bytes = routing.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'%' {
-            let h1 = bytes[i + 1];
-            let h2 = bytes[i + 2];
-            if h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit() {
-                let v1 = if h1 >= b'a' {
-                    h1 - b'a' + 10
-                } else if h1 >= b'A' {
-                    h1 - b'A' + 10
-                } else {
-                    h1 - b'0'
-                };
-                let v2 = if h2 >= b'a' {
-                    h2 - b'a' + 10
-                } else if h2 >= b'A' {
-                    h2 - b'A' + 10
-                } else {
-                    h2 - b'0'
-                };
-                let value = (v1 << 4) | v2;
-                if matches!(value, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~')
-                {
-                    panic!(
-                        "routing contains unreserved character that should be decoded: %{} -> '{:?}'",
-                        format_args!("{:01X}{:01X}", value >> 4, value & 0x0F),
-                        value as char
-                    );
-                }
-            }
+    for window in routing.as_bytes().windows(3) {
+        if let [b'%', h1, h2] = *window
+            && let (Some(v1), Some(v2)) = (char::from(h1).to_digit(16), char::from(h2).to_digit(16))
+            && let Ok(value) = u8::try_from((v1 << 4) | v2)
+            && matches!(value, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~')
+        {
+            panic!(
+                "routing contains unreserved character that should be decoded: %{} -> '{:?}'",
+                format_args!("{:01X}{:01X}", value >> 4, value & 0x0F),
+                value as char
+            );
         }
-        i += 1;
     }
 }
 
