@@ -8,8 +8,69 @@
 
 use std::time::Duration;
 
+use super::RateLimitDecision;
 use super::runtime::try_get_secondary_handle;
-use super::{BackendError, RateLimitDecision};
+
+/// Failure of a Redis/Valkey backend operation.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RedisBackendError {
+    /// The `rate_limit_backend` block selects Redis without a `url`.
+    MissingUrl,
+    /// The configured URL does not parse.
+    InvalidUrl(redis::RedisError),
+    /// Opening the connection failed.
+    Connect(redis::RedisError),
+    /// Running the token-bucket script failed.
+    Script(redis::RedisError),
+    /// The operation did not finish within the configured timeout.
+    Timeout,
+    /// The task running the operation on the secondary runtime failed.
+    Join(tokio::task::JoinError),
+    /// No Tokio runtime is available to run Redis I/O on.
+    NotStarted,
+}
+
+impl std::fmt::Display for RedisBackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingUrl => {
+                f.write_str("invalid rate limit backend config: missing `url` for redis backend")
+            }
+            Self::InvalidUrl(error) => write!(f, "invalid rate limit backend config: {error}"),
+            Self::Connect(error) | Self::Script(error) => {
+                write!(f, "rate limit backend unavailable: {error}")
+            }
+            Self::Timeout => f.write_str("rate limit backend unavailable: redis timeout"),
+            Self::Join(error) => {
+                write!(
+                    f,
+                    "rate limit backend unavailable: redis task join failed: {error}"
+                )
+            }
+            Self::NotStarted => {
+                f.write_str("rate limit backend unavailable: module not yet initialized")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RedisBackendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // RedisError's Display already prints the error its source()
+            // returns, so skip that level to print each message once.
+            Self::InvalidUrl(error) | Self::Connect(error) | Self::Script(error) => {
+                error.source().and_then(std::error::Error::source)
+            }
+            Self::Join(error) => error.source(),
+            Self::MissingUrl | Self::Timeout | Self::NotStarted => None,
+        }
+    }
+}
 
 /// Lua token-bucket emulation.
 ///
@@ -83,13 +144,13 @@ impl RedisBackend {
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::Config`] when the URL cannot be parsed.
+    /// Returns [`RedisBackendError::InvalidUrl`] when the URL cannot be parsed.
     pub(crate) fn new(
         url: &str,
         key_prefix: String,
         timeout: Duration,
-    ) -> Result<Self, BackendError> {
-        let client = redis::Client::open(url).map_err(|e| BackendError::Config(e.to_string()))?;
+    ) -> Result<Self, RedisBackendError> {
+        let client = redis::Client::open(url).map_err(RedisBackendError::InvalidUrl)?;
         Ok(Self {
             client,
             key_prefix,
@@ -104,7 +165,7 @@ impl RedisBackend {
         capacity: u64,
         refill_rate: f64,
         ttl_secs: u64,
-    ) -> Result<RateLimitDecision, BackendError> {
+    ) -> Result<RateLimitDecision, RedisBackendError> {
         let redis_key = format!("{}{}", backend.key_prefix, namespaced_key);
         let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1000).max(1000)).unwrap_or(i64::MAX);
         let now_ms = std::time::SystemTime::now()
@@ -119,8 +180,8 @@ impl RedisBackend {
                         .client
                         .get_connection_manager()
                         .await
-                        .map_err(|e| BackendError::Unavailable(e.to_string()))?;
-                    Ok::<_, BackendError>(tokio::sync::Mutex::new(manager))
+                        .map_err(RedisBackendError::Connect)?;
+                    Ok::<_, RedisBackendError>(tokio::sync::Mutex::new(manager))
                 })
                 .await?;
             let script = redis::Script::new(TOKEN_BUCKET_LUA);
@@ -134,8 +195,7 @@ impl RedisBackend {
                 .invoke_async(&mut *guard)
                 .await;
             drop(guard);
-            let (allowed, retry_after_ms) =
-                invoke_result.map_err(|e| BackendError::Unavailable(e.to_string()))?;
+            let (allowed, retry_after_ms) = invoke_result.map_err(RedisBackendError::Script)?;
             Ok(RateLimitDecision {
                 allowed: allowed == 1,
                 retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
@@ -144,7 +204,7 @@ impl RedisBackend {
 
         tokio::time::timeout(backend.timeout, op)
             .await
-            .map_err(|_| BackendError::Unavailable("redis timeout".to_string()))?
+            .map_err(|_elapsed| RedisBackendError::Timeout)?
     }
 
     pub(crate) async fn try_consume(
@@ -153,7 +213,7 @@ impl RedisBackend {
         capacity: u64,
         refill_rate: f64,
         ttl_secs: u64,
-    ) -> Result<RateLimitDecision, BackendError> {
+    ) -> Result<RateLimitDecision, RedisBackendError> {
         let fut = Self::execute(
             self.clone(),
             key.to_string(),
@@ -167,9 +227,7 @@ impl RedisBackend {
                 // We are likely on a primary `zincio` thread; hop to Tokio.
                 // `handle.spawn` requires `Send`, and the redis future is `Send`.
 
-                handle.spawn(fut).await.map_err(|e| {
-                    BackendError::Unavailable(format!("redis task join failed: {e}"))
-                })?
+                handle.spawn(fut).await.map_err(RedisBackendError::Join)?
             }
             _ => {
                 if tokio::runtime::Handle::try_current().is_ok() {
@@ -177,9 +235,7 @@ impl RedisBackend {
                     fut.await
                 } else {
                     // Backend not yet available, bailing out...
-                    Err(BackendError::Unavailable(
-                        "module not yet initialized".into(),
-                    ))
+                    Err(RedisBackendError::NotStarted)
                 }
             }
         }
@@ -207,10 +263,22 @@ mod tests {
             .is_ok()
     }
 
+    #[test]
+    fn redis_error_message_is_printed_once() {
+        let refused =
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection refused");
+        let error = RedisBackendError::Connect(redis::RedisError::from(refused));
+        assert_eq!(
+            error.to_string(),
+            "rate limit backend unavailable: connection refused"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
     #[tokio::test]
     async fn redis_rejects_invalid_url_at_construction() {
         let err = RedisBackend::new("not a url %%", "p:".into(), Duration::from_millis(200));
-        assert!(matches!(err, Err(BackendError::Config(_))));
+        assert!(matches!(err, Err(RedisBackendError::InvalidUrl(_))));
     }
 
     #[tokio::test]
@@ -277,7 +345,7 @@ mod tests {
 
     #[tokio::test]
     async fn redis_unavailable_returns_error() {
-        // Unroutable port: expect Unavailable, stage maps it to fail-open/closed.
+        // Nothing listens on the port; the connection manager retries until the timeout.
         let backend = RedisBackend::new(
             "redis://127.0.0.1:6399/0",
             "test:rl:down:".into(),
@@ -288,7 +356,7 @@ mod tests {
             .try_consume("any", 10, 10.0, 60)
             .await
             .expect_err("expected unavailable");
-        assert!(matches!(err, BackendError::Unavailable(_)));
+        assert!(matches!(err, RedisBackendError::Timeout));
     }
 
     fn uuid_like() -> String {

@@ -14,7 +14,23 @@ mod token_bucket;
 
 use registry::TokenBucketRegistry;
 
-use super::{BackendError, RateLimitDecision};
+use super::RateLimitDecision;
+
+/// The registry holds `max_buckets` buckets and none is stale enough to evict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct AtCapacity;
+
+impl std::fmt::Display for AtCapacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rate limit registry at capacity")
+    }
+}
+
+impl std::error::Error for AtCapacity {}
 
 /// In-memory backend backed by [`TokenBucketRegistry`].
 ///
@@ -38,9 +54,9 @@ impl MemoryBackend {
         }
     }
 
-    pub(crate) fn try_consume(&self, key: &str) -> Result<RateLimitDecision, BackendError> {
+    pub(crate) fn try_consume(&self, key: &str) -> Result<RateLimitDecision, AtCapacity> {
         let Some(bucket) = self.registry.get_or_create(key) else {
-            return Err(BackendError::AtCapacity);
+            return Err(AtCapacity);
         };
         Ok(match bucket.try_consume_or_wait_time(1) {
             Ok(()) => RateLimitDecision {
@@ -62,9 +78,9 @@ impl MemoryBackend {
         clippy::future_not_send,
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
-    pub(crate) async fn consume_throttled(&self, key: &str) -> Result<bool, BackendError> {
+    pub(crate) async fn consume_throttled(&self, key: &str) -> Result<bool, AtCapacity> {
         let Some(bucket) = self.registry.get_or_create(key) else {
-            return Err(BackendError::AtCapacity);
+            return Err(AtCapacity);
         };
         let throttled = bucket.consume(1).await;
         Ok(throttled)

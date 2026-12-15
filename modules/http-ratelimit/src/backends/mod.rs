@@ -23,12 +23,12 @@ pub(crate) mod runtime;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use memory::MemoryBackend;
+pub(crate) use memory::{AtCapacity, MemoryBackend};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use redis::RedisBackend;
+pub(crate) use redis::{RedisBackend, RedisBackendError};
 
 /// Outcome of a single token-bucket consume attempt.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,33 +42,6 @@ pub(crate) struct RateLimitDecision {
     /// Seconds until a token is available (meaningful when denied).
     pub retry_after_secs: f64,
 }
-
-/// Backend failure modes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) enum BackendError {
-    /// In-memory registry at `max_buckets` capacity (backpressure).
-    AtCapacity,
-    /// Distributed backend unreachable/timed out.
-    Unavailable(String),
-    /// Invalid backend configuration.
-    Config(String),
-}
-
-impl std::fmt::Display for BackendError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AtCapacity => write!(f, "rate limit registry at capacity"),
-            Self::Unavailable(msg) => write!(f, "rate limit backend unavailable: {msg}"),
-            Self::Config(msg) => write!(f, "invalid rate limit backend config: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for BackendError {}
 
 /// Configured backend selected per request scope.
 #[derive(Clone)]
