@@ -24,8 +24,7 @@ use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
 
 use crate::backends::{
-    BackendError, MemoryBackend, RateLimitBackend, RateLimitBackendKind, RateLimitDecision,
-    RedisBackend,
+    BackendError, MemoryBackend, RateLimitBackendKind, RateLimitDecision, RedisBackend,
 };
 use crate::config::{
     BackendConfig, BackendType, RateLimitConfig, RateLimitZoneId, parse_backend_config,
@@ -257,11 +256,11 @@ impl RateLimitEngine {
         };
 
         let fingerprint = Self::rule_fingerprint(config);
-        let is_redis = matches!(*backend, RateLimitBackendKind::Redis(_));
-        let lookup_key = if is_redis {
-            Self::namespaced_key(scope.zone_id, &fingerprint, &key)
-        } else {
-            key.clone()
+        let lookup_key = match &*backend {
+            RateLimitBackendKind::Memory(_) => key.clone(),
+            RateLimitBackendKind::Redis(_) => {
+                Self::namespaced_key(scope.zone_id, &fingerprint, &key)
+            }
         };
         let request = TokenRequest {
             lookup_key: &lookup_key,
@@ -270,15 +269,20 @@ impl RateLimitEngine {
         };
 
         // Attempt to consume one token, mapping backend errors.
-        let decision = match backend
-            .try_consume(
-                request.lookup_key,
-                request.capacity,
-                request.refill_rate,
-                config.bucket_ttl_secs,
-            )
-            .await
-        {
+        let consumed = match &*backend {
+            RateLimitBackendKind::Memory(memory) => memory.try_consume(request.lookup_key).await,
+            RateLimitBackendKind::Redis(redis) => {
+                redis
+                    .try_consume(
+                        request.lookup_key,
+                        request.capacity,
+                        request.refill_rate,
+                        config.bucket_ttl_secs,
+                    )
+                    .await
+            }
+        };
+        let decision = match consumed {
             Ok(d) => d,
             Err(BackendError::AtCapacity) => {
                 Self::emit_at_capacity(ctx, scope);
@@ -309,7 +313,7 @@ impl RateLimitEngine {
 
         // Attempt to consume one token, with throttle handling.
         let (allowed, throttled, retry_after) = if config.throttle {
-            match Self::throttle(ctx, scope, &backend, is_redis, &request, &decision).await {
+            match Self::throttle(ctx, scope, &backend, &request, &decision).await {
                 ThrottleStep::Consumed {
                     allowed,
                     throttled,
@@ -370,7 +374,6 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         backend: &RateLimitBackendKind,
-        is_redis: bool,
         request: &TokenRequest<'_>,
         decision: &RateLimitDecision,
     ) -> ThrottleStep {
@@ -388,31 +391,34 @@ impl RateLimitEngine {
         if decision.allowed {
             return consumed(true, false, 0.0);
         }
-        if is_redis {
-            let wait = decision.retry_after_secs.clamp(0.0, 30.0);
-            if wait > 0.0 {
-                sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
+        match backend {
+            RateLimitBackendKind::Redis(redis) => {
+                let wait = decision.retry_after_secs.clamp(0.0, 30.0);
+                if wait > 0.0 {
+                    sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
+                }
+                match redis
+                    .try_consume(
+                        request.lookup_key,
+                        request.capacity,
+                        request.refill_rate,
+                        scope.config.bucket_ttl_secs,
+                    )
+                    .await
+                {
+                    Ok(second) if second.allowed => consumed(true, true, 0.0),
+                    Ok(second) => consumed(false, true, second.retry_after_secs),
+                    Err(BackendError::AtCapacity) => deny(),
+                    Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
+                }
             }
-            match backend
-                .try_consume(
-                    request.lookup_key,
-                    request.capacity,
-                    request.refill_rate,
-                    scope.config.bucket_ttl_secs,
-                )
-                .await
-            {
-                Ok(second) if second.allowed => consumed(true, true, 0.0),
-                Ok(second) => consumed(false, true, second.retry_after_secs),
-                Err(BackendError::AtCapacity) => deny(),
-                Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
-            }
-        } else {
-            // In-memory: delegate to the bucket's blocking consume.
-            match backend.consume_throttled(request.lookup_key).await {
-                Ok(was_throttled) => consumed(true, was_throttled, 0.0),
-                Err(BackendError::AtCapacity) => deny(),
-                Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
+            RateLimitBackendKind::Memory(memory) => {
+                // In-memory: delegate to the bucket's blocking consume.
+                match memory.consume_throttled(request.lookup_key).await {
+                    Ok(was_throttled) => consumed(true, was_throttled, 0.0),
+                    Err(BackendError::AtCapacity) => deny(),
+                    Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
+                }
             }
         }
     }

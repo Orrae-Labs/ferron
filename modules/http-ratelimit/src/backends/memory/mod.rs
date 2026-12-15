@@ -14,7 +14,7 @@ mod token_bucket;
 
 use registry::TokenBucketRegistry;
 
-use super::{BackendError, RateLimitBackend, RateLimitDecision};
+use super::{BackendError, RateLimitDecision};
 
 /// In-memory backend backed by [`TokenBucketRegistry`].
 ///
@@ -37,17 +37,8 @@ impl MemoryBackend {
             registry: TokenBucketRegistry::new(capacity, refill_rate, ttl_secs, max_buckets),
         }
     }
-}
 
-#[async_trait::async_trait(?Send)]
-impl RateLimitBackend for MemoryBackend {
-    async fn try_consume(
-        &self,
-        key: &str,
-        _capacity: u64,
-        _refill_rate: f64,
-        _ttl_secs: u64,
-    ) -> Result<RateLimitDecision, BackendError> {
+    pub(crate) async fn try_consume(&self, key: &str) -> Result<RateLimitDecision, BackendError> {
         let Some(bucket) = self.registry.get_or_create(key) else {
             return Err(BackendError::AtCapacity);
         };
@@ -69,7 +60,11 @@ impl RateLimitBackend for MemoryBackend {
     ///
     /// For memory this delegates to the bucket's blocking `consume`, which
     /// sleeps on the primary `zincio` timer.
-    async fn consume_throttled(&self, key: &str) -> Result<bool, BackendError> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+    )]
+    pub(crate) async fn consume_throttled(&self, key: &str) -> Result<bool, BackendError> {
         let Some(bucket) = self.registry.get_or_create(key) else {
             return Err(BackendError::AtCapacity);
         };

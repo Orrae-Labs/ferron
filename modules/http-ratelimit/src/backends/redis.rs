@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use super::runtime::try_get_secondary_handle;
-use super::{BackendError, RateLimitBackend, RateLimitDecision};
+use super::{BackendError, RateLimitDecision};
 
 /// Lua token-bucket emulation.
 ///
@@ -146,11 +146,8 @@ impl RedisBackend {
             .await
             .map_err(|_| BackendError::Unavailable("redis timeout".to_string()))?
     }
-}
 
-#[async_trait::async_trait(?Send)]
-impl RateLimitBackend for RedisBackend {
-    async fn try_consume(
+    pub(crate) async fn try_consume(
         &self,
         key: &str,
         capacity: u64,
@@ -187,22 +184,11 @@ impl RateLimitBackend for RedisBackend {
             }
         }
     }
-
-    async fn consume_throttled(&self, key: &str) -> Result<bool, BackendError> {
-        // Throttle over Redis is a single sleep, per agreed semantics:
-        // try once, sleep `retry_after`, retry once. Never busy-loop.
-        // The caller supplies capacity/rate/ttl via `try_consume`; this
-        // helper is unused for Redis (stage implements the sleep). Return
-        // `false` to indicate "not throttled" if somehow called.
-        let _ = key;
-        Ok(false)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backends::RateLimitBackend;
 
     fn test_url() -> String {
         std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/0".to_string())
