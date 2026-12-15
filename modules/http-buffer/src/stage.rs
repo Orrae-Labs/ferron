@@ -13,7 +13,6 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::TraceAttributeValue;
 use futures_util::stream::{self, StreamExt};
-use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 use typemap_rev::TypeMapKey;
@@ -79,11 +78,12 @@ impl HttpBufferStage {
     }
 }
 
-/// Reads frames from `body` up to `max_size` bytes and returns a body that
-/// yields the read frames followed by the rest of the stream.
+/// Reads frames from `body` and returns a body that yields the read frames
+/// followed by the rest of the stream.
 ///
 /// Reading stops when:
-/// - The buffer limit is reached (remaining stream is preserved)
+/// - The data read so far exceeds `max_size` bytes. The frame that crosses
+///   the limit is kept, so up to one frame more than `max_size` is held.
 /// - The body is fully consumed
 /// - A non-data frame (trailers) is encountered
 async fn buffer_body(
@@ -96,17 +96,12 @@ async fn buffer_body(
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| PipelineError::custom(e.to_string()))?;
 
-        if let Some(data) = frame.data_ref() {
-            let frame_size = data.len();
-            if collected_size.saturating_add(frame_size) > max_size {
-                // Add the frame (we'll go slightly over, which is acceptable)
-                buffered_frames.push(Frame::data(data.clone()));
-                break;
-            }
-            collected_size += frame_size;
-            buffered_frames.push(Frame::data(data.clone()));
-        } else {
-            buffered_frames.push(frame);
+        let within_limit = frame.data_ref().is_some_and(|data| {
+            collected_size = collected_size.saturating_add(data.len());
+            collected_size <= max_size
+        });
+        buffered_frames.push(frame);
+        if !within_limit {
             break;
         }
     }
