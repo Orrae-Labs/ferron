@@ -59,9 +59,9 @@ fn parse_http_request(
                 None
             }
         })
-        && let Ok(val) = http::HeaderValue::from_str(authority)
+        && let Ok(host_value) = http::HeaderValue::from_str(authority)
     {
-        builder = builder.header(http::header::HOST, val);
+        builder = builder.header(http::header::HOST, host_value);
     }
 
     for header in req.headers.iter() {
