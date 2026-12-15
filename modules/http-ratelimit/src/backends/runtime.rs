@@ -33,3 +33,20 @@ pub(crate) fn capture_secondary_handle(
     let _already_captured = SECONDARY_HANDLE.set(handle.clone());
     handle
 }
+
+/// Sleep that works on both primary (`zincio`) and secondary/tests (`tokio`).
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[expect(
+    clippy::future_not_send,
+    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+)]
+pub(crate) async fn sleep_for_throttle(duration: std::time::Duration) {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep(duration).await;
+    } else {
+        zincio::time::sleep(duration).await;
+    }
+}

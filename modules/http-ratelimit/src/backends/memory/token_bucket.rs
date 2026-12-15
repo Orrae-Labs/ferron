@@ -9,6 +9,8 @@ use std::time::Instant;
 use ferron_core::cast::u64_to_f64;
 use parking_lot::Mutex;
 
+use crate::backends::runtime::sleep_for_throttle;
+
 /// A single token bucket (not thread-safe).
 ///
 /// Uses floating-point tokens to support fractional refill rates.
@@ -163,19 +165,6 @@ impl ConcurrentTokenBucket {
                 return throttled;
             }
         }
-    }
-}
-
-/// Sleep that works on both primary (`zincio`) and secondary/tests (`tokio`).
-#[expect(
-    clippy::future_not_send,
-    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
-)]
-async fn sleep_for_throttle(duration: std::time::Duration) {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        tokio::time::sleep(duration).await;
-    } else {
-        zincio::time::sleep(duration).await;
     }
 }
 

@@ -23,6 +23,7 @@ use ferron_observability::{
 use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
 
+use crate::backends::runtime::sleep_for_throttle;
 use crate::backends::{
     BackendError, MemoryBackend, RateLimitBackendKind, RateLimitDecision, RedisBackend,
 };
@@ -289,24 +290,13 @@ impl RateLimitEngine {
                 return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
             }
             Err(e @ (BackendError::Unavailable(_) | BackendError::Config(_))) => {
-                Self::emit_backend_error(
-                    ctx,
-                    scope.zone_id,
-                    config,
-                    scope.backend_label,
-                    &e.to_string(),
-                );
+                Self::emit_backend_error(ctx, scope, &e.to_string());
                 if scope.fail_open {
-                    Self::emit_allowed(ctx, scope.zone_id, config, scope.backend_label, false);
+                    Self::emit_allowed(ctx, scope, false);
                     return RuleOutcome::Passed;
                 }
                 // Fail-closed: deny. Documented for high-security endpoints.
-                Self::emit_rejected_for_backend_error(
-                    ctx,
-                    scope.zone_id,
-                    config,
-                    scope.backend_label,
-                );
+                Self::emit_rejected_for_backend_error(ctx, scope);
                 return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
             }
         };
@@ -340,21 +330,9 @@ impl RateLimitEngine {
         error: &BackendError,
         throttled: bool,
     ) -> RuleOutcome {
-        Self::emit_backend_error(
-            ctx,
-            scope.zone_id,
-            scope.config,
-            scope.backend_label,
-            &error.to_string(),
-        );
+        Self::emit_backend_error(ctx, scope, &error.to_string());
         if scope.fail_open {
-            Self::emit_allowed(
-                ctx,
-                scope.zone_id,
-                scope.config,
-                scope.backend_label,
-                throttled,
-            );
+            Self::emit_allowed(ctx, scope, throttled);
             return RuleOutcome::Passed;
         }
         RuleOutcome::Denied(Self::make_response(scope.config.deny_status, 1.0))
@@ -608,13 +586,9 @@ impl RateLimitEngine {
     }
 
     /// Emit `ferron.ratelimit.backend_errors` and a WARN log for Redis failures.
-    fn emit_backend_error(
-        ctx: &mut HttpContext,
-        zone_id: &RateLimitZoneId,
-        config: &RateLimitConfig,
-        backend_label: &str,
-        error: &str,
-    ) {
+    fn emit_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>, error: &str) {
+        let zone_id = scope.zone_id;
+        let backend_label = scope.backend_label;
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
             target: "ferron-http-ratelimit",
@@ -638,20 +612,7 @@ impl RateLimitEngine {
         }));
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.backend_errors",
-            attributes: vec![
-                (
-                    "ferron.ratelimit.zone",
-                    MetricAttributeValue::String(zone_id.label().to_string()),
-                ),
-                (
-                    "ferron.ratelimit.key_type",
-                    MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                ),
-                (
-                    "ferron.ratelimit.backend",
-                    MetricAttributeValue::String(backend_label.to_string()),
-                ),
-            ],
+            attributes: scope.metric_attributes(),
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
             unit: Some(ERROR_UNIT),
@@ -670,29 +631,12 @@ impl RateLimitEngine {
     }
 
     /// Emit an `allowed` decision after a fail-open backend error.
-    fn emit_allowed(
-        ctx: &mut HttpContext,
-        zone_id: &RateLimitZoneId,
-        config: &RateLimitConfig,
-        backend_label: &str,
-        throttled: bool,
-    ) {
+    fn emit_allowed(ctx: &mut HttpContext, scope: &RuleScope<'_>, throttled: bool) {
+        let zone_id = scope.zone_id;
+        let backend_label = scope.backend_label;
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.allowed",
-            attributes: vec![
-                (
-                    "ferron.ratelimit.zone",
-                    MetricAttributeValue::String(zone_id.label().to_string()),
-                ),
-                (
-                    "ferron.ratelimit.key_type",
-                    MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                ),
-                (
-                    "ferron.ratelimit.backend",
-                    MetricAttributeValue::String(backend_label.to_string()),
-                ),
-            ],
+            attributes: scope.metric_attributes(),
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
             unit: Some("{request}"),
@@ -728,28 +672,12 @@ impl RateLimitEngine {
     }
 
     /// Emit a `rejected` span/metrics for fail-closed backend errors.
-    fn emit_rejected_for_backend_error(
-        ctx: &mut HttpContext,
-        zone_id: &RateLimitZoneId,
-        config: &RateLimitConfig,
-        backend_label: &str,
-    ) {
+    fn emit_rejected_for_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
+        let zone_id = scope.zone_id;
+        let backend_label = scope.backend_label;
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.rejected",
-            attributes: vec![
-                (
-                    "ferron.ratelimit.zone",
-                    MetricAttributeValue::String(zone_id.label().to_string()),
-                ),
-                (
-                    "ferron.ratelimit.key_type",
-                    MetricAttributeValue::String(key_type_label(&config.key).to_string()),
-                ),
-                (
-                    "ferron.ratelimit.backend",
-                    MetricAttributeValue::String(backend_label.to_string()),
-                ),
-            ],
+            attributes: scope.metric_attributes(),
             ty: MetricType::Counter,
             value: MetricValue::U64(1),
             unit: Some("{request}"),
@@ -878,19 +806,6 @@ const fn key_type_label(key: &KeyExtractor) -> &'static str {
         KeyExtractor::RemoteAddress => "ip",
         KeyExtractor::Uri => "uri",
         KeyExtractor::Header(_) => "header",
-    }
-}
-
-/// Sleep that works on both primary (`zincio`) and secondary/tests (`tokio`).
-#[expect(
-    clippy::future_not_send,
-    reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
-)]
-async fn sleep_for_throttle(duration: std::time::Duration) {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        tokio::time::sleep(duration).await;
-    } else {
-        zincio::time::sleep(duration).await;
     }
 }
 
