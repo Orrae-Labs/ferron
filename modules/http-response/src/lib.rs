@@ -17,8 +17,8 @@ mod config;
 mod stage;
 mod validator;
 
-pub use stage::{EarlyHintsStage, HttpResponseStage, ResponseEngine};
-pub use validator::HttpResponseValidator;
+use stage::{EarlyHintsStage, HttpResponseStage, ResponseEngine};
+use validator::HttpResponseValidator;
 
 use std::collections::HashMap;
 use std::sync::Arc;

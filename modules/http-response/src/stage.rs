@@ -27,16 +27,32 @@ use rustc_hash::FxBuildHasher;
 const LOG_TARGET: &str = "ferron-http-response";
 
 /// Shared state for the http-response module.
-pub struct ResponseEngine {
-    pub compiled_regexes: DashMap<String, Arc<regex::Regex>, FxBuildHasher>,
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ResponseEngine {
+    compiled_regexes: DashMap<String, Arc<regex::Regex>, FxBuildHasher>,
 }
 
 impl ResponseEngine {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             compiled_regexes: DashMap::with_hasher(FxBuildHasher),
         }
+    }
+
+    /// Returns `pattern` compiled, from the cache or compiled and cached on first use, or
+    /// `None` when `pattern` is not a valid regular expression.
+    pub(crate) fn compiled_regex(&self, pattern: &str) -> Option<Arc<regex::Regex>> {
+        if let Some(regex) = self.compiled_regexes.get(pattern) {
+            return Some(Arc::clone(&regex));
+        }
+        let regex = Arc::new(regex::Regex::new(pattern).ok()?);
+        self.compiled_regexes
+            .insert(pattern.to_string(), Arc::clone(&regex));
+        Some(regex)
     }
 }
 
@@ -47,13 +63,17 @@ impl Default for ResponseEngine {
 }
 
 /// Pipeline stage that enforces abort, IP access control, and custom status codes.
-pub struct HttpResponseStage {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct HttpResponseStage {
     engine: Arc<ResponseEngine>,
 }
 
 impl HttpResponseStage {
     #[must_use]
-    pub const fn new(engine: Arc<ResponseEngine>) -> Self {
+    pub(crate) const fn new(engine: Arc<ResponseEngine>) -> Self {
         Self { engine }
     }
 
@@ -334,7 +354,11 @@ impl Stage<HttpContext> for HttpResponseStage {
 /// This stage evaluates the `early_hints` directive and sends a 103 Early Hints
 /// response with the configured `Link` headers before the final response is ready.
 /// The stage never short-circuits the pipeline: it always returns `Ok(true)`.
-pub struct EarlyHintsStage;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct EarlyHintsStage;
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for EarlyHintsStage {

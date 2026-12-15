@@ -196,23 +196,10 @@ impl StatusRule {
                     .and_then(|v| v.as_string_with_interpolations(ctx));
 
                 if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {
-                    match engine.compiled_regexes.get(regex_str) {
-                        Some(re) => {
-                            regex = Some(re.clone());
-                        }
-                        _ => match Regex::new(regex_str) {
-                            Ok(re) => {
-                                let re = Arc::new(re);
-                                engine
-                                    .compiled_regexes
-                                    .insert(regex_str.to_string(), re.clone());
-                                regex = Some(re);
-                            }
-                            Err(_) => {
-                                continue;
-                            }
-                        },
-                    }
+                    let Some(compiled) = engine.compiled_regex(regex_str) else {
+                        continue;
+                    };
+                    regex = Some(compiled);
                 }
             }
 
