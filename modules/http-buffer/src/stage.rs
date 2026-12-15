@@ -40,12 +40,6 @@ impl HttpBufferStage {
         Self
     }
 
-    /// Buffer the request body up to `max_size` bytes.
-    ///
-    /// Collects frames from the request body until either:
-    /// - The buffer limit is reached (remaining stream is preserved)
-    /// - The body is fully consumed
-    /// - A non-data frame (trailers) is encountered
     async fn buffer_request_body(
         ctx: &mut HttpContext,
         max_size: usize,
@@ -54,68 +48,18 @@ impl HttpBufferStage {
             return Ok(());
         };
 
-        let (parts, mut body) = req.into_parts();
-        let mut buffered_frames = Vec::new();
-        let mut collected_size = 0usize;
-
-        while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(|e| PipelineError::custom(e.to_string()))?;
-
-            if let Some(data) = frame.data_ref() {
-                let frame_size = data.len();
-                if collected_size.saturating_add(frame_size) > max_size {
-                    // Add the frame (we'll go slightly over, which is acceptable)
-                    buffered_frames.push(Frame::data(data.clone()));
-                    break;
-                }
-                collected_size += frame_size;
-                buffered_frames.push(Frame::data(data.clone()));
-            } else {
-                buffered_frames.push(frame);
-                break;
-            }
-        }
-
-        let prefix_stream = stream::iter(buffered_frames.into_iter().map(Ok));
-        let chained = prefix_stream.chain(BodyStream::new(body));
-        let new_body = StreamBody::new(chained).boxed_unsync();
-
+        let (parts, body) = req.into_parts();
+        let new_body = buffer_body(body, max_size).await?;
         ctx.req = Some(http::Request::from_parts(parts, new_body));
         Ok(())
     }
 
-    /// Buffer the response body up to `max_size` bytes.
-    ///
-    /// Similar to request buffering but operates on the response.
     async fn buffer_response_body(
         response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
         max_size: usize,
     ) -> Result<http::Response<UnsyncBoxBody<Bytes, io::Error>>, PipelineError> {
-        let (parts, mut body) = response.into_parts();
-        let mut buffered_frames = Vec::new();
-        let mut collected_size = 0usize;
-
-        while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(|e| PipelineError::custom(e.to_string()))?;
-
-            if let Some(data) = frame.data_ref() {
-                let frame_size = data.len();
-                if collected_size.saturating_add(frame_size) > max_size {
-                    buffered_frames.push(Frame::data(data.clone()));
-                    break;
-                }
-                collected_size += frame_size;
-                buffered_frames.push(Frame::data(data.clone()));
-            } else {
-                buffered_frames.push(frame);
-                break;
-            }
-        }
-
-        let prefix_stream = stream::iter(buffered_frames.into_iter().map(Ok));
-        let chained = prefix_stream.chain(BodyStream::new(body));
-        let new_body = StreamBody::new(chained).boxed_unsync();
-
+        let (parts, body) = response.into_parts();
+        let new_body = buffer_body(body, max_size).await?;
         Ok(http::Response::from_parts(parts, new_body))
     }
 
@@ -133,6 +77,43 @@ impl HttpBufferStage {
 
         false
     }
+}
+
+/// Reads frames from `body` up to `max_size` bytes and returns a body that
+/// yields the read frames followed by the rest of the stream.
+///
+/// Reading stops when:
+/// - The buffer limit is reached (remaining stream is preserved)
+/// - The body is fully consumed
+/// - A non-data frame (trailers) is encountered
+async fn buffer_body(
+    mut body: UnsyncBoxBody<Bytes, io::Error>,
+    max_size: usize,
+) -> Result<UnsyncBoxBody<Bytes, io::Error>, PipelineError> {
+    let mut buffered_frames = Vec::new();
+    let mut collected_size = 0usize;
+
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| PipelineError::custom(e.to_string()))?;
+
+        if let Some(data) = frame.data_ref() {
+            let frame_size = data.len();
+            if collected_size.saturating_add(frame_size) > max_size {
+                // Add the frame (we'll go slightly over, which is acceptable)
+                buffered_frames.push(Frame::data(data.clone()));
+                break;
+            }
+            collected_size += frame_size;
+            buffered_frames.push(Frame::data(data.clone()));
+        } else {
+            buffered_frames.push(frame);
+            break;
+        }
+    }
+
+    let prefix_stream = stream::iter(buffered_frames.into_iter().map(Ok));
+    let chained = prefix_stream.chain(BodyStream::new(body));
+    Ok(StreamBody::new(chained).boxed_unsync())
 }
 
 #[async_trait(?Send)]
