@@ -5,8 +5,8 @@
 //! The [`TraceContext`] is stored in [`HttpContext::extensions`](crate::HttpContext::extensions)
 //! via the [`TraceContextKey`] and is available throughout the request pipeline.
 
-use http::header::HeaderValue;
 use http::HeaderMap;
+use http::header::HeaderValue;
 use rand::Rng;
 
 /// A W3C Trace Context representation for distributed tracing.
@@ -130,15 +130,15 @@ pub fn inject_trace_headers(headers: &mut HeaderMap, tc: &TraceContext) {
     if let Ok(v) = HeaderValue::from_str(&tp) {
         headers.insert("traceparent", v);
     }
-    if let Some(ts) = &tc.tracestate {
-        if let Ok(v) = HeaderValue::from_str(ts) {
-            headers.insert("tracestate", v);
-        }
+    if let Some(ts) = &tc.tracestate
+        && let Ok(v) = HeaderValue::from_str(ts)
+    {
+        headers.insert("tracestate", v);
     }
-    if let Some(b) = &tc.baggage {
-        if let Ok(v) = HeaderValue::from_str(b) {
-            headers.insert("baggage", v);
-        }
+    if let Some(b) = &tc.baggage
+        && let Ok(v) = HeaderValue::from_str(b)
+    {
+        headers.insert("baggage", v);
     }
 }
 

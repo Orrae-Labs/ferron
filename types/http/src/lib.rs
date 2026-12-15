@@ -31,8 +31,8 @@ pub mod variables;
 
 use std::net::SocketAddr;
 
-use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::Variables;
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_observability::CompositeEventSink;
 use http::{HeaderMap, Request, Response, Uri};
 use http_body_util::combinators::UnsyncBoxBody;

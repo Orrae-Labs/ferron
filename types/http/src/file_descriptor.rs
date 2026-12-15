@@ -221,10 +221,10 @@ impl ReusedFile {
                     break;
                 }
             }
-            if let Some(item) = cache.entries.get(&path_key) {
-                if item.handles.is_empty() {
-                    cache.entries.remove(&path_key);
-                }
+            if let Some(item) = cache.entries.get(&path_key)
+                && item.handles.is_empty()
+            {
+                cache.entries.remove(&path_key);
             }
             result
         });

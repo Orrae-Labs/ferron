@@ -12,7 +12,7 @@
 /// ```
 #[macro_export]
 macro_rules! format_page {
-    ($contents:expr, $title:expr, $css:expr) => {{
+    ($contents:expr_2021, $title:expr_2021, $css:expr_2021) => {{
         let css = $css
             .into_iter()
             .map(|css| format!("<style>{}</style>", css))

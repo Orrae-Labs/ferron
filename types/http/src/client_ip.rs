@@ -196,10 +196,10 @@ fn parse_trusted_proxy_allowlist(
     if let Some(entries) = children.directives.get("trusted_proxy") {
         for entry in entries {
             for arg in &entry.args {
-                if let Some(value) = arg.as_string_with_interpolations(ctx) {
-                    if let Ok(cidr) = value.parse::<IpCidr>() {
-                        trusted_proxies.push(cidr);
-                    }
+                if let Some(value) = arg.as_string_with_interpolations(ctx)
+                    && let Ok(cidr) = value.parse::<IpCidr>()
+                {
+                    trusted_proxies.push(cidr);
                 }
             }
         }
