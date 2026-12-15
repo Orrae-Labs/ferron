@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -205,10 +204,6 @@ struct TlsHttpModule {
 impl ferron_core::Module for TlsHttpModule {
     fn name(&self) -> &'static str {
         "tls-http"
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     fn start(

@@ -328,11 +328,6 @@ impl Module for ReverseProxyModule {
     }
 
     #[inline]
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    #[inline]
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         // Capture the secondary Tokio runtime handle for SRV lookups and pool gauge emission
         let (secondary_handle, pool_sink) =

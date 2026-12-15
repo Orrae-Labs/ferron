@@ -382,11 +382,6 @@ impl Module for OtlpObservabilityModule {
     }
 
     #[inline]
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    #[inline]
     fn start(
         &self,
         runtime: &mut ferron_core::runtime::Runtime,

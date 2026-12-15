@@ -76,10 +76,6 @@ impl Module for ConsoleObservabilityModule {
         "observability-consolelog"
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn start(
         &self,
         _runtime: &mut ferron_core::runtime::Runtime,

@@ -108,10 +108,6 @@ impl Module for AdminApiModule {
         "admin-api"
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let config = self.config.load_full();
         let full_config = self.full_config.load_full();

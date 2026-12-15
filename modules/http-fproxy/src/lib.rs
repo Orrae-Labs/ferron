@@ -188,10 +188,6 @@ impl Module for ForwardProxyModule {
         "http-fproxy"
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         // Capture the secondary runtime handle for DNS resolution
         get_secondary_runtime_handle(runtime)?;

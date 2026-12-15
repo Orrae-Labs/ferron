@@ -1172,10 +1172,6 @@ impl Module for BasicHttpModule {
         "http-server"
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let port = if self.port != 0 { self.port } else { 80 };
 
@@ -1308,9 +1304,6 @@ impl UnixHttpModule {
 impl Module for UnixHttpModule {
     fn name(&self) -> &'static str {
         "http-server-unix"
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let config = self.config.load();

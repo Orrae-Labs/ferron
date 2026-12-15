@@ -47,8 +47,6 @@ pub mod registry;
 pub mod runtime;
 pub mod shutdown;
 
-use std::any::Any;
-
 /// A server component that can be registered and started at runtime.
 ///
 /// Modules are the primary extension point in Ferron. Each module provides
@@ -71,10 +69,6 @@ use std::any::Any;
 ///         "my_module"
 ///     }
 ///
-///     fn as_any(&self) -> &dyn std::any::Any {
-///         self
-///     }
-///
 ///     fn start(
 ///         &self,
 ///         runtime: &mut ferron_core::runtime::Runtime,
@@ -92,11 +86,6 @@ pub trait Module: Send + Sync {
     /// The name is used for identification and logging. It must be stable
     /// across server restarts because configuration may reference it.
     fn name(&self) -> &str;
-
-    /// Returns this trait object as [`Any`] for downcasting.
-    ///
-    /// The default implementation returns `self`, which works for most cases.
-    fn as_any(&self) -> &dyn Any;
 
     /// Start the module after all configuration and stages have been registered.
     ///

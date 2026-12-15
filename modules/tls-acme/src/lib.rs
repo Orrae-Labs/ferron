@@ -448,10 +448,6 @@ impl Module for TlsAcmeModule {
         "tls-acme"
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
         let generation = self.task_state.promote_generation();
         let configs = generation.configs.clone();
