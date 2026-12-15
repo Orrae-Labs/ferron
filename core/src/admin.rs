@@ -9,9 +9,9 @@
 //! All fields use lock-free atomics or [`parking_lot::RwLock`] for safe
 //! concurrent access from multiple threads.
 
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
-use std::sync::LazyLock;
 use std::time::{Instant, SystemTime};
 
 /// Default mtime used before any configuration has been loaded.
@@ -150,12 +150,11 @@ pub static ADMIN_METRICS: LazyLock<AdminMetrics> = LazyLock::new(AdminMetrics::n
 pub fn check_config_drift(metadata: &ConfigurationDriftMetadata) -> bool {
     let mut latest_mtime = std::time::UNIX_EPOCH;
     for file_path in &metadata.config_files {
-        if let Ok(m) = std::fs::metadata(file_path) {
-            if let Ok(mtime) = m.modified() {
-                if mtime > latest_mtime {
-                    latest_mtime = mtime;
-                }
-            }
+        if let Ok(m) = std::fs::metadata(file_path)
+            && let Ok(mtime) = m.modified()
+            && mtime > latest_mtime
+        {
+            latest_mtime = mtime;
         }
     }
     latest_mtime != metadata.config_mtime

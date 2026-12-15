@@ -317,19 +317,19 @@ impl<C> StageRegistry<C> {
                     StageConstraint::Before(other) => {
                         // This stage must come before 'other'
                         // Edge: this -> other
-                        if let Some(&other_idx) = name_to_idx.get(other.as_str()) {
-                            if graph.entry(i).or_default().insert(other_idx) {
-                                *in_degree.entry(other_idx).or_insert(0) += 1;
-                            }
+                        if let Some(&other_idx) = name_to_idx.get(other.as_str())
+                            && graph.entry(i).or_default().insert(other_idx)
+                        {
+                            *in_degree.entry(other_idx).or_insert(0) += 1;
                         }
                     }
                     StageConstraint::After(other) => {
                         // This stage must come after 'other'
                         // Edge: other -> this
-                        if let Some(&other_idx) = name_to_idx.get(other.as_str()) {
-                            if graph.entry(other_idx).or_default().insert(i) {
-                                *in_degree.entry(i).or_insert(0) += 1;
-                            }
+                        if let Some(&other_idx) = name_to_idx.get(other.as_str())
+                            && graph.entry(other_idx).or_default().insert(i)
+                        {
+                            *in_degree.entry(i).or_insert(0) += 1;
                         }
                     }
                 }
@@ -339,7 +339,7 @@ impl<C> StageRegistry<C> {
         // Kahn's algorithm for topological sort
         let mut queue: Vec<usize> = in_degree
             .iter()
-            .filter(|(_, &deg)| deg == 0)
+            .filter(|&(_, &deg)| deg == 0)
             .map(|(&idx, _)| idx)
             .collect();
 
@@ -538,11 +538,11 @@ impl Registry {
         let mut registries = self.stage_registries.write();
 
         // Check if registry exists for this type
-        if let Some(erased) = registries.get(&type_id) {
-            if let Some(typed) = erased.as_any().downcast_ref::<TypedStageRegistry<C>>() {
-                typed.get_registry().register(factory);
-                return;
-            }
+        if let Some(erased) = registries.get(&type_id)
+            && let Some(typed) = erased.as_any().downcast_ref::<TypedStageRegistry<C>>()
+        {
+            typed.get_registry().register(factory);
+            return;
         }
 
         let registry = Arc::new(StageRegistry::<C>::new());
@@ -604,11 +604,11 @@ impl Registry {
         let mut registries = self.provider_registries.write();
 
         // Check if registry exists for this type
-        if let Some(erased) = registries.get(&type_id) {
-            if let Some(typed) = erased.as_any().downcast_ref::<TypedProviderRegistry<C>>() {
-                typed.get_registry().register(factory);
-                return;
-            }
+        if let Some(erased) = registries.get(&type_id)
+            && let Some(typed) = erased.as_any().downcast_ref::<TypedProviderRegistry<C>>()
+        {
+            typed.get_registry().register(factory);
+            return;
         }
 
         let registry = Arc::new(ProviderRegistry::<C>::new());

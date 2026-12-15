@@ -101,12 +101,12 @@ mod nested;
 #[macro_export]
 macro_rules! validate_directive {
     // No arguments expected
-    ($config:expr, $used:expr, $name:ident, no_args, $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, no_args, $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, exact 0, $body)
     };
 
     // Any number of arguments (0 or more) with type pattern validation - must come before args($count:expr)
-    ($config:expr, $used:expr, $name:ident, args(*) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(*) => [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -129,7 +129,7 @@ macro_rules! validate_directive {
     };
 
     // Optional directive with any number of arguments and type pattern validation - must come before optional args($count:expr)
-    ($config:expr, $used:expr, $name:ident, optional args(*) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(*) => [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -151,77 +151,77 @@ macro_rules! validate_directive {
     };
 
     // Minimum argument count
-    ($config:expr, $used:expr, $name:ident, args(min = $min:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(min = $min:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, min $min, $body)
     };
 
     // Maximum argument count
-    ($config:expr, $used:expr, $name:ident, args(max = $max:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(max = $max:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, max $max, $body)
     };
 
     // Argument range (inclusive)
-    ($config:expr, $used:expr, $name:ident, args(min = $min:expr, max = $max:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(min = $min:expr_2021, max = $max:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner_range $config, $used, $name, $min..=$max, $body)
     };
 
     // Exact argument count
-    ($config:expr, $used:expr, $name:ident, args($count:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args($count:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, exact $count, $body)
     };
 
     // Exact argument count with type patterns
-    ($config:expr, $used:expr, $name:ident, args($count:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args($count:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, exact $count, [$($pattern),+], $body)
     };
 
     // Minimum argument count with type patterns
-    ($config:expr, $used:expr, $name:ident, args(min = $min:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(min = $min:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, min $min, [$($pattern),+], $body)
     };
 
     // Maximum argument count with type patterns
-    ($config:expr, $used:expr, $name:ident, args(max = $max:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(max = $max:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, max $max, [$($pattern),+], $body)
     };
 
     // Argument range with type patterns
-    ($config:expr, $used:expr, $name:ident, args($range:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args($range:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_range $config, $used, $name, $range, [$($pattern),+], $body)
     };
 
     // Optional directive with exact arg count and type patterns
-    ($config:expr, $used:expr, $name:ident, optional args($count:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, [$($pattern),+], $body)
     };
 
     // Optional directive with minimum arg count and type patterns
-    ($config:expr, $used:expr, $name:ident, optional args(min = $min:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(min = $min:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, min $min, [$($pattern),+], $body)
     };
 
     // Optional directive with maximum arg count and type patterns
-    ($config:expr, $used:expr, $name:ident, optional args(max = $max:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(max = $max:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, max $max, [$($pattern),+], $body)
     };
 
     // Optional directive with arg range and type patterns
-    ($config:expr, $used:expr, $name:ident, optional args($range:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($range:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional_range $config, $used, $name, $range, [$($pattern),+], $body)
     };
 
     // Optional arguments (0 or more, no validation)
-    ($config:expr, $used:expr, $name:ident, args(?), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args(?), $body:block) => {
         $crate::validate_directive!(@inner $config, $used, $name, any, $body)
     };
 
     // Optional directive (no error if missing) - no args
-    ($config:expr, $used:expr, $name:ident, optional, $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional, $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, none, $body)
     };
 
     // Optional directive with arg count and type patterns
-    ($config:expr, $used:expr, $name:ident, optional args($count:expr) => [$($pattern:pat),+], $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, {
             $crate::validate_args!(directive, [$($pattern),+]);
             $body
@@ -229,32 +229,32 @@ macro_rules! validate_directive {
     };
 
     // Optional directive with minimum arg count
-    ($config:expr, $used:expr, $name:ident, optional args(min = $min:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(min = $min:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, min $min, $body)
     };
 
     // Optional directive with maximum arg count
-    ($config:expr, $used:expr, $name:ident, optional args(max = $max:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(max = $max:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, max $max, $body)
     };
 
     // Optional directive with arg range
-    ($config:expr, $used:expr, $name:ident, optional args(min = $min:expr, max = $max:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(min = $min:expr_2021, max = $max:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner_optional_range $config, $used, $name, $min..=$max, $body)
     };
 
     // Optional directive with exact arg count
-    ($config:expr, $used:expr, $name:ident, optional args($count:expr), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count:expr_2021), $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, $body)
     };
 
     // Optional directive with optional args
-    ($config:expr, $used:expr, $name:ident, optional args(?), $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(?), $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, any, $body)
     };
 
     // Multiple variations with "or" operator - required directive
-    ($config:expr, $used:expr, $name:ident, args($count1:expr) => [$($pattern1:pat),+] $(| args($countN:expr) => [$($patternN:pat),+])+ , $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+ , $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -288,7 +288,7 @@ macro_rules! validate_directive {
     };
 
     // Multiple variations with "or" operator - optional directive
-    ($config:expr, $used:expr, $name:ident, optional args($count1:expr) => [$($pattern1:pat),+] $(| args($countN:expr) => [$($patternN:pat),+])+ , $body:block) => {
+    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+ , $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -322,7 +322,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for required directives - exact count without patterns
-    (@inner $config:expr, $used:expr, $name:ident, exact $count:expr, $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, exact $count:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -343,7 +343,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for required directives - exact count with patterns
-    (@inner $config:expr, $used:expr, $name:ident, exact $count:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, exact $count:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -365,7 +365,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - minimum args without patterns
-    (@inner $config:expr, $used:expr, $name:ident, min $min:expr, $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, min $min:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -386,7 +386,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - minimum args with patterns
-    (@inner $config:expr, $used:expr, $name:ident, min $min:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, min $min:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -408,7 +408,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - maximum args without patterns
-    (@inner $config:expr, $used:expr, $name:ident, max $max:expr, $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, max $max:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -429,7 +429,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - maximum args with patterns
-    (@inner $config:expr, $used:expr, $name:ident, max $max:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, max $max:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -451,7 +451,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - range without patterns
-    (@inner_range $config:expr, $used:expr, $name:ident, $range:expr, $body:block) => {
+    (@inner_range $config:expr_2021, $used:expr_2021, $name:ident, $range:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -472,7 +472,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - range with patterns
-    (@inner_range $config:expr, $used:expr, $name:ident, $range:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner_range $config:expr_2021, $used:expr_2021, $name:ident, $range:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -494,7 +494,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation - any number of args
-    (@inner $config:expr, $used:expr, $name:ident, any, $body:block) => {
+    (@inner $config:expr_2021, $used:expr_2021, $name:ident, any, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -506,7 +506,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - none
-    (@inner_optional $config:expr, $used:expr, $name:ident, none, $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, none, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -517,7 +517,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - exact count without patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, exact $count:expr, $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, exact $count:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -538,7 +538,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - exact count with patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, exact $count:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, exact $count:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -562,7 +562,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - min without patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, min $min:expr, $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, min $min:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -583,7 +583,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - min with patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, min $min:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, min $min:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -607,7 +607,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - max without patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, max $max:expr, $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, max $max:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -628,7 +628,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - max with patterns
-    (@inner_optional $config:expr, $used:expr, $name:ident, max $max:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, max $max:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -652,7 +652,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - range without patterns
-    (@inner_optional_range $config:expr, $used:expr, $name:ident, $range:expr, $body:block) => {
+    (@inner_optional_range $config:expr_2021, $used:expr_2021, $name:ident, $range:expr_2021, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -673,7 +673,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - range with patterns
-    (@inner_optional_range $config:expr, $used:expr, $name:ident, $range:expr, [$($pattern:pat),+], $body:block) => {
+    (@inner_optional_range $config:expr_2021, $used:expr_2021, $name:ident, $range:expr_2021, [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -697,7 +697,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - any
-    (@inner_optional $config:expr, $used:expr, $name:ident, any, $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, any, $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -708,7 +708,7 @@ macro_rules! validate_directive {
     };
 
     // Internal implementation for optional directives - all arguments must match pattern (any count)
-    (@inner_optional $config:expr, $used:expr, $name:ident, all_patterns [$($pattern:pat),+], $body:block) => {
+    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, all_patterns [$($pattern:pat),+], $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
@@ -736,7 +736,7 @@ macro_rules! validate_directive {
 /// `diagnostics` must be `&mut Vec<ConfigurationValidatorDiagnostic>`, `scope` is `Option<String>`.
 #[macro_export]
 macro_rules! check_unused_subdirectives {
-    ($block:expr, $used:expr, $diagnostics:expr, $scope:expr) => {
+    ($block:expr_2021, $used:expr_2021, $diagnostics:expr_2021, $scope:expr_2021) => {
         for (directive_name, span) in $block.directives
             .iter()
             .filter(|d| !$used.contains(d.0))
@@ -762,7 +762,7 @@ macro_rules! check_unused_subdirectives {
 /// ```
 #[macro_export]
 macro_rules! require_directive {
-    ($config:expr, $used:expr, $name:literal, $error:literal) => {
+    ($config:expr_2021, $used:expr_2021, $name:literal, $error:literal) => {
         $used.insert($name.to_string());
         let directives = $config.directives.get(stringify!($name)).ok_or($error)?;
         directives

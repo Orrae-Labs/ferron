@@ -25,8 +25,8 @@
 //! | [`Debug`](LogLevel::Debug) | [`log_debug!`](crate::log_debug) | Detailed diagnostic information |
 
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(windows)]
 use parking_lot::Mutex;
@@ -84,9 +84,9 @@ struct WindowsEventSource {
 #[cfg(windows)]
 impl WindowsEventSource {
     fn new(source_name: &str) -> anyhow::Result<Self> {
-        use windows::core::PCWSTR;
         use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows::Win32::System::EventLog::RegisterEventSourceW;
+        use windows::core::PCWSTR;
 
         let source_name_wide: Vec<u16> = source_name.encode_utf16().chain(Some(0)).collect();
         // SAFETY: both arguments are null or NUL-terminated UTF-16 buffers that
@@ -103,11 +103,11 @@ impl WindowsEventSource {
     }
 
     fn log(&self, level: LogLevel, message: &str) {
-        use windows::core::PCWSTR;
         use windows::Win32::System::EventLog::{
-            ReportEventW, EVENTLOG_AUDIT_SUCCESS, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE,
-            EVENTLOG_WARNING_TYPE,
+            EVENTLOG_AUDIT_SUCCESS, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE,
+            EVENTLOG_WARNING_TYPE, ReportEventW,
         };
+        use windows::core::PCWSTR;
 
         let event_type = match level {
             LogLevel::Error => EVENTLOG_ERROR_TYPE,
@@ -297,7 +297,7 @@ impl AppLogger {
     }
 
     fn flush() {
-        use std::io::{stderr, stdout, Write};
+        use std::io::{Write, stderr, stdout};
         let _stdout_flush_failure_has_nowhere_to_go = stdout().flush();
         let _stderr_flush_failure_has_nowhere_to_go = stderr().flush();
     }

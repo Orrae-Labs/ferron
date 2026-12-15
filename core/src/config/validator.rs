@@ -46,7 +46,7 @@ pub struct ConfigurationValidatorScopedKey {
 /// Macro for creating [`ConfigurationValidatorScopedKey`] values.
 #[macro_export]
 macro_rules! config_validator_scoped_key {
-    ($namespace:literal, $module:expr) => {
+    ($namespace:literal, $module:expr_2021) => {
         (::ferron_core::config::validator::ConfigurationValidatorScopedKey {
             namespace: $namespace,
             module: $module.to_string(),

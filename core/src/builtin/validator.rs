@@ -3,7 +3,7 @@
 //! Validates runtime, `strict_hosts`, TCP, Unix socket, observability, and
 //! control plane directives that are part of the core server.
 
-use crate::config::validator::{validate_scoped_block, ConfigurationValidationError};
+use crate::config::validator::{ConfigurationValidationError, validate_scoped_block};
 use crate::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
@@ -89,26 +89,25 @@ fn validate_control_plane_metadata(
 ) {
     use crate::config::ServerConfigurationValue;
 
-    if let Some(metadata_entries) = control_plane.directives.get("metadata") {
-        if let Some(metadata_entry) = metadata_entries.first() {
-            if let Some(metadata_children) = metadata_entry.children.as_ref() {
-                for (key, entries) in metadata_children.directives.iter() {
-                    if let Some(entry) = entries.first() {
-                        if !matches!(
-                            entry.args.first(),
-                            Some(
-                                ServerConfigurationValue::String(_, _)
-                                    | ServerConfigurationValue::InterpolatedString(_, _)
-                            )
-                        ) {
-                            ctx.diagnostics.push(ctx.create_diagnostic(
+    if let Some(metadata_entries) = control_plane.directives.get("metadata")
+        && let Some(metadata_entry) = metadata_entries.first()
+        && let Some(metadata_children) = metadata_entry.children.as_ref()
+    {
+        for (key, entries) in metadata_children.directives.iter() {
+            if let Some(entry) = entries.first()
+                && !matches!(
+                    entry.args.first(),
+                    Some(
+                        ServerConfigurationValue::String(_, _)
+                            | ServerConfigurationValue::InterpolatedString(_, _)
+                    )
+                )
+            {
+                ctx.diagnostics.push(ctx.create_diagnostic(
                                 crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                                 format!("`{key}` in `control_plane.metadata` must have a single string value"),
                                 entry_span(entry),
                             ));
-                        }
-                    }
-                }
             }
         }
     }
@@ -188,19 +187,18 @@ fn validate_control_plane_directives(
                     );
                     validate_span_link_hex_id(link_children, "trace_id", 32, ctx);
                     validate_span_link_hex_id(link_children, "span_id", 16, ctx);
-                    if let Some(sampled_entries) = link_children.directives.get("sampled") {
-                        if let Some(sampled_entry) = sampled_entries.first() {
-                            if !matches!(
-                                sampled_entry.args.first(),
-                                Some(ServerConfigurationValue::Boolean(_, _)) | None
-                            ) {
-                                ctx.diagnostics.push(ctx.create_diagnostic(
+                    if let Some(sampled_entries) = link_children.directives.get("sampled")
+                        && let Some(sampled_entry) = sampled_entries.first()
+                        && !matches!(
+                            sampled_entry.args.first(),
+                            Some(ServerConfigurationValue::Boolean(_, _)) | None
+                        )
+                    {
+                        ctx.diagnostics.push(ctx.create_diagnostic(
                                     crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                                     "`sampled` in `control_plane.span_links` must be a boolean".to_string(),
                                     entry_span(sampled_entry),
                                 ));
-                            }
-                        }
                     }
                 }
             }
@@ -365,34 +363,34 @@ fn validate_unix_directives(
     {
         let mut seen_unix_paths = std::collections::HashSet::new();
         for unix_entry in config.directives.get("unix").unwrap_or(&Vec::new()) {
-            if let Some(path_arg) = unix_entry.args.first() {
-                if let Some(s) = path_arg.as_str() {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        ctx.diagnostics.push(ctx.create_diagnostic(
+            if let Some(path_arg) = unix_entry.args.first()
+                && let Some(s) = path_arg.as_str()
+            {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    ctx.diagnostics.push(ctx.create_diagnostic(
                             crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                             "unix socket path cannot be empty",
                             unix_entry.span.clone(),
                         ));
-                    } else if trimmed.contains('\0') {
-                        ctx.diagnostics.push(ctx.create_diagnostic(
+                } else if trimmed.contains('\0') {
+                    ctx.diagnostics.push(ctx.create_diagnostic(
                             crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                             "unix socket path contains NUL byte",
                             unix_entry.span.clone(),
                         ));
-                    } else if trimmed.len() >= 108 {
-                        ctx.diagnostics.push(ctx.create_diagnostic(
+                } else if trimmed.len() >= 108 {
+                    ctx.diagnostics.push(ctx.create_diagnostic(
                             crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                             format!("unix socket path too long ({} >= 108)", trimmed.len()),
                             unix_entry.span.clone(),
                         ));
-                    } else if !seen_unix_paths.insert(trimmed.to_string()) {
-                        ctx.diagnostics.push(ctx.create_diagnostic(
+                } else if !seen_unix_paths.insert(trimmed.to_string()) {
+                    ctx.diagnostics.push(ctx.create_diagnostic(
                             crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                             format!("duplicate unix socket path '{trimmed}'"),
                             unix_entry.span.clone(),
                         ));
-                    }
                 }
             }
             if let Some(children) = unix_entry.children.as_ref() {
@@ -434,14 +432,14 @@ fn validate_unix_directives(
                 }
                 if let Some(backlog_entries) = children.directives.get("backlog") {
                     for be in backlog_entries {
-                        if let Some(ServerConfigurationValue::Number(n, _)) = be.args.first() {
-                            if *n < -1 {
-                                ctx.diagnostics.push(ctx.create_diagnostic(
+                        if let Some(ServerConfigurationValue::Number(n, _)) = be.args.first()
+                            && *n < -1
+                        {
+                            ctx.diagnostics.push(ctx.create_diagnostic(
                                     crate::config::validator::ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                                     "unix `backlog` must be >= -1",
                                     be.span.clone(),
                                 ));
-                            }
                         }
                     }
                 }
