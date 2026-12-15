@@ -19,36 +19,49 @@ pub(crate) struct CommandDnsClient {
     min_ttl: u32,
 }
 
+enum RecordChange<'a> {
+    Add(&'a DnsRecord),
+    Delete {
+        name: &'a str,
+        record_type: DnsRecordType,
+    },
+}
+
+impl RecordChange<'_> {
+    /// The value of `FERRON_DNS_ACTION` passed to the program.
+    const fn action(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "add",
+            Self::Delete { .. } => "delete",
+        }
+    }
+}
+
 impl CommandDnsClient {
     pub(crate) const fn new(program: String, min_ttl: u32) -> Self {
         Self { program, min_ttl }
     }
 
-    async fn run(
-        &self,
-        action: &str,
-        name: &str,
-        record_type: Option<DnsRecordType>,
-        value: Option<&str>,
-        ttl: Option<u32>,
-    ) -> Result<(), DnsProviderError> {
+    async fn run(&self, change: RecordChange<'_>) -> Result<(), DnsProviderError> {
         let mut command = tokio::process::Command::new(&self.program);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
+        let action = change.action();
         command.env("FERRON_DNS_ACTION", action);
-        command.env("FERRON_DNS_DOMAIN", name);
-
-        if let Some(record_type) = record_type {
-            command.env("FERRON_DNS_RECORD_TYPE", record_type.to_string());
-        }
-        if let Some(value) = value {
-            command.env("FERRON_DNS_RECORD_VALUE", value);
-        }
-        if let Some(ttl) = ttl {
-            command.env("FERRON_DNS_RECORD_TTL", ttl.to_string());
+        match change {
+            RecordChange::Add(record) => {
+                command.env("FERRON_DNS_DOMAIN", &record.name);
+                command.env("FERRON_DNS_RECORD_TYPE", record.record_type.to_string());
+                command.env("FERRON_DNS_RECORD_VALUE", &record.value);
+                command.env("FERRON_DNS_RECORD_TTL", record.ttl.to_string());
+            }
+            RecordChange::Delete { name, record_type } => {
+                command.env("FERRON_DNS_DOMAIN", name);
+                command.env("FERRON_DNS_RECORD_TYPE", record_type.to_string());
+            }
         }
 
         let output = command.status().await.map_err(|e| {
@@ -76,14 +89,7 @@ impl DnsClient for CommandDnsClient {
     }
 
     async fn update_record(&self, record: &DnsRecord) -> Result<(), DnsProviderError> {
-        self.run(
-            "add",
-            &record.name,
-            Some(record.record_type),
-            Some(record.value.as_str()),
-            Some(record.ttl),
-        )
-        .await
+        self.run(RecordChange::Add(record)).await
     }
 
     async fn delete_record(
@@ -91,8 +97,7 @@ impl DnsClient for CommandDnsClient {
         name: &str,
         record_type: DnsRecordType,
     ) -> Result<(), DnsProviderError> {
-        self.run("delete", name, Some(record_type), None, None)
-            .await
+        self.run(RecordChange::Delete { name, record_type }).await
     }
 }
 
