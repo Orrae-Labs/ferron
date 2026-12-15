@@ -26,13 +26,14 @@
 
 use std::io::IsTerminal;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(windows)]
 use parking_lot::Mutex;
 
 /// Log severity levels, ordered from most to least severe.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
 pub enum LogLevel {
     /// Fatal or recoverable errors.
     Error = 0,
@@ -45,6 +46,12 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// The discriminant, which grows with verbosity like the derived order.
+    #[inline]
+    const fn as_repr(self) -> u8 {
+        self as u8
+    }
+
     #[inline]
     const fn as_str(self) -> &'static str {
         match self {
@@ -154,7 +161,7 @@ impl Drop for WindowsEventSource {
 /// subsequent log calls go through this instance.
 pub struct AppLogger {
     backend: LoggerBackend,
-    max_level: AtomicUsize,
+    max_level: AtomicU8,
     is_tty: bool,
     #[cfg(windows)]
     event_source: Mutex<Option<WindowsEventSource>>,
@@ -194,7 +201,7 @@ pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
     let is_tty = matches!(backend, LoggerBackend::Stdio) && std::io::stdout().is_terminal();
     let logger = AppLogger {
         backend,
-        max_level: AtomicUsize::new(level as usize),
+        max_level: AtomicU8::new(level.as_repr()),
         is_tty,
         #[cfg(windows)]
         event_source: Mutex::new(None),
@@ -217,7 +224,7 @@ pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
 pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Result<()> {
     let logger = AppLogger {
         backend: LoggerBackend::EventLog,
-        max_level: AtomicUsize::new(level as usize),
+        max_level: AtomicU8::new(level.as_repr()),
         is_tty: false,
         event_source: Mutex::new(Some(WindowsEventSource::new(service_name)?)),
     };
@@ -239,7 +246,7 @@ pub fn init_stdio_logger(level: LogLevel) -> anyhow::Result<()> {
     let is_tty = std::io::stdout().is_terminal();
     let logger = AppLogger {
         backend: LoggerBackend::Stdio,
-        max_level: AtomicUsize::new(level as usize),
+        max_level: AtomicU8::new(level.as_repr()),
         is_tty,
         #[cfg(windows)]
         event_source: Mutex::new(None),
@@ -254,7 +261,7 @@ pub fn init_stdio_logger(level: LogLevel) -> anyhow::Result<()> {
 
 impl AppLogger {
     fn log(&self, level: LogLevel, message: &str) {
-        if level as usize > self.max_level.load(Ordering::Relaxed) {
+        if !self.enables(level) {
             return;
         }
 
@@ -301,8 +308,13 @@ impl AppLogger {
     }
 
     #[inline]
+    fn enables(&self, level: LogLevel) -> bool {
+        level.as_repr() <= self.max_level.load(Ordering::Relaxed)
+    }
+
+    #[inline]
     fn set_max_level(&self, level: LogLevel) {
-        self.max_level.store(level as usize, Ordering::Relaxed);
+        self.max_level.store(level.as_repr(), Ordering::Relaxed);
     }
 }
 
@@ -315,26 +327,13 @@ pub fn set_max_level(level: LogLevel) {
     }
 }
 
-/// Get the current maximum log level.
-#[inline]
-#[must_use]
-pub fn max_level() -> LogLevel {
-    get_logger()
-        .and_then(|logger| match logger.max_level.load(Ordering::Relaxed) {
-            0 => Some(LogLevel::Error),
-            1 => Some(LogLevel::Warn),
-            2 => Some(LogLevel::Info),
-            3 => Some(LogLevel::Debug),
-            _ => None,
-        })
-        .unwrap_or(LogLevel::Error)
-}
-
 /// Check if a log level is currently enabled.
+///
+/// Before the logger is initialized, only [`LogLevel::Error`] is enabled.
 #[inline]
 #[must_use]
 pub fn enabled(level: LogLevel) -> bool {
-    level <= max_level()
+    get_logger().map_or(level == LogLevel::Error, |logger| logger.enables(level))
 }
 
 /// Internal log function used by the logging macros.
