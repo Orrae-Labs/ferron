@@ -212,16 +212,17 @@ fn parse_set_var_block(block: &ServerConfigurationBlock) -> SetVarOptions {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn evaluate_set_var_rules(
-    rules: &[SetVarRule],
+    rules: Vec<SetVarRule>,
     variables: &impl Variables,
 ) -> Vec<(String, String)> {
-    let mut results = Vec::new();
-    for rule in rules {
-        let source_value = variables.resolve(&rule.source).unwrap_or_default();
-        let matched = rule.pattern.is_match(&source_value);
-        if rule.polarity.applies(matched) {
-            results.push((rule.variable.clone(), rule.value.clone()));
-        }
-    }
-    results
+    rules
+        .into_iter()
+        .filter_map(|rule| {
+            let source_value = variables.resolve(&rule.source).unwrap_or_default();
+            let matched = rule.pattern.is_match(&source_value);
+            rule.polarity
+                .applies(matched)
+                .then_some((rule.variable, rule.value))
+        })
+        .collect()
 }

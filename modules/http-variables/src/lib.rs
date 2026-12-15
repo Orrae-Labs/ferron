@@ -135,7 +135,7 @@ impl Stage<HttpContext> for VariablesStage {
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         let rules = parse_set_var_rules(&ctx.configuration);
-        let mappings = config::evaluate_set_var_rules(&rules, ctx);
+        let mappings = config::evaluate_set_var_rules(rules, ctx);
         let set_count = mappings.len();
         for (name, value) in mappings {
             ctx.variables.insert(name, value);
@@ -156,20 +156,18 @@ impl Stage<HttpContext> for VariablesStage {
 
         // Resolve all values first to avoid borrow conflicts
         let resolved: Vec<(String, String)> = rules
-            .iter()
+            .into_iter()
             .filter_map(|rule| {
-                let value = match &rule.source {
-                    LogFieldSource::Variable(name) => Variables::resolve(ctx, name),
+                let value = match rule.source {
+                    LogFieldSource::Variable(name) => Variables::resolve(ctx, &name),
                     LogFieldSource::Interpolated(parts) => {
-                        let istr =
-                            ferron_core::config::ServerConfigurationValue::InterpolatedString(
-                                parts.clone(),
-                                None,
-                            );
-                        istr.as_string_with_interpolations(ctx)
+                        ferron_core::config::ServerConfigurationValue::InterpolatedString(
+                            parts, None,
+                        )
+                        .as_string_with_interpolations(ctx)
                     }
                 };
-                value.map(|v| (rule.field_name.clone(), v))
+                value.map(|v| (rule.field_name, v))
             })
             .collect();
 
