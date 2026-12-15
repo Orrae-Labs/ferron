@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 use crate::proto::opentelemetry::proto::metrics::v1::{
-    exponential_histogram_data_point::Buckets, ExponentialHistogramDataPoint, HistogramDataPoint,
+    ExponentialHistogramDataPoint, HistogramDataPoint, exponential_histogram_data_point::Buckets,
 };
 
 use super::bin;

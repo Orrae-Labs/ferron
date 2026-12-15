@@ -7,13 +7,8 @@ mod traces;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::proto::opentelemetry::proto::common::v1::{any_value, AnyValue, KeyValue};
+use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue, any_value};
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) use access_log::build_access_log_record;
 #[cfg(test)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -24,7 +19,12 @@ pub(crate) use access_log::OtelAccessAttributeVisitor;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use context::{decode_span_id, decode_trace_id, CorrelationContext};
+pub(crate) use access_log::build_access_log_record;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use context::{CorrelationContext, decode_span_id, decode_trace_id};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

@@ -5,8 +5,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::Response;
 use http_body_util::Full;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
 
 /// Build a `RootCertStore` with native system certificates, falling back to
 /// embedded `webpki-roots` if native certs cannot be loaded.
@@ -28,10 +28,13 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send
         }
         cert_result => {
             for cert in cert_result.certs {
-                if let Err(err) = root_store.add(cert) {
-                    ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                } else {
-                    found_any = true;
+                match root_store.add(cert) {
+                    Err(err) => {
+                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
+                    }
+                    _ => {
+                        found_any = true;
+                    }
                 }
             }
         }

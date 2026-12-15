@@ -7,14 +7,14 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 
 use super::client::{
-    retry_with_backoff, ExportResult, RetryConfig, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE,
+    ExportResult, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff,
 };
 use super::http_client::build_tonic_channel;
 use crate::proto::opentelemetry::proto::collector::{
-    logs::v1::logs_service_client::LogsServiceClient, logs::v1::ExportLogsServiceRequest,
+    logs::v1::ExportLogsServiceRequest, logs::v1::logs_service_client::LogsServiceClient,
+    metrics::v1::ExportMetricsServiceRequest,
     metrics::v1::metrics_service_client::MetricsServiceClient,
-    metrics::v1::ExportMetricsServiceRequest, trace::v1::trace_service_client::TraceServiceClient,
-    trace::v1::ExportTraceServiceRequest,
+    trace::v1::ExportTraceServiceRequest, trace::v1::trace_service_client::TraceServiceClient,
 };
 
 /// Which OTLP signal a transport instance carries.
@@ -343,8 +343,8 @@ mod rpc {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use tokio::sync::Mutex;
@@ -352,8 +352,8 @@ mod tests {
     use tonic::transport::Server;
 
     use crate::proto::opentelemetry::proto::collector::trace::v1::{
-        trace_service_server::{TraceService, TraceServiceServer},
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
+        trace_service_server::{TraceService, TraceServiceServer},
     };
     use crate::proto::opentelemetry::proto::resource::v1::Resource;
     use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};

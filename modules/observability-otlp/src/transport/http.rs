@@ -12,7 +12,7 @@ use crate::proto::opentelemetry::proto::collector::{
     trace::v1::{ExportTraceServiceRequest, ExportTraceServiceResponse},
 };
 
-use super::client::{retry_with_backoff, ExportResult, RetryConfig, MAX_RESPONSE_SIZE};
+use super::client::{ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff};
 use super::grpc::SignalKind;
 use super::http_client::HyperOtelClient;
 use super::json::request_to_json;
@@ -26,8 +26,8 @@ const USER_AGENT: &str = concat!("Ferron/", env!("CARGO_PKG_VERSION"));
 fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {
     use std::io::Write;
 
-    use flate2::write::GzEncoder;
     use flate2::Compression;
+    use flate2::write::GzEncoder;
 
     // There could be `async-compression`, but the body is fully buffered,
     // and `async-compression` would be useful for streams, but redundant for buffered data,
@@ -158,7 +158,7 @@ impl HttpSignal {
                     retryable: false,
                     retry_after: None,
                     message: format!("could not encode OTLP request: {error}"),
-                }
+                };
             }
         };
         retry_with_backoff(retry, || {
@@ -217,7 +217,7 @@ impl HttpSignal {
                     retryable: false,
                     retry_after: None,
                     message: err.to_string(),
-                }
+                };
             }
         };
         if self.gzip {
@@ -239,7 +239,7 @@ impl HttpSignal {
                     retryable: !matches!(err, super::http_client::ClientError::TooLargeResponse),
                     retry_after: None,
                     message: err.to_string(),
-                }
+                };
             }
         };
 
@@ -381,8 +381,8 @@ fn parse_retry_after(headers: &http::HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;

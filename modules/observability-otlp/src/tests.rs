@@ -12,8 +12,8 @@ use ferron_observability::{
 use crate::config::LogStyle;
 use crate::convert::CorrelationContext;
 use crate::convert::{
-    build_access_log_record, build_log_record, build_resource, end_span, metric_key_values, nanos,
-    sanitize_label_value, start_span, OtelAccessAttributeVisitor,
+    OtelAccessAttributeVisitor, build_access_log_record, build_log_record, build_resource,
+    end_span, metric_key_values, nanos, sanitize_label_value, start_span,
 };
 use crate::proto::opentelemetry::proto::common::v1::any_value::Value;
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue};

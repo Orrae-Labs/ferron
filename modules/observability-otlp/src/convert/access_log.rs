@@ -26,18 +26,18 @@ fn format_access_event(
         .unwrap_or("text");
 
     // Try to resolve the formatter from the registry
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>() {
-        if let Some(formatter) = formatter_registry.get(formatter_name) {
-            let mut ctx = LogFormatterContext {
-                access_event: access_event.clone(),
-                log_config: log_config.clone(),
-                output: None,
-            };
-            if formatter.execute(&mut ctx).is_ok() {
-                if let Some(output) = ctx.output {
-                    return Some(output);
-                }
-            }
+    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
+        && let Some(formatter) = formatter_registry.get(formatter_name)
+    {
+        let mut ctx = LogFormatterContext {
+            access_event: access_event.clone(),
+            log_config: log_config.clone(),
+            output: None,
+        };
+        if formatter.execute(&mut ctx).is_ok()
+            && let Some(output) = ctx.output
+        {
+            return Some(output);
         }
     }
 
@@ -87,15 +87,15 @@ pub(crate) fn build_access_log_record(
     };
 
     let (mut trace_id, mut span_id, mut flags) = (Vec::new(), Vec::new(), 0u32);
-    if let Some(trace_context) = event.trace_context() {
-        if let (Some(t), Some(s)) = (
+    if let Some(trace_context) = event.trace_context()
+        && let (Some(t), Some(s)) = (
             decode_trace_id(&trace_context.trace_id),
             decode_span_id(&trace_context.span_id),
-        ) {
-            trace_id = t;
-            span_id = s;
-            flags = u32::from(trace_context.sampled.unwrap_or(false));
-        }
+        )
+    {
+        trace_id = t;
+        span_id = s;
+        flags = u32::from(trace_context.sampled.unwrap_or(false));
     }
 
     // Promote configured baggage keys into access log attributes.

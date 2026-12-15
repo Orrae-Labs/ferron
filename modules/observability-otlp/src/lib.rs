@@ -39,7 +39,7 @@ mod convert;
 #[cfg(feature = "fuzz")]
 #[doc(hidden)]
 pub mod fuzz {
-    pub use crate::pipeline::metrics::histogram::{ExpoHistogram, EXPO_MAX_SCALE, EXPO_MIN_SCALE};
+    pub use crate::pipeline::metrics::histogram::{EXPO_MAX_SCALE, EXPO_MIN_SCALE, ExpoHistogram};
     pub use crate::proto::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
     pub use crate::proto::opentelemetry::proto::common::v1::any_value;
     pub use crate::transport::json::{hexify_id_fields, request_to_json};
@@ -47,27 +47,27 @@ pub mod fuzz {
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
-use ferron_core::{config_validator_scoped_key, Module};
+use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
 use ferron_observability::module::{
-    config_uses_provider, try_send_event, ConfiguredEvent, SharedEventChannel,
+    ConfiguredEvent, SharedEventChannel, config_uses_provider, try_send_event,
 };
 use ferron_observability::{
-    build_composite_sink, CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent,
-    LogLevel, ObservabilityContext, TraceEvent,
+    CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
+    ObservabilityContext, TraceEvent, build_composite_sink,
 };
 
 use crate::config::{OtlpBackendConfig, SignalConfig};
 use crate::convert::{
-    build_access_log_record, build_log_record, end_span, start_span, CorrelationContext,
+    CorrelationContext, build_access_log_record, build_log_record, end_span, start_span,
 };
 use crate::pipeline::logs::{LogExporter, LogPipeline};
 use crate::pipeline::metrics::{MetricExporter, MetricPipeline};
@@ -352,10 +352,10 @@ fn route_event(
                 ),
                 TraceEvent::EndSpan { .. } => end_span(trace_event, &mut trace.correlation, now),
             };
-            if let Some(span) = finished {
-                if let Some(pipeline) = &trace.pipeline {
-                    pipeline.buffer.push(span);
-                }
+            if let Some(span) = finished
+                && let Some(pipeline) = &trace.pipeline
+            {
+                pipeline.buffer.push(span);
             }
         }
         Event::Access(access_event) => {

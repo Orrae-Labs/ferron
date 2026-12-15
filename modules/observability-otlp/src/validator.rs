@@ -1,7 +1,7 @@
-use ferron_core::config::validator::{
-    entry_span, validate_scoped_block_flat, ConfigurationValidationError, ConfigurationValidator,
-};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_scoped_block_flat,
+};
 use ferron_core::{validate_directive, validate_nested};
 
 #[expect(
@@ -129,14 +129,13 @@ fn validate_log_style(
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) -> Result<(), ConfigurationValidationError> {
     validate_directive!(config, validator_ctx.used_directives, log_style, optional args(1) => [ServerConfigurationValue::String(_, _)], {
-        if let Some(value) = config.get_value("log_style").and_then(|v| v.as_str()) {
-            if crate::config::parse_log_style(value).is_none() {
+        if let Some(value) = config.get_value("log_style").and_then(|v| v.as_str())
+            && crate::config::parse_log_style(value).is_none() {
                 let err: ferron_core::config::validator::ConfigurationValidationError = format!(
                         "Invalid `log_style` value '{value}': must be 'legacy' or 'modern'"
                     ).into();
                 Err(err)?;
             }
-        }
     });
 
     let log_style = config

@@ -98,11 +98,11 @@ mod tests {
     use super::*;
     use crate::proto::opentelemetry::proto::{
         collector::trace::v1::ExportTraceServiceRequest,
-        common::v1::{any_value, AnyValue, InstrumentationScope, KeyValue},
+        common::v1::{AnyValue, InstrumentationScope, KeyValue, any_value},
         logs::v1::LogRecord,
-        metrics::v1::{exemplar, Exemplar},
+        metrics::v1::{Exemplar, exemplar},
         resource::v1::Resource,
-        trace::v1::{span, status, ResourceSpans, ScopeSpans, Span, Status},
+        trace::v1::{ResourceSpans, ScopeSpans, Span, Status, span, status},
     };
 
     /// Decode an uppercase hex string into raw bytes.

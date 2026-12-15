@@ -39,7 +39,7 @@ use std::time::{Duration, SystemTime};
 use dashmap::DashMap;
 use ferron_core::cast::u64_to_f64;
 use ferron_observability::baggage::{
-    extract_promoted_keys, BaggageKeyPromotion, DistinctValueTracker, SignalSet,
+    BaggageKeyPromotion, DistinctValueTracker, SignalSet, extract_promoted_keys,
 };
 use ferron_observability::{MetricEvent, MetricType, MetricValue};
 
@@ -50,11 +50,11 @@ use crate::convert::{
     metric_key_values, nanos,
 };
 use crate::proto::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
-use crate::proto::opentelemetry::proto::common::v1::{any_value, KeyValue};
+use crate::proto::opentelemetry::proto::common::v1::{KeyValue, any_value};
 use crate::proto::opentelemetry::proto::metrics::v1::{
-    exemplar, number_data_point, AggregationTemporality, ExponentialHistogram,
-    ExponentialHistogramDataPoint, Gauge, Histogram, HistogramDataPoint, Metric, NumberDataPoint,
-    ResourceMetrics, ScopeMetrics, Sum,
+    AggregationTemporality, ExponentialHistogram, ExponentialHistogramDataPoint, Gauge, Histogram,
+    HistogramDataPoint, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics, Sum, exemplar,
+    number_data_point,
 };
 use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::transport::client::{ExportResult, OtlpTransport};
@@ -284,21 +284,18 @@ impl Series {
         if self.start_time == 0 {
             self.start_time = now;
         }
-        if capture {
-            if let Some(ctx) = &event.trace_context {
-                if ctx.sampled != Some(false) {
-                    if let (Some(trace_id), Some(span_id)) =
-                        (decode_trace_id(&ctx.trace_id), decode_span_id(&ctx.span_id))
-                    {
-                        self.exemplar = Some(StoredExemplar {
-                            trace_id,
-                            span_id,
-                            time: now,
-                            value: Scalar::of(event.value),
-                        });
-                    }
-                }
-            }
+        if capture
+            && let Some(ctx) = &event.trace_context
+            && ctx.sampled != Some(false)
+            && let (Some(trace_id), Some(span_id)) =
+                (decode_trace_id(&ctx.trace_id), decode_span_id(&ctx.span_id))
+        {
+            self.exemplar = Some(StoredExemplar {
+                trace_id,
+                span_id,
+                time: now,
+                value: Scalar::of(event.value),
+            });
         }
         true
     }
@@ -708,36 +705,35 @@ fn series_key(name: &str, attributes: &[KeyValue]) -> String {
         key.push('\x00');
         key.push_str(&attribute.key);
         key.push('\x00');
-        if let Some(value) = &attribute.value {
-            if let Some(value) = &value.value {
-                match value {
-                    any_value::Value::StringValue(v) => {
-                        key.push('s');
-                        key.push_str(v);
-                    }
-                    any_value::Value::IntValue(v) => {
-                        key.push('i');
-                        key.push_str(&v.to_string());
-                    }
-                    any_value::Value::DoubleValue(v) => {
-                        key.push('d');
-                        key.push_str(&v.to_string());
-                    }
-                    any_value::Value::BoolValue(v) => {
-                        key.push('b');
-                        key.push_str(if *v { "true" } else { "false" });
-                    }
-                    any_value::Value::ArrayValue(v) => {
-                        key.push('a');
-                        key.push_str(&v.values.len().to_string());
-                    }
-                    any_value::Value::BytesValue(v) => {
-                        key.push('B');
-                        key.push_str(&v.len().to_string());
-                    }
-                    any_value::Value::KvlistValue(_) | any_value::Value::StringValueStrindex(_) => {
-                    }
+        if let Some(value) = &attribute.value
+            && let Some(value) = &value.value
+        {
+            match value {
+                any_value::Value::StringValue(v) => {
+                    key.push('s');
+                    key.push_str(v);
                 }
+                any_value::Value::IntValue(v) => {
+                    key.push('i');
+                    key.push_str(&v.to_string());
+                }
+                any_value::Value::DoubleValue(v) => {
+                    key.push('d');
+                    key.push_str(&v.to_string());
+                }
+                any_value::Value::BoolValue(v) => {
+                    key.push('b');
+                    key.push_str(if *v { "true" } else { "false" });
+                }
+                any_value::Value::ArrayValue(v) => {
+                    key.push('a');
+                    key.push_str(&v.values.len().to_string());
+                }
+                any_value::Value::BytesValue(v) => {
+                    key.push('B');
+                    key.push_str(&v.len().to_string());
+                }
+                any_value::Value::KvlistValue(_) | any_value::Value::StringValueStrindex(_) => {}
             }
         }
     }

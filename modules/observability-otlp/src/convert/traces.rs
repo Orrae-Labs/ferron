@@ -7,11 +7,11 @@ use ferron_observability::baggage::{self, BaggageKeyPromotion, SignalSet};
 use ferron_observability::{EventTraceContext, Parent, SpanLink, TraceAttributeValue, TraceEvent};
 
 use crate::proto::opentelemetry::proto::common::v1::KeyValue;
-use crate::proto::opentelemetry::proto::trace::v1::{span, status, Span, Status};
+use crate::proto::opentelemetry::proto::trace::v1::{Span, Status, span, status};
 
 use super::context::{
-    decode_span_id, decode_trace_id, generate_span_id, generate_trace_id, parse_requested_ids,
-    CorrelationContext, StoredSpan,
+    CorrelationContext, StoredSpan, decode_span_id, decode_trace_id, generate_span_id,
+    generate_trace_id, parse_requested_ids,
 };
 use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 
