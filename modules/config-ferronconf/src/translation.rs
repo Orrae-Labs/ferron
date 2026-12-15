@@ -330,13 +330,13 @@ pub(crate) fn translate_configuration(
                 )?));
             }
             Statement::HostBlock(host_block) => {
-                let host_config = translate_block(
+                let host_config = MergedBlock::from(translate_block(
                     &host_block.block,
                     &statement.file,
                     &top_scope,
                     &mut Vec::new(),
-                )?;
-                hosts.add_host_block(host_block, &statement.file, &host_config);
+                )?);
+                hosts.add_host_block(host_block, &statement.file, host_config);
             }
             Statement::MatchBlock(_) | Statement::SnippetBlock(_) | Statement::Comment(..) => {}
         }
@@ -360,11 +360,21 @@ pub(crate) fn translate_configuration(
 /// defined in more than one file.
 #[derive(Default)]
 struct HostCollector<'a> {
-    hosts: BTreeMap<HostMergeKey, MergedBlock>,
-    /// First file (and position) that defined each host, used to detect the
-    /// same host being claimed by host blocks in different files.
-    host_origins: BTreeMap<HostMergeKey, (&'a Path, usize, usize)>,
+    hosts: BTreeMap<HostMergeKey, HostEntry<'a>>,
     cross_file_duplicates: Vec<String>,
+}
+
+struct HostEntry<'a> {
+    /// Where the first host block for this host starts.
+    origin: SourceLocation<'a>,
+    block: MergedBlock,
+}
+
+#[derive(Clone, Copy)]
+struct SourceLocation<'a> {
+    file: &'a Path,
+    line: usize,
+    column: usize,
 }
 
 impl<'a> HostCollector<'a> {
@@ -372,55 +382,66 @@ impl<'a> HostCollector<'a> {
         &mut self,
         host_block: &ferronconf::HostBlock,
         file: &'a Path,
-        host_config: &ServerConfigurationBlock,
+        host_config: MergedBlock,
     ) {
+        let origin = SourceLocation {
+            file,
+            line: host_block.span.line,
+            column: host_block.span.column,
+        };
+
+        let keys = host_block
+            .hosts
+            .iter()
+            .map(translate_host_pattern)
+            .collect::<Vec<_>>();
         let mut seen_keys = BTreeSet::new();
+        let first_occurrences = keys
+            .iter()
+            .map(|key| seen_keys.insert(key))
+            .collect::<Vec<_>>();
+        let mut unique_keys = keys
+            .into_iter()
+            .zip(first_occurrences)
+            .filter_map(|(key, first)| first.then_some(key))
+            .collect::<Vec<_>>();
 
-        for host_pattern in &host_block.hosts {
-            let key = translate_host_pattern(host_pattern);
+        let Some(last_key) = unique_keys.pop() else {
+            return;
+        };
+        for key in unique_keys {
+            self.add_host(key, origin, host_config.clone());
+        }
+        self.add_host(last_key, origin, host_config);
+    }
 
-            if !seen_keys.insert(key.clone()) {
-                continue;
+    fn add_host(&mut self, key: HostMergeKey, origin: SourceLocation<'a>, block: MergedBlock) {
+        match self.hosts.entry(key) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let first = entry.get().origin;
+                if first.file != origin.file {
+                    self.cross_file_duplicates.push(format!(
+                        "Host '{}' is defined in more than one file: first in {}, again in {}",
+                        describe_host_key(entry.key()),
+                        format_source_location(first.file, first.line, first.column),
+                        format_source_location(origin.file, origin.line, origin.column)
+                    ));
+                }
+                entry.get_mut().block.merge(block);
             }
-
-            let (line, column) = (host_block.span.line, host_block.span.column);
-            match self.host_origins.entry(key.clone()) {
-                std::collections::btree_map::Entry::Occupied(origin) => {
-                    let (first_file, first_line, first_column) = *origin.get();
-                    if first_file != file {
-                        self.cross_file_duplicates.push(format!(
-                            "Host '{}' is defined in more than one file: first in {}, again in {}",
-                            describe_host_key(&key),
-                            format_source_location(first_file, first_line, first_column),
-                            format_source_location(file, line, column)
-                        ));
-                    }
-                }
-                std::collections::btree_map::Entry::Vacant(origin) => {
-                    origin.insert((file, line, column));
-                }
-            }
-
-            match self.hosts.entry(key) {
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    entry
-                        .get_mut()
-                        .merge(MergedBlock::from(host_config.clone()));
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(MergedBlock::from(host_config.clone()));
-                }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(HostEntry { origin, block });
             }
         }
     }
 }
 
 fn group_hosts_by_port(
-    hosts: BTreeMap<HostMergeKey, MergedBlock>,
+    hosts: BTreeMap<HostMergeKey, HostEntry<'_>>,
 ) -> BTreeMap<String, Vec<ServerConfigurationPort>> {
     let mut grouped_ports: GroupedPorts = BTreeMap::new();
 
-    for (key, block) in hosts {
+    for (key, HostEntry { block, .. }) in hosts {
         grouped_ports
             .entry(key.protocol)
             .or_default()
