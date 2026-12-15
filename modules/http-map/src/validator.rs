@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use regex::Regex;
@@ -218,13 +218,13 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         }
 
-        if let ServerConfigurationValue::String(pattern, span) = pattern {
-            if let Err(e) = Regex::new(pattern) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `regex` inside map block — failed to compile regular expression: {e}"
-                ))
-                .with_span(span.clone()));
-            }
+        if let ServerConfigurationValue::String(pattern, span) = pattern
+            && let Err(e) = Regex::new(pattern)
+        {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `regex` inside map block — failed to compile regular expression: {e}"
+            ))
+            .with_span(span.clone()));
         }
 
         if let Some(ref children) = entry.children {

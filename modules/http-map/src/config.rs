@@ -104,25 +104,25 @@ pub(crate) fn evaluate_map_directives(
 /// Priority order: exact match -> wildcard match -> regex match -> default.
 fn evaluate_entries(source: &str, entries: &[MapEntry], default: Option<&str>) -> String {
     for entry in entries {
-        if let MapEntry::Exact { key, value } = entry {
-            if source == key {
-                return value.clone();
-            }
+        if let MapEntry::Exact { key, value } = entry
+            && source == key
+        {
+            return value.clone();
         }
     }
 
     let mut best_wildcard: Option<&str> = None;
     let mut best_wildcard_len = 0usize;
     for entry in entries {
-        if let MapEntry::Wildcard { regex, .. } = entry {
-            if regex.is_match(source) {
-                let pattern_str = regex.as_str();
-                // Approximate: use regex pattern length as proxy for specificity
-                if pattern_str.len() > best_wildcard_len {
-                    best_wildcard_len = pattern_str.len();
-                    if let MapEntry::Wildcard { value, .. } = entry {
-                        best_wildcard = Some(value);
-                    }
+        if let MapEntry::Wildcard { regex, .. } = entry
+            && regex.is_match(source)
+        {
+            let pattern_str = regex.as_str();
+            // Approximate: use regex pattern length as proxy for specificity
+            if pattern_str.len() > best_wildcard_len {
+                best_wildcard_len = pattern_str.len();
+                if let MapEntry::Wildcard { value, .. } = entry {
+                    best_wildcard = Some(value);
                 }
             }
         }
@@ -132,11 +132,11 @@ fn evaluate_entries(source: &str, entries: &[MapEntry], default: Option<&str>) -
     }
 
     for entry in entries {
-        if let MapEntry::Regex { regex, value } = entry {
-            if let Some(captures) = regex.captures(source) {
-                let resolved = resolve_captures(value, &captures);
-                return resolved;
-            }
+        if let MapEntry::Regex { regex, value } = entry
+            && let Some(captures) = regex.captures(source)
+        {
+            let resolved = resolve_captures(value, &captures);
+            return resolved;
         }
     }
 
@@ -222,40 +222,33 @@ fn parse_map_block(
     ctx: &impl Variables,
 ) -> (Vec<MapEntry>, Option<String>) {
     let mut entries = Vec::new();
-    let mut default = None;
-
-    if let Some(default_entries) = block.directives.get("default") {
-        if let Some(entry) = default_entries.first() {
-            if let Some(value) = entry
-                .args
-                .first()
-                .and_then(|v| v.as_string_with_interpolations(ctx))
-            {
-                default = Some(value);
-            }
-        }
-    }
+    let default = block
+        .directives
+        .get("default")
+        .and_then(|default_entries| default_entries.first())
+        .and_then(|entry| entry.args.first())
+        .and_then(|v| v.as_string_with_interpolations(ctx));
 
     if let Some(exact_entries) = block.directives.get("exact") {
         for entry in exact_entries {
-            if let [key, value] = entry.args.as_slice() {
-                if let (Some(key), Some(value)) = (key.as_str(), value.as_str()) {
-                    if key.contains('*') {
-                        // Treat as wildcard
-                        if let Some(wildcard_regex) = wildcard_to_regex(key) {
-                            if let Ok(regex) = Regex::new(&wildcard_regex) {
-                                entries.push(MapEntry::Wildcard {
-                                    regex,
-                                    value: value.to_string(),
-                                });
-                            }
-                        }
-                    } else {
-                        entries.push(MapEntry::Exact {
-                            key: key.to_string(),
+            if let [key, value] = entry.args.as_slice()
+                && let (Some(key), Some(value)) = (key.as_str(), value.as_str())
+            {
+                if key.contains('*') {
+                    // Treat as wildcard
+                    if let Some(wildcard_regex) = wildcard_to_regex(key)
+                        && let Ok(regex) = Regex::new(&wildcard_regex)
+                    {
+                        entries.push(MapEntry::Wildcard {
+                            regex,
                             value: value.to_string(),
                         });
                     }
+                } else {
+                    entries.push(MapEntry::Exact {
+                        key: key.to_string(),
+                        value: value.to_string(),
+                    });
                 }
             }
         }
@@ -263,23 +256,23 @@ fn parse_map_block(
 
     if let Some(regex_entries) = block.directives.get("regex") {
         for entry in regex_entries {
-            if let [pattern, value, ..] = entry.args.as_slice() {
-                if let (Some(pattern), Some(value)) = (pattern.as_str(), value.as_str()) {
-                    let case_insensitive = entry
-                        .children
-                        .as_ref()
-                        .is_some_and(|children| children.get_flag("case_insensitive"));
+            if let [pattern, value, ..] = entry.args.as_slice()
+                && let (Some(pattern), Some(value)) = (pattern.as_str(), value.as_str())
+            {
+                let case_insensitive = entry
+                    .children
+                    .as_ref()
+                    .is_some_and(|children| children.get_flag("case_insensitive"));
 
-                    let regex_result = RegexBuilder::new(pattern)
-                        .case_insensitive(case_insensitive)
-                        .build();
+                let regex_result = RegexBuilder::new(pattern)
+                    .case_insensitive(case_insensitive)
+                    .build();
 
-                    if let Ok(regex) = regex_result {
-                        entries.push(MapEntry::Regex {
-                            regex,
-                            value: value.to_string(),
-                        });
-                    }
+                if let Ok(regex) = regex_result {
+                    entries.push(MapEntry::Regex {
+                        regex,
+                        value: value.to_string(),
+                    });
                 }
             }
         }
