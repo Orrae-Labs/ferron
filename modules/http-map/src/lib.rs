@@ -99,6 +99,8 @@ impl Stage<HttpContext> for MapStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+        // FIXME: `get_entries` yields the innermost layer first, so a later, outer map for the
+        // same destination overwrites it here; the docs say the innermost scope wins.
         let mappings = evaluate_map_directives(&ctx.configuration, ctx);
         let edited = !mappings.is_empty();
         for (name, value) in mappings {
@@ -118,13 +120,14 @@ mod tests {
     use bytes::Bytes;
     use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
     use ferron_http::HttpRequest;
     use ferron_observability::CompositeEventSink;
     use http::Request;
     use http_body_util::{BodyExt, Empty};
-    use rustc_hash::FxHashMap as StdHashMap;
+    use rustc_hash::FxHashMap;
 
     fn make_test_context(path: &str, config: Option<LayeredConfiguration>) -> HttpContext {
         let req: HttpRequest = Request::builder()
@@ -161,20 +164,17 @@ mod tests {
         }
     }
 
-    fn make_map_config(
-        source: &str,
+    fn make_map_layer(
+        source: ServerConfigurationValue,
         destination: &str,
-        default: Option<&str>,
+        default: Option<ServerConfigurationValue>,
         exact_entries: Vec<ServerConfigurationDirectiveEntry>,
         regex_entries: Vec<ServerConfigurationDirectiveEntry>,
-    ) -> LayeredConfiguration {
-        let mut directives = StdHashMap::default();
+    ) -> Arc<ServerConfigurationBlock> {
+        let mut directives = FxHashMap::default();
 
         if let Some(d) = default {
-            directives.insert(
-                "default".to_string(),
-                vec![make_map_entry(vec![make_value_string(d)], None)],
-            );
+            directives.insert("default".to_string(), vec![make_map_entry(vec![d], None)]);
         }
 
         if !exact_entries.is_empty() {
@@ -187,27 +187,66 @@ mod tests {
 
         let map_block = ServerConfigurationBlock {
             directives: Arc::new(directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
         };
 
-        let mut top_directives = StdHashMap::default();
+        let mut top_directives = FxHashMap::default();
         top_directives.insert(
             "map".to_string(),
             vec![ServerConfigurationDirectiveEntry {
-                args: vec![make_value_string(source), make_value_string(destination)],
+                args: vec![source, make_value_string(destination)],
                 children: Some(map_block),
                 span: None,
             }],
         );
 
-        let mut config = LayeredConfiguration::new();
-        config.add_layer(Arc::new(ServerConfigurationBlock {
+        Arc::new(ServerConfigurationBlock {
             directives: Arc::new(top_directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
-        }));
+        })
+    }
+
+    fn make_map_config(
+        source: &str,
+        destination: &str,
+        default: Option<&str>,
+        exact_entries: Vec<ServerConfigurationDirectiveEntry>,
+        regex_entries: Vec<ServerConfigurationDirectiveEntry>,
+    ) -> LayeredConfiguration {
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(make_map_layer(
+            make_value_string(source),
+            destination,
+            default.map(make_value_string),
+            exact_entries,
+            regex_entries,
+        ));
         config
+    }
+
+    fn make_interpolated(parts: &[(&str, bool)]) -> ServerConfigurationValue {
+        ServerConfigurationValue::InterpolatedString(
+            parts
+                .iter()
+                .map(|(text, is_variable)| {
+                    if *is_variable {
+                        ServerConfigurationInterpolatedStringPart::Variable((*text).to_string())
+                    } else {
+                        ServerConfigurationInterpolatedStringPart::String((*text).to_string())
+                    }
+                })
+                .collect(),
+            None,
+        )
+    }
+
+    fn exact(pattern: &str, result: &str) -> ServerConfigurationDirectiveEntry {
+        make_map_entry(
+            vec![make_value_string(pattern), make_value_string(result)],
+            None,
+        )
     }
 
     #[tokio::test]
@@ -311,7 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn map_case_insensitive_regex() {
-        let mut opts = StdHashMap::default();
+        let mut opts = FxHashMap::default();
         opts.insert(
             "case_insensitive".to_string(),
             vec![make_map_entry(vec![make_value_bool(true)], None)],
@@ -320,21 +359,21 @@ mod tests {
             vec![make_value_string("^/api/.*"), make_value_string("api")],
             Some(ServerConfigurationBlock {
                 directives: Arc::new(opts),
-                matchers: StdHashMap::default(),
+                matchers: FxHashMap::default(),
                 span: None,
             }),
         );
 
-        let mut directives = StdHashMap::default();
+        let mut directives = FxHashMap::default();
         directives.insert("regex".to_string(), vec![regex_entry]);
 
         let map_block = ServerConfigurationBlock {
             directives: Arc::new(directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
         };
 
-        let mut top_directives = StdHashMap::default();
+        let mut top_directives = FxHashMap::default();
         top_directives.insert(
             "map".to_string(),
             vec![ServerConfigurationDirectiveEntry {
@@ -350,7 +389,7 @@ mod tests {
         let mut config = LayeredConfiguration::new();
         config.add_layer(Arc::new(ServerConfigurationBlock {
             directives: Arc::new(top_directives),
-            matchers: StdHashMap::default(),
+            matchers: FxHashMap::default(),
             span: None,
         }));
 
@@ -358,5 +397,121 @@ mod tests {
         let stage = MapStage;
         let _ = stage.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
+    }
+
+    #[tokio::test]
+    async fn interpolated_source_is_resolved_before_matching() {
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(make_map_layer(
+            make_interpolated(&[("path=", false), ("request.uri.path", true)]),
+            "category",
+            None,
+            vec![exact("path=/api", "api")],
+            vec![],
+        ));
+        let mut ctx = make_test_context("/api", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("category").map(String::as_str),
+            Some("api")
+        );
+    }
+
+    #[tokio::test]
+    async fn interpolated_default_is_resolved() {
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(make_map_layer(
+            make_value_string("request.uri.path"),
+            "category",
+            Some(make_interpolated(&[
+                ("other:", false),
+                ("request.uri.path", true),
+            ])),
+            vec![exact("/api", "api")],
+            vec![],
+        ));
+        let mut ctx = make_test_context("/blog", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("category").map(String::as_str),
+            Some("other:/blog")
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_match_wins_over_wildcard() {
+        let config = make_map_config(
+            "request.uri.path",
+            "category",
+            None,
+            vec![exact("/api/*", "wildcard"), exact("/api/users", "exact")],
+            vec![],
+        );
+        let mut ctx = make_test_context("/api/users", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("category").map(String::as_str),
+            Some("exact")
+        );
+    }
+
+    #[tokio::test]
+    async fn longest_matching_wildcard_wins() {
+        let config = make_map_config(
+            "request.uri.path",
+            "category",
+            None,
+            vec![exact("/api/*", "api"), exact("/api/v2/*", "v2")],
+            vec![],
+        );
+        let mut ctx = make_test_context("/api/v2/users", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("category").map(String::as_str),
+            Some("v2")
+        );
+    }
+
+    #[tokio::test]
+    async fn wildcard_wins_over_regex() {
+        let config = make_map_config(
+            "request.uri.path",
+            "category",
+            None,
+            vec![exact("/api/*", "wildcard")],
+            vec![make_map_entry(
+                vec![make_value_string("^/api/"), make_value_string("regex")],
+                None,
+            )],
+        );
+        let mut ctx = make_test_context("/api/users", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("category").map(String::as_str),
+            Some("wildcard")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_capture_group_is_kept_literally() {
+        let config = make_map_config(
+            "request.uri.path",
+            "user_id",
+            None,
+            vec![],
+            vec![make_map_entry(
+                vec![
+                    make_value_string("^/users/([0-9]+)"),
+                    make_value_string("$1-$2"),
+                ],
+                None,
+            )],
+        );
+        let mut ctx = make_test_context("/users/42", Some(config));
+        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            ctx.variables.get("user_id").map(String::as_str),
+            Some("42-$2")
+        );
     }
 }
