@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Instant;
 
 use ferron_core::pipeline::{PipelineError, Stage};
@@ -19,25 +18,21 @@ use zincio_cegla::ZincioCgiRuntime;
 use crate::config::CgiConfiguration;
 use crate::util::{SendWrapBody, get_executable};
 
-static DEFAULT_CGI_INTERPRETERS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
-    let mut cgi_interpreters = HashMap::new();
-    cgi_interpreters.insert(".pl".to_string(), vec!["perl".to_string()]);
-    cgi_interpreters.insert(".py".to_string(), vec!["python".to_string()]);
-    cgi_interpreters.insert(".sh".to_string(), vec!["bash".to_string()]);
-    cgi_interpreters.insert(".ksh".to_string(), vec!["ksh".to_string()]);
-    cgi_interpreters.insert(".csh".to_string(), vec!["csh".to_string()]);
-    cgi_interpreters.insert(".rb".to_string(), vec!["ruby".to_string()]);
-    cgi_interpreters.insert(".php".to_string(), vec!["php-cgi".to_string()]);
-    if cfg!(windows) {
-        cgi_interpreters.insert(".exe".to_string(), vec![]);
-        cgi_interpreters.insert(
-            ".bat".to_string(),
-            vec!["cmd".to_string(), "/c".to_string()],
-        );
-        cgi_interpreters.insert(".vbs".to_string(), vec!["cscript".to_string()]);
+fn default_interpreter(extension: &str) -> Option<&'static [&'static str]> {
+    match extension {
+        ".pl" => Some(&["perl"]),
+        ".py" => Some(&["python"]),
+        ".sh" => Some(&["bash"]),
+        ".ksh" => Some(&["ksh"]),
+        ".csh" => Some(&["csh"]),
+        ".rb" => Some(&["ruby"]),
+        ".php" => Some(&["php-cgi"]),
+        ".exe" if cfg!(windows) => Some(&[]),
+        ".bat" if cfg!(windows) => Some(&["cmd", "/c"]),
+        ".vbs" if cfg!(windows) => Some(&["cscript"]),
+        _ => None,
     }
-    cgi_interpreters
-});
+}
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -331,14 +326,19 @@ async fn resolve_executable(
     else {
         return Err(cannot_determine());
     };
-    let params_init = match interpreters.get(&contained_extension) {
-        Some(Some(params_init)) => params_init,
+    // FIXME: is_cgi_target lower-cases the extension before it checks
+    // `additional_extensions`, but this lookup and default_interpreter use
+    // the raw extension. `index.PHP` with `extension ".php"` is treated as a
+    // CGI target and then fails here with "Cannot determine the executable".
+    let mut params = match interpreters.get(&contained_extension) {
+        Some(Some(params_init)) => params_init.clone(),
         Some(None) => return Err(cannot_determine()),
-        None => DEFAULT_CGI_INTERPRETERS
-            .get(&contained_extension)
-            .ok_or_else(cannot_determine)?,
+        None => default_interpreter(&contained_extension)
+            .ok_or_else(cannot_determine)?
+            .iter()
+            .map(|param| (*param).to_owned())
+            .collect(),
     };
-    let mut params = params_init.clone();
     params.push(file_path.to_string_lossy().to_string());
     Ok(params)
 }
@@ -484,4 +484,35 @@ fn record_success(
         "ferron.cgi.script_path".into(),
         CustomAccessLogField::String(script_path),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_interpreter;
+
+    // Requirement: scripts with a known extension run through their usual interpreter, and an
+    // unknown extension has no default.
+    #[test]
+    fn default_interpreter_maps_known_script_extensions() {
+        assert_eq!(default_interpreter(".pl"), Some(&["perl"][..]));
+        assert_eq!(default_interpreter(".py"), Some(&["python"][..]));
+        assert_eq!(default_interpreter(".sh"), Some(&["bash"][..]));
+        assert_eq!(default_interpreter(".ksh"), Some(&["ksh"][..]));
+        assert_eq!(default_interpreter(".csh"), Some(&["csh"][..]));
+        assert_eq!(default_interpreter(".rb"), Some(&["ruby"][..]));
+        assert_eq!(default_interpreter(".php"), Some(&["php-cgi"][..]));
+        assert_eq!(default_interpreter(".txt"), None);
+    }
+
+    // Requirement: Windows executables run directly, and batch and VBScript files run through
+    // their Windows hosts; none of these have a default elsewhere.
+    #[test]
+    fn default_interpreter_maps_windows_extensions_only_on_windows() {
+        let empty: &[&str] = &[];
+        let expected =
+            |windows_value: &'static [&'static str]| cfg!(windows).then_some(windows_value);
+        assert_eq!(default_interpreter(".exe"), expected(empty));
+        assert_eq!(default_interpreter(".bat"), expected(&["cmd", "/c"]));
+        assert_eq!(default_interpreter(".vbs"), expected(&["cscript"]));
+    }
 }
