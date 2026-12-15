@@ -27,6 +27,9 @@ use crate::rotate::{RotationConfig, rotate_log_file};
 mod rotate;
 mod validator;
 
+const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const WRITE_BUFFER_CAPACITY: usize = 128 * 1024;
+
 /// The initialized event sink that writes events to log files
 struct LogFileEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
@@ -76,14 +79,21 @@ struct FileHandle {
 /// Manages buffered file handles and flushing
 struct FileWriter {
     handles: HashMap<String, FileHandle>,
-    flush_interval_ms: u64,
+}
+
+impl FileHandle {
+    fn new(file: tokio::fs::File, current_size: u64) -> Self {
+        Self {
+            writer: BufWriter::with_capacity(WRITE_BUFFER_CAPACITY, file),
+            current_size,
+        }
+    }
 }
 
 impl FileWriter {
-    fn new(flush_interval_ms: u64) -> Self {
+    fn new() -> Self {
         Self {
             handles: HashMap::new(),
-            flush_interval_ms,
         }
     }
 
@@ -106,13 +116,8 @@ impl FileWriter {
             match file {
                 Ok(file) => {
                     let current_size = file.metadata().await?.len();
-                    self.handles.insert(
-                        path.to_string(),
-                        FileHandle {
-                            writer: BufWriter::with_capacity(131_072, file),
-                            current_size,
-                        },
-                    );
+                    self.handles
+                        .insert(path.to_string(), FileHandle::new(file, current_size));
                 }
                 Err(e) => {
                     log_error!("Failed to open log file {}: {}", path, e);
@@ -161,13 +166,8 @@ impl FileWriter {
                 .await
             {
                 Ok(file) => {
-                    self.handles.insert(
-                        path.to_string(),
-                        FileHandle {
-                            writer: BufWriter::with_capacity(131_072, file),
-                            current_size: 0,
-                        },
-                    );
+                    self.handles
+                        .insert(path.to_string(), FileHandle::new(file, 0));
                 }
                 Err(e) => {
                     log_error!("Failed to re-open log file after rotation {}: {}", path, e);
@@ -216,8 +216,8 @@ impl Module for LogFileObservabilityModule {
 
         let rx = self.inner.clone();
         runtime.spawn_secondary_task(async move {
-            let mut file_writer = FileWriter::new(100);
-            let mut flush_timer = interval(Duration::from_millis(file_writer.flush_interval_ms));
+            let mut file_writer = FileWriter::new();
+            let mut flush_timer = interval(FLUSH_INTERVAL);
             flush_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
             loop {

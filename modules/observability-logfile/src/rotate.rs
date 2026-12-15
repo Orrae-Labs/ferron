@@ -178,7 +178,7 @@ mod tests {
             rotate_keep: Some(5),
         });
 
-        let mut writer = FileWriter::new(100);
+        let mut writer = FileWriter::new();
 
         for chunk in [b"aaa", b"bbb", b"ccc"] {
             writer
@@ -216,7 +216,7 @@ mod tests {
             rotate_keep: Some(3),
         });
 
-        let mut writer = FileWriter::new(100);
+        let mut writer = FileWriter::new();
 
         writer
             .write_to_file(&path_str, b"1234", rotation)
@@ -252,7 +252,7 @@ mod tests {
             rotate_keep: Some(3),
         });
 
-        let mut writer = FileWriter::new(100);
+        let mut writer = FileWriter::new();
         writer
             .write_to_file(&path_str, b"more", rotation)
             .await
@@ -274,7 +274,7 @@ mod tests {
             rotate_keep: Some(2),
         });
 
-        let mut writer = FileWriter::new(100);
+        let mut writer = FileWriter::new();
 
         for chunk in [b"aaa", b"bbb", b"ccc", b"ddd"] {
             writer
