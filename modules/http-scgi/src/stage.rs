@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use ferron_core::pipeline::{PipelineError, Stage};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{
@@ -107,7 +107,7 @@ impl Stage<HttpContext> for ScgiStage {
             _ => {
                 return Err(PipelineError::custom(
                     "Only TCP and Unix socket URLs are supported.",
-                ))
+                ));
             }
         };
         let connected_socket = match connect_result {
