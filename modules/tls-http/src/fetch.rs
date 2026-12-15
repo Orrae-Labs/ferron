@@ -45,14 +45,7 @@ fn emit_log_and_record_error(
     attributes: Vec<(&'static str, LogAttributeValue)>,
     error_message: &ErrorMessageLock,
 ) {
-    event_sink.emit(ferron_observability::Event::Log(LogEvent {
-        level,
-        message: message.to_string(),
-        summary: summary.into(),
-        target,
-        attributes,
-        trace_context: None,
-    }));
+    emit_log(event_sink, level, summary, message, target, attributes);
     *error_message.write() = Some(message.to_string());
 }
 
@@ -325,14 +318,18 @@ fn build_hyper_client(no_verification: bool) -> Result<TlsHttpClient, ()> {
     // FIXME: the client configuration error is dropped here and no caller logs
     // it, so an on-demand fetch that fails at this step leaves no trace.
     let tls_config = build_rustls_client_config(no_verification).map_err(|_| ())?;
-    Ok(HyperClient::builder(TokioExecutor::new()).build(
+    Ok(https_client(tls_config))
+}
+
+fn https_client(tls_config: ClientConfig) -> TlsHttpClient {
+    HyperClient::builder(TokioExecutor::new()).build(
         hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls_config)
             .https_or_http()
             .enable_http1()
             .enable_http2()
             .build(),
-    ))
+    )
 }
 
 /// Append `?domain=<encoded>` to a URI.
@@ -675,14 +672,7 @@ async fn check_ask_endpoint(
     let base_url = on_demand_ask.parse::<hyper::Uri>()?;
     let endpoint_url = append_domain_to_url(&base_url, domain)?;
 
-    let client = HyperClient::builder(TokioExecutor::new()).build::<_, Empty<bytes::Bytes>>(
-        hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(build_rustls_client_config(no_verification)?)
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .build(),
-    );
+    let client = https_client(build_rustls_client_config(no_verification)?);
 
     let mut request_builder = hyper::Request::builder()
         .method(hyper::Method::GET)
@@ -733,14 +723,7 @@ pub(crate) async fn fetch_tls_cert_loop(
         return;
     };
 
-    let hyper_client: TlsHttpClient = HyperClient::builder(TokioExecutor::new()).build(
-        hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(tls_config)
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .build(),
-    );
+    let hyper_client = https_client(tls_config);
 
     let mut is_first = true;
     loop {

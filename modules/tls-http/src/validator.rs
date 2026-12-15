@@ -58,14 +58,6 @@ fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigu
     })
 }
 
-fn flag_enabled(config: &ServerConfigurationBlock, name: &str) -> bool {
-    config.directives.get(name).is_some_and(|entries| {
-        entries
-            .first()
-            .is_some_and(ServerConfigurationDirectiveEntry::get_flag)
-    })
-}
-
 fn add_http_tls_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
@@ -79,21 +71,21 @@ fn add_http_tls_best_practice_diagnostics(
             );
     }
 
-    if flag_enabled(config, "no_verification") {
+    if config.get_flag("no_verification") {
         ctx.add_best_practice_violation(
             "`no_verification` disables TLS certificate verification for the certificate endpoint; keep verification enabled unless the endpoint is strictly internal and otherwise authenticated",
             directive_span(config, "no_verification"),
         );
     }
 
-    if flag_enabled(config, "on_demand") && !config.directives.contains_key("on_demand_ask") {
+    if config.get_flag("on_demand") && !config.directives.contains_key("on_demand_ask") {
         ctx.add_best_practice_violation(
             "`on_demand` without `on_demand_ask` allows certificate fetching for arbitrary hostnames; configure `on_demand_ask` to approve requests",
             directive_span(config, "on_demand"),
         );
     }
 
-    if flag_enabled(config, "on_demand_ask_no_verification") {
+    if config.get_flag("on_demand_ask_no_verification") {
         ctx.add_best_practice_violation(
             "`on_demand_ask_no_verification` disables TLS verification for the approval endpoint; keep verification enabled unless the endpoint is strictly internal and otherwise authenticated",
             directive_span(config, "on_demand_ask_no_verification"),

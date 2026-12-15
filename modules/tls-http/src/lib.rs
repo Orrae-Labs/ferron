@@ -12,7 +12,8 @@ use ferron_observability::{CompositeEventSink, build_composite_sink};
 use ferron_tls::builder::build_server_config_builder;
 use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver};
-use rustls::ServerConfig;
+use rustls::server::{ProducesTickets, ResolvesServerCert, WantsServerCert};
+use rustls::{ConfigBuilder, ServerConfig};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -115,24 +116,36 @@ impl TlsResolver for TlsHttpResolver {
     }
 }
 
-/// `TlsResolver` for on-demand mode.
-///
-/// Wraps a `ServerConfig` with the SNI-aware `TlsHttpOnDemandResolver`.
-pub struct TlsHttpOnDemandResolver {
-    config: Arc<ServerConfig>,
-    error_message: ErrorMessageLock,
-}
+impl TlsHttpResolver {
+    fn new(
+        config_builder: ConfigBuilder<ServerConfig, WantsServerCert>,
+        cert_resolver: Arc<dyn ResolvesServerCert>,
+        ticketer: Option<Arc<dyn ProducesTickets>>,
+        alpn: Option<&Vec<Vec<u8>>>,
+        ocsp_enabled: bool,
+        error_message: ErrorMessageLock,
+    ) -> Self {
+        let mut config = config_builder.with_cert_resolver(cert_resolver);
 
-#[async_trait::async_trait(?Send)]
-impl TlsResolver for TlsHttpOnDemandResolver {
-    #[inline]
-    fn get_tls_config(&self) -> Arc<ServerConfig> {
-        self.config.clone()
-    }
+        if let Some(ticketer) = ticketer {
+            config.ticketer = ticketer;
+        }
 
-    #[inline]
-    fn get_tls_background_error(&self) -> Option<String> {
-        self.error_message.read().clone()
+        if let Some(alpn_protocols) = alpn {
+            config.alpn_protocols.clone_from(alpn_protocols);
+        }
+
+        if ocsp_enabled {
+            let ocsp_handle = ferron_ocsp::get_service_handle();
+            let inner_resolver = config.cert_resolver.clone();
+            config.cert_resolver =
+                Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
+        }
+
+        Self {
+            config: Arc::new(config),
+            error_message,
+        }
     }
 }
 
@@ -191,61 +204,26 @@ impl Provider<TlsContext> for TlsHttpProvider {
                 port,
             );
 
-            let mut config_with_tickets =
-                config_builder.with_cert_resolver(Arc::new(on_demand_resolver));
-
-            if let Some(ticketer) = ticketer {
-                config_with_tickets.ticketer = ticketer;
-            }
-
-            if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-                config_with_tickets
-                    .alpn_protocols
-                    .clone_from(alpn_protocols);
-            }
-
-            if tls_config.ocsp.enabled {
-                let ocsp_handle = ferron_ocsp::get_service_handle();
-                let inner_resolver = config_with_tickets.cert_resolver.clone();
-                config_with_tickets.cert_resolver =
-                    Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
-            }
-
-            let config = Arc::new(config_with_tickets);
-
-            ctx.resolver = Some(Arc::new(TlsHttpOnDemandResolver {
-                config,
+            ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
+                config_builder,
+                Arc::new(on_demand_resolver),
+                ticketer,
+                ctx.alpn.as_ref(),
+                tls_config.ocsp.enabled,
                 error_message,
-            }));
+            )));
         } else {
             let certified_key = Arc::new(parking_lot::RwLock::new(None));
             let resolver = crate::fetch::TlsHttpResolver::new(certified_key.clone());
 
-            let mut config_with_tickets = config_builder.with_cert_resolver(Arc::new(resolver));
-
-            if let Some(ticketer) = ticketer {
-                config_with_tickets.ticketer = ticketer;
-            }
-
-            if let Some(alpn_protocols) = ctx.alpn.as_ref() {
-                config_with_tickets
-                    .alpn_protocols
-                    .clone_from(alpn_protocols);
-            }
-
-            if tls_config.ocsp.enabled {
-                let ocsp_handle = ferron_ocsp::get_service_handle();
-                let inner_resolver = config_with_tickets.cert_resolver.clone();
-                config_with_tickets.cert_resolver =
-                    Arc::new(ferron_ocsp::OcspStapler::new(inner_resolver, &ocsp_handle));
-            }
-
-            let config = Arc::new(config_with_tickets);
-
-            ctx.resolver = Some(Arc::new(TlsHttpResolver {
-                config,
-                error_message: error_message.clone(),
-            }));
+            ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
+                config_builder,
+                Arc::new(resolver),
+                ticketer,
+                ctx.alpn.as_ref(),
+                tls_config.ocsp.enabled,
+                error_message.clone(),
+            )));
 
             // The channel is unbounded and the module loader keeps the receiver,
             // so the send cannot fail while this provider exists.
