@@ -23,15 +23,11 @@ impl ConfigurationValidator for LogFileObservabilityConfigurationValidator {
             Some("text"),
         )?;
 
-        // Access log
         validate_directive!(config, validator_ctx.used_directives, access_log, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        // Including log rotation
         validate_directive!(config, validator_ctx.used_directives, access_log_rotate_size, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, access_log_rotate_keep, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
 
-        // Error log
         validate_directive!(config, validator_ctx.used_directives, error_log, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        // Including log rotation
         validate_directive!(config, validator_ctx.used_directives, error_log_rotate_size, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, error_log_rotate_keep, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
 

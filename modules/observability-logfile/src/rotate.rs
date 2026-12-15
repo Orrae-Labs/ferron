@@ -3,7 +3,16 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use ferron_core::config::ServerConfigurationBlock;
 
-/// Rotates the log file if it is too large
+/// Shifts each `<name>.N` to `<name>.N+1`, oldest first, then renames
+/// `<name>` to `<name>.1`. Only the unbroken run `<name>.1`, `<name>.2`, ...
+/// is shifted. With `Keep::Last(n)`, when that run reaches `<name>.n`, that
+/// file is deleted before the shift. With `Keep::Delete`, `<name>` is deleted
+/// and nothing is shifted.
+///
+/// # Errors
+///
+/// Returns the first filesystem error, including when `<name>` does not exist.
+/// Files shifted before the error stay shifted.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -21,7 +30,6 @@ pub(crate) async fn rotate_log_file(
         Keep::Last(count) => Some(count.get()),
     };
 
-    // Find the oldest log file
     let mut oldest_log_file_suffix = 0;
     while keep_limit.is_none_or(|k| oldest_log_file_suffix < k)
         && tokio::fs::try_exists(format!("{log_filename}.{}", oldest_log_file_suffix + 1)).await?
@@ -29,13 +37,11 @@ pub(crate) async fn rotate_log_file(
         oldest_log_file_suffix += 1;
     }
 
-    // Delete the oldest log file if we are keeping too many
     if keep_limit.is_some_and(|k| oldest_log_file_suffix >= k) {
         tokio::fs::remove_file(format!("{log_filename}.{oldest_log_file_suffix}")).await?;
         oldest_log_file_suffix -= 1;
     }
 
-    // Rotate the log files
     for i in (0..=oldest_log_file_suffix).rev() {
         tokio::fs::rename(
             format!(
@@ -54,14 +60,13 @@ pub(crate) async fn rotate_log_file(
     Ok(())
 }
 
-/// Rotation configuration for a log file
 #[derive(Clone, Copy)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct Rotation {
-    /// Rotate when file size exceeds this value (in bytes)
+    /// A write rotates the file first when it already holds at least this many bytes.
     pub(crate) size: NonZeroU64,
     pub(crate) keep: Keep,
 }

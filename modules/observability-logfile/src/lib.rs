@@ -30,7 +30,6 @@ mod validator;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const WRITE_BUFFER_CAPACITY: usize = 128 * 1024;
 
-/// The initialized event sink that writes events to log files
 struct LogFileEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
     log_config: Arc<ServerConfigurationBlock>,
@@ -77,13 +76,11 @@ const fn is_file_loggable(event: &Event) -> bool {
     }
 }
 
-/// File handle wrapper with `BufWriter` and rotation support
 struct FileHandle {
     writer: BufWriter<tokio::fs::File>,
     current_size: u64,
 }
 
-/// Manages buffered file handles and flushing
 struct FileWriter {
     handles: HashMap<String, FileHandle>,
 }
@@ -104,7 +101,6 @@ impl FileWriter {
         }
     }
 
-    /// Ensure a file handle exists for the given path
     async fn ensure_handle(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if !self.handles.contains_key(path) {
             let path_buf: std::path::PathBuf = path.into();
@@ -136,7 +132,6 @@ impl FileWriter {
         Ok(())
     }
 
-    /// Write content to a log file, rotating if necessary
     async fn write_to_file(
         &mut self,
         path: &str,
@@ -145,14 +140,12 @@ impl FileWriter {
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.ensure_handle(path).await?;
 
-        // Check if rotation is needed
         if let Some(rotation) = rotation
             && self
                 .handles
                 .get(path)
                 .is_some_and(|h| h.current_size >= rotation.size.get())
         {
-            // Flush and remove the old handle
             if let Some(mut handle) = self.handles.remove(path)
                 && let Err(e) = handle.writer.flush().await
             {
@@ -163,7 +156,6 @@ impl FileWriter {
                 log_error!("Failed to rotate log file {}: {}", path, e);
             }
 
-            // Re-open the file
             match OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -252,7 +244,6 @@ impl Module for LogFileObservabilityModule {
                                             let mut line = format!("{cp_prefix}{message}");
                                             line.push('\n');
 
-                                            // Read rotation config
                                             let rotation = Rotation::read_from_config(
                                                 &msg.log_config,
                                                 "access_log_rotate_size",
@@ -281,7 +272,6 @@ impl Module for LogFileObservabilityModule {
                                         let mut message = message.replace('\n', "\n  ");
                                         message.push('\n');
 
-                                        // Read rotation config for error log
                                         let rotation = Rotation::read_from_config(
                                             &msg.log_config,
                                             "error_log_rotate_size",
@@ -415,7 +405,6 @@ fn format_access_event(
         .and_then(|v| v.as_str())
         .unwrap_or("text");
 
-    // Try to resolve the formatter from the registry
     if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
         && let Some(formatter) = formatter_registry.get(formatter_name)
     {
@@ -444,7 +433,6 @@ fn format_log_event(
         .and_then(|v| v.as_str())
         .unwrap_or("text");
 
-    // Try to resolve the formatter from the registry
     if let Some(formatter_registry) =
         registry.get_provider_registry::<ApplicationLogFormatterContext>()
         && let Some(formatter) = formatter_registry.get(formatter_name)
