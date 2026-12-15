@@ -209,49 +209,51 @@ impl OcspStapler {
 impl ResolvesServerCert for OcspStapler {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let mut original_key = self.inner.resolve(client_hello)?;
-        if let Some(leaf) = original_key.cert.first() {
-            let leaf_bytes: Vec<u8> = leaf.to_vec();
+        let Some(leaf) = original_key.cert.first() else {
+            return Some(original_key);
+        };
+        let leaf_bytes: &[u8] = leaf.as_ref();
 
-            // Read cache, which uses parking_lot::RwLock which is safe to call from
-            // any thread (including zincio primary threads).
-            let cached = self.cache.read();
-
-            if let Some(cached_entry) = cached.get(&leaf_bytes) {
-                if let Some(ocsp) = cached_entry {
-                    // Put the OCSP response into the CertifiedKey
-                    if let Some(original_key_mut) = Arc::get_mut(&mut original_key) {
-                        original_key_mut.ocsp = Some(ocsp.clone());
-                    } else {
-                        let mut original_key_mut = (*original_key).clone();
-                        original_key_mut.ocsp = Some(ocsp.clone());
-                        original_key = Arc::new(original_key_mut);
-                    }
-
-                    if let Some(event_sink) = get_or_init_global().event_sink.read().as_ref() {
-                        let host = self
-                            .host_map
-                            .read()
-                            .get(&leaf_bytes)
-                            .cloned()
-                            .unwrap_or_else(|| "_global".to_string());
-                        event_sink.emit(Event::Metric(MetricEvent {
-                            name: "ferron.ocsp.stapling.hit_total",
-                            attributes: vec![("ferron.host", MetricAttributeValue::String(host))],
-                            ty: MetricType::Counter,
-                            value: MetricValue::U64(1),
-                            unit: Some("{hit}"),
-                            description: Some("OCSP responses served to clients"),
-                            trace_context: None,
-                        }));
-                    }
-                }
-                // Entry exists but has no OCSP yet, return original without re-triggering
-            } else {
-                // Not in cache yet, trigger fetch
+        // parking_lot::RwLock is safe to call from any thread (including
+        // zincio primary threads).
+        let cached = self.cache.read();
+        let ocsp = match cached.get(leaf_bytes) {
+            Some(Some(ocsp)) => ocsp.clone(),
+            // Entry exists but has no OCSP yet, return original without re-triggering
+            Some(None) => return Some(original_key),
+            None => {
                 drop(cached);
                 // A send fails only after the background task has stopped.
                 let _service_stopped = self.sender.send(original_key.cert.clone());
+                return Some(original_key);
             }
+        };
+        drop(cached);
+
+        if let Some(event_sink) = get_or_init_global().event_sink.read().as_ref() {
+            let host = self
+                .host_map
+                .read()
+                .get(leaf_bytes)
+                .cloned()
+                .unwrap_or_else(|| "_global".to_string());
+            event_sink.emit(Event::Metric(MetricEvent {
+                name: "ferron.ocsp.stapling.hit_total",
+                attributes: vec![("ferron.host", MetricAttributeValue::String(host))],
+                ty: MetricType::Counter,
+                value: MetricValue::U64(1),
+                unit: Some("{hit}"),
+                description: Some("OCSP responses served to clients"),
+                trace_context: None,
+            }));
+        }
+
+        if let Some(original_key_mut) = Arc::get_mut(&mut original_key) {
+            original_key_mut.ocsp = Some(ocsp);
+        } else {
+            let mut stapled_key = (*original_key).clone();
+            stapled_key.ocsp = Some(ocsp);
+            original_key = Arc::new(stapled_key);
         }
         Some(original_key)
     }
