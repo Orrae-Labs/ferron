@@ -7,7 +7,6 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirective
 use ferron_http::HttpContext;
 use http::header::HeaderName;
 
-/// A response header action.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -22,7 +21,6 @@ pub(crate) enum HeaderAction {
     Remove(HeaderName),
 }
 
-/// CORS configuration.
 #[derive(Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -31,19 +29,15 @@ pub(crate) enum HeaderAction {
 pub(crate) struct CorsConfig {
     /// Allowed origins (empty means disabled, `["*"]` means any origin).
     pub origins: Vec<String>,
-    /// Allowed HTTP methods.
     pub methods: Vec<String>,
-    /// Allowed request headers.
     pub headers: Vec<String>,
     /// Whether credentials (cookies, auth) are allowed.
     pub credentials: bool,
     /// Preflight cache duration in seconds.
     pub max_age: Option<u32>,
-    /// Headers exposed to the browser.
     pub expose_headers: Vec<String>,
 }
 
-/// Parsed HTTP headers configuration.
 #[derive(Clone, Default)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -54,7 +48,6 @@ pub(crate) struct HeadersConfig {
     pub cors: Option<CorsConfig>,
 }
 
-/// Parse header actions from a directive entry.
 fn parse_header_entry(
     entry: &ServerConfigurationDirectiveEntry,
     cfg: &mut HeadersConfig,
@@ -97,7 +90,6 @@ fn parse_header_entry(
     Ok(())
 }
 
-/// Parse a single CORS directive block.
 fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx: &HttpContext) {
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
@@ -161,7 +153,6 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
     }
 }
 
-/// Parse headers configuration from an `HttpContext`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

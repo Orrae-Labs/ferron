@@ -286,7 +286,6 @@ fn apply_header_actions(
     hide_server
 }
 
-/// Module loader for the HTTP headers module.
 #[derive(Default)]
 pub struct HttpHeadersModuleLoader;
 

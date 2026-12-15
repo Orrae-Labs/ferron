@@ -10,7 +10,6 @@ use http_body_util::Full;
 
 use crate::config::CorsConfig;
 
-/// Check if the request is a CORS preflight request.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -46,7 +45,6 @@ pub(crate) fn build_preflight_response(
     Ok(response)
 }
 
-/// Apply CORS headers to an existing response.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -58,7 +56,6 @@ pub(crate) fn apply_cors_headers(
     _request_method: &str,
     _request_headers: Option<&str>,
 ) {
-    // Vary: Origin
     if !cors.origins.is_empty() && !cors.origins.iter().any(|o| o == "*") {
         // Append "origin" to "Vary" header list, instead of replacing
         // to not break HTTP caching
@@ -71,8 +68,8 @@ pub(crate) fn apply_cors_headers(
                     .iter()
                     .filter_map(|v| str::from_utf8(v.as_bytes()).ok())
                     .flat_map(|v| v.split(',')) // header names in "Vary" are separated by commas
-                    .map(str::trim) // They might (or not) have spaces after splitting; trim
-                    .filter(|v| !v.is_empty()) // Empty header names would be of no use
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
                     .collect::<Vec<_>>();
                 if !varying.iter().any(|v| v.eq_ignore_ascii_case("Origin")) {
                     varying.push("Origin");
@@ -85,7 +82,6 @@ pub(crate) fn apply_cors_headers(
         }
     }
 
-    // Access-Control-Allow-Origin
     let allow_origin = if cors.origins.contains(&"*".to_string()) {
         "*"
     } else if cors.origins.iter().any(|o| o == origin) {
