@@ -1109,6 +1109,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "rustc-hash",
+ "tempfile",
  "tokio",
  "xxhash-rust",
 ]

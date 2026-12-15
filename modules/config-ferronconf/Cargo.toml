@@ -16,5 +16,8 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 ferron-core = { path = "../../core" }
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 [lints]
 workspace = true

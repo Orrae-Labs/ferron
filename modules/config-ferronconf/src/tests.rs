@@ -1,44 +1,33 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
 use ferron_core::config::ServerConfigurationHostFilters;
 
 struct TestDir {
-    path: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl TestDir {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("invalid clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "ferron-config-ferronconf-{unique}-{}",
-            std::process::id()
-        ));
+        let dir = tempfile::Builder::new()
+            .prefix("ferron-config-ferronconf-")
+            .tempdir()
+            .expect("failed to create test directory");
 
-        fs::create_dir_all(&path).expect("failed to create test directory");
+        Self { dir }
+    }
 
-        Self { path }
+    fn path(&self) -> &Path {
+        self.dir.path()
     }
 
     fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path.join(name);
+        let path = self.path().join(name);
         fs::write(&path, contents).expect("failed to write configuration file");
         path
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        // Best-effort cleanup of the temporary directory; a leftover directory
-        // does not affect the test result.
-        let _cleanup_result = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -210,7 +199,7 @@ fn adapt_rejects_include_cycles() {
     dir.write("other.conf", "include \"main.conf\"\n");
 
     let main = fs::canonicalize(main).expect("main.conf should resolve");
-    let other = fs::canonicalize(dir.path.join("other.conf")).expect("other.conf should resolve");
+    let other = fs::canonicalize(dir.path().join("other.conf")).expect("other.conf should resolve");
 
     let error = adapt_file_error(&main);
 
@@ -238,10 +227,6 @@ fn adapt_file_error(path: &Path) -> ConfigurationAdapterError {
         Ok(_) => panic!("configuration should fail to adapt"),
         Err(error) => error,
     }
-}
-
-fn adapt_file_err(path: &Path) -> String {
-    adapt_file_error(path).to_string()
 }
 
 fn translation_error(error: &ConfigurationAdapterError) -> &TranslationError {
@@ -276,9 +261,10 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// Write a main config that includes `sites/*.ferron` plus two site files
-/// that both claim `shop.example.com`.
+/// that both claim `shop.example.com`, on line 2 of `org-a.ferron` and on
+/// line 3 of `org-b.ferron`.
 fn write_two_sites_claiming_same_host(dir: &TestDir, global: &str) -> PathBuf {
-    fs::create_dir_all(dir.path.join("sites")).expect("failed to create sites directory");
+    fs::create_dir_all(dir.path().join("sites")).expect("failed to create sites directory");
     dir.write(
         "sites/org-a.ferron",
         r"
@@ -290,6 +276,7 @@ shop.example.com {
     dir.write(
         "sites/org-b.ferron",
         r"
+
 shop.example.com {
     root /srv/org-b
 }
@@ -332,11 +319,11 @@ fn adapt_strict_hosts_rejects_same_host_across_files() {
     assert_eq!(duplicate.host, "http shop.example.com");
     assert_eq!(
         duplicate.first.file,
-        canonical(&dir.path.join("sites/org-a.ferron"))
+        canonical(&dir.path().join("sites/org-a.ferron"))
     );
     assert_eq!(
         duplicate.again.file,
-        canonical(&dir.path.join("sites/org-b.ferron"))
+        canonical(&dir.path().join("sites/org-b.ferron"))
     );
 
     let error = error.to_string();
@@ -355,15 +342,37 @@ fn adapt_strict_hosts_reports_first_definition_location() {
     let dir = TestDir::new();
     let main = write_two_sites_claiming_same_host(&dir, "strict_hosts true\n");
 
-    let error = adapt_file_err(&main);
-    let first = error.find("org-a.ferron").expect("org-a location missing");
-    let second = error.find("org-b.ferron").expect("org-b location missing");
+    let first = SourcePosition {
+        file: canonical(&dir.path().join("sites/org-a.ferron")),
+        line: 2,
+        column: 1,
+    };
+    let again = SourcePosition {
+        file: canonical(&dir.path().join("sites/org-b.ferron")),
+        line: 3,
+        column: 1,
+    };
 
-    assert!(
-        first < second,
-        "first definition should be reported first: {error}"
+    let error = adapt_file_error(&main);
+
+    assert_eq!(
+        cross_file_hosts(translation_error(&error)),
+        [CrossFileHost {
+            host: "http shop.example.com".to_string(),
+            first: first.clone(),
+            again: again.clone(),
+        }]
     );
-    assert!(error.contains("line 2"), "unexpected error: {error}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Host 'http shop.example.com' is defined in more than one file: \
+             first in file '{}' at line 2, column 1, \
+             again in file '{}' at line 3, column 1 (`strict_hosts` is enabled)",
+            first.file.display(),
+            again.file.display()
+        )
+    );
 }
 
 #[test]
@@ -407,7 +416,7 @@ example.com {
 #[test]
 fn adapt_strict_hosts_allows_same_hostname_on_different_ports() {
     let dir = TestDir::new();
-    fs::create_dir_all(dir.path.join("sites")).expect("failed to create sites directory");
+    fs::create_dir_all(dir.path().join("sites")).expect("failed to create sites directory");
     dir.write("sites/a.ferron", "example.com:8080 {\n    root /srv/a\n}\n");
     dir.write("sites/b.ferron", "example.com:8081 {\n    root /srv/b\n}\n");
     let main = dir.write(
@@ -674,7 +683,7 @@ fn adapt_parse_error_carries_its_span() {
 #[test]
 fn adapt_reports_missing_file() {
     let dir = TestDir::new();
-    let missing = dir.path.join("missing.conf");
+    let missing = dir.path().join("missing.conf");
 
     let error = adapt_file_error(&missing);
 
