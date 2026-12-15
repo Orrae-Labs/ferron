@@ -22,9 +22,44 @@ pub(crate) struct ReplaceRule {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ReplaceConfig {
-    pub rules: Vec<ReplaceRule>,
+    pub rules: ReplaceRules,
     pub preserve_last_modified: bool,
     pub mime_filter: MimeFilter,
+}
+
+/// At least one rule.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ReplaceRules(Vec<ReplaceRule>);
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[derive(Debug)]
+pub(crate) struct NoReplaceRules;
+
+impl TryFrom<Vec<ReplaceRule>> for ReplaceRules {
+    type Error = NoReplaceRules;
+
+    fn try_from(rules: Vec<ReplaceRule>) -> Result<Self, Self::Error> {
+        if rules.is_empty() {
+            Err(NoReplaceRules)
+        } else {
+            Ok(Self(rules))
+        }
+    }
+}
+
+impl IntoIterator for ReplaceRules {
+    type Item = ReplaceRule;
+    type IntoIter = std::vec::IntoIter<ReplaceRule>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
 }
 
 #[expect(
@@ -34,32 +69,54 @@ pub(crate) struct ReplaceConfig {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MimeFilter {
     Any,
-    Only(Vec<String>),
+    Only(MimeTypes),
 }
 
 impl MimeFilter {
     pub(crate) fn matches(&self, mime_type: &str) -> bool {
         match self {
             Self::Any => true,
-            Self::Only(mime_types) => mime_types.iter().any(|filter| filter == mime_type),
+            Self::Only(mime_types) => mime_types.contains(mime_type),
         }
     }
 }
 
+/// At least one MIME type.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MimeTypes {
+    first: String,
+    rest: Vec<String>,
+}
+
+impl MimeTypes {
+    pub(crate) const fn new(first: String, rest: Vec<String>) -> Self {
+        Self { first, rest }
+    }
+
+    fn contains(&self, mime_type: &str) -> bool {
+        self.first == mime_type || self.rest.iter().any(|filter| filter == mime_type)
+    }
+}
+
 impl ReplaceConfig {
-    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
-        let rules = parse_replace_rules(config);
+    /// Returns `None` when the configuration has no usable `replace` rule.
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Option<Self> {
+        let rules = ReplaceRules::try_from(parse_replace_rules(config)).ok()?;
         let preserve_last_modified = config.get_flag("replace_last_modified", true);
         let mime_filter = parse_replace_filter_types(config);
 
-        Self {
+        Some(Self {
             rules,
             preserve_last_modified,
             mime_filter,
-        }
+        })
     }
 
-    pub(crate) fn from_http_context(ctx: &HttpContext) -> Self {
+    pub(crate) fn from_http_context(ctx: &HttpContext) -> Option<Self> {
         Self::from_config(&ctx.configuration)
     }
 }
@@ -100,10 +157,12 @@ fn parse_replace_filter_types(config: &LayeredConfiguration) -> MimeFilter {
 
     if filter_types.contains(&ANY_FILTER_TYPE) {
         MimeFilter::Any
-    } else if filter_types.is_empty() {
-        MimeFilter::Only(vec![DEFAULT_FILTER_TYPE.to_string()])
     } else {
-        MimeFilter::Only(filter_types.into_iter().map(str::to_string).collect())
+        let mut types = filter_types.into_iter().map(str::to_string);
+        let first = types
+            .next()
+            .unwrap_or_else(|| DEFAULT_FILTER_TYPE.to_string());
+        MimeFilter::Only(MimeTypes::new(first, types.collect()))
     }
 }
 
@@ -140,14 +199,54 @@ mod tests {
             matchers: FxHashMap::default(),
             span: None,
         }));
-        ReplaceConfig::from_config(&config).mime_filter
+        parse_replace_filter_types(&config)
+    }
+
+    #[test]
+    fn replace_rules_refuse_an_empty_list() {
+        std::assert_matches!(
+            ReplaceRules::try_from(Vec::new()).err(),
+            Some(NoReplaceRules)
+        );
+        let rules = ReplaceRules::try_from(vec![ReplaceRule {
+            searched: b"a".to_vec(),
+            replacement: b"b".to_vec(),
+            once: false,
+        }])
+        .unwrap();
+        assert_eq!(rules.into_iter().count(), 1);
+    }
+
+    // Requirement: a `replace` entry without a string search and replacement yields no rule, so
+    // the stage stores no state for the request.
+    #[test]
+    fn config_without_a_usable_rule_is_none() {
+        let mut directives = FxHashMap::default();
+        directives.insert(
+            "replace".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String("only".to_string(), None)],
+                children: None,
+                span: None,
+            }],
+        );
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            matchers: FxHashMap::default(),
+            span: None,
+        }));
+        assert!(ReplaceConfig::from_config(&config).is_none());
     }
 
     // Requirement (docs): with no `replace_filter_types`, only `text/html` is modified.
     #[test]
     fn filter_types_default_to_text_html() {
         let mime_filter = mime_filter_for(&[]);
-        assert_eq!(mime_filter, MimeFilter::Only(vec!["text/html".to_string()]));
+        assert_eq!(
+            mime_filter,
+            MimeFilter::Only(MimeTypes::new("text/html".to_string(), Vec::new()))
+        );
         assert!(mime_filter.matches("text/html"));
         assert!(!mime_filter.matches("application/json"));
     }
@@ -167,11 +266,10 @@ mod tests {
             mime_filter_for(&[&["text/html", "text/css"], &["application/javascript"]]);
         assert_eq!(
             mime_filter,
-            MimeFilter::Only(vec![
+            MimeFilter::Only(MimeTypes::new(
                 "text/html".to_string(),
-                "text/css".to_string(),
-                "application/javascript".to_string(),
-            ])
+                vec!["text/css".to_string(), "application/javascript".to_string(),]
+            ))
         );
         assert!(mime_filter.matches("text/css"));
         assert!(mime_filter.matches("application/javascript"));

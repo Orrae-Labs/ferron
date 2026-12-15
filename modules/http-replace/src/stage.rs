@@ -19,7 +19,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
 
 use crate::body_replacer::ReplaceBody;
-use crate::config::{MimeFilter, ReplaceConfig, ReplaceRule};
+use crate::config::{MimeFilter, ReplaceConfig, ReplaceRules};
 
 /// Metric unit for counters that count responses (a UCUM annotation, not a format argument).
 const RESPONSE_UNIT: &str = "{response}";
@@ -47,7 +47,7 @@ impl HttpReplaceStage {
 
     fn apply_replacement(
         response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
-        rules: Vec<ReplaceRule>,
+        rules: ReplaceRules,
     ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
         let (mut parts, body) = response.into_parts();
 
@@ -106,11 +106,9 @@ impl Stage<HttpContext> for HttpReplaceStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let config = ReplaceConfig::from_http_context(ctx);
-
-        if config.rules.is_empty() {
+        let Some(config) = ReplaceConfig::from_http_context(ctx) else {
             return Ok(true);
-        }
+        };
 
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
@@ -124,11 +122,6 @@ impl Stage<HttpContext> for HttpReplaceStage {
         };
 
         let config = state.config;
-        if config.rules.is_empty() {
-            ctx.get_span_attributes()
-                .insert("ferron.replace.applied", TraceAttributeValue::Bool(false));
-            return Ok(());
-        }
 
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
@@ -217,6 +210,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MimeTypes;
     use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
         ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -310,7 +304,7 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
         // Simulate run() storing state
-        let config = ReplaceConfig::from_http_context(&ctx);
+        let config = ReplaceConfig::from_http_context(&ctx).unwrap();
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
@@ -346,7 +340,7 @@ mod tests {
         let response = make_response_with_body("compressed data", Some("text/html"), Some("gzip"));
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
-        let config = ReplaceConfig::from_http_context(&ctx);
+        let config = ReplaceConfig::from_http_context(&ctx).unwrap();
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
@@ -382,8 +376,8 @@ mod tests {
         let response = make_response_with_body("old data", Some("application/json"), None);
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives.clone());
 
-        let mut config = ReplaceConfig::from_config(&make_layered_config(directives));
-        config.mime_filter = MimeFilter::Only(vec!["text/html".to_string()]);
+        let mut config = ReplaceConfig::from_config(&make_layered_config(directives)).unwrap();
+        config.mime_filter = MimeFilter::Only(MimeTypes::new("text/html".to_string(), Vec::new()));
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
@@ -423,7 +417,7 @@ mod tests {
         );
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
-        let config = ReplaceConfig::from_http_context(&ctx);
+        let config = ReplaceConfig::from_http_context(&ctx).unwrap();
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
@@ -468,7 +462,7 @@ mod tests {
         );
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
-        let config = ReplaceConfig::from_http_context(&ctx);
+        let config = ReplaceConfig::from_http_context(&ctx).unwrap();
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
@@ -511,7 +505,7 @@ mod tests {
         let response = make_response_with_body("foo and baz", Some("text/html"), None);
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives);
 
-        let config = ReplaceConfig::from_http_context(&ctx);
+        let config = ReplaceConfig::from_http_context(&ctx).unwrap();
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
