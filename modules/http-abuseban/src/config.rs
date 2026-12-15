@@ -18,18 +18,27 @@ pub(crate) const EVENT_THRESHOLD_DIRECTIVES: [(&str, AbuseEventType); 3] = [
     ("custom_threshold", AbuseEventType::Custom),
 ];
 
-#[derive(Debug, Clone, Default)]
+/// The `abuse_protection` setting of a request's location.
+#[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct AbuseProtectionConfig {
-    pub registry_config: AbuseRegistryConfig,
-    /// Opt back into per-request ban rejection debug logs (for forensics).
-    /// Defaults to `false`: ban lifecycle transitions (triggered / expired)
-    /// are logged instead, since per-request logs can exhaust the
-    /// observability pipeline under ban waves.
-    pub log_rejections: bool,
+pub(crate) enum AbuseProtection {
+    /// `abuse_protection false`: no ban checks and no event tracking.
+    Disabled,
+    Enabled {
+        registry_config: AbuseRegistryConfig,
+        /// Opt back into per-request ban rejection debug logs (for forensics).
+        /// Defaults to `false`: ban lifecycle transitions (triggered / expired)
+        /// are logged instead, since per-request logs can exhaust the
+        /// observability pipeline under ban waves.
+        log_rejections: bool,
+    },
+}
+
+impl typemap_rev::TypeMapKey for AbuseProtection {
+    type Value = Self;
 }
 
 #[expect(
@@ -38,24 +47,18 @@ pub(crate) struct AbuseProtectionConfig {
 )]
 pub(crate) fn parse_abuse_protection_config(
     config: &ferron_core::config::layer::LayeredConfiguration,
-) -> Option<AbuseProtectionConfig> {
+) -> Option<AbuseProtection> {
     let entries = config.get_entries("abuse_protection", true);
     let entry = entries.first()?;
     if !entry.get_flag() {
-        return Some(AbuseProtectionConfig {
-            registry_config: AbuseRegistryConfig {
-                enabled: false,
-                ..Default::default()
-            },
-            log_rejections: false,
-        });
+        return Some(AbuseProtection::Disabled);
     }
 
     entry.children.as_ref().and_then(|children| {
         let log_rejections = children.get_flag("log_rejections");
         parse_abuse_protection_block(children)
             .ok()
-            .map(|registry_config| AbuseProtectionConfig {
+            .map(|registry_config| AbuseProtection::Enabled {
                 registry_config,
                 log_rejections,
             })
@@ -145,7 +148,6 @@ fn parse_abuse_protection_block(
     }
 
     Ok(AbuseRegistryConfig {
-        enabled: true,
         ban_duration_secs,
         thresholds,
         error_rate_thresholds,

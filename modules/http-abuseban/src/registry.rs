@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder, EventResult};
 
+use crate::config::AbuseProtection;
+
 /// Configuration for a per-event-type threshold.
 #[derive(Debug, Clone)]
 #[expect(
@@ -72,7 +74,6 @@ impl ErrorRateThresholdConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct AbuseRegistryConfig {
-    pub enabled: bool,
     pub ban_duration_secs: u64,
     /// Per-event-type thresholds.
     pub thresholds: Vec<EventThreshold>,
@@ -91,22 +92,6 @@ impl AbuseRegistryConfig {
             EventThreshold::new(AbuseEventType::BruteForceFailure, 3, 120),
         ]
     }
-}
-
-impl Default for AbuseRegistryConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            ban_duration_secs: Self::DEFAULT_BAN_DURATION.as_secs(),
-            thresholds: Self::default_thresholds(),
-            error_rate_thresholds: Vec::new(),
-            allowlist: Vec::new(),
-        }
-    }
-}
-
-impl typemap_rev::TypeMapKey for AbuseRegistryConfig {
-    type Value = Self;
 }
 
 /// Metadata for a single ban entry.
@@ -158,6 +143,19 @@ impl EventTracker {
     }
 }
 
+/// The client and threshold an [`EventTracker`] counts events for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TrackerKey {
+    ip: IpAddr,
+    threshold: TrackedThreshold,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TrackedThreshold {
+    Event(AbuseEventType),
+    ErrorRate { status_codes: Box<[u16]> },
+}
+
 /// Central abuse registry: tracks bans and event thresholds.
 ///
 /// Manages per-IP ban records with automatic TTL-based expiration,
@@ -169,8 +167,7 @@ impl EventTracker {
 pub(crate) struct AbuseRegistry {
     /// Active bans by IP address.
     bans: DashMap<IpAddr, BanEntry, FxBuildHasher>,
-    /// Event trackers per IP and event type (key: "`ip:event_type`").
-    event_trackers: DashMap<String, EventTracker, FxBuildHasher>,
+    event_trackers: DashMap<TrackerKey, EventTracker, FxBuildHasher>,
     /// Current number of active (unexpired) bans. Maintained on every
     /// insert and every lazy eviction so transition logs and gauges stay
     /// exact without scanning the map.
@@ -226,10 +223,6 @@ impl AbuseRegistry {
     /// concurrent observers either see the active ban or a clean map, and
     /// only the first observer of an expiry sees [`BanCheck::Expired`].
     pub(crate) fn check_ban(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> BanCheck {
-        if !config.enabled {
-            return BanCheck::Clean;
-        }
-
         let ip = ip.to_canonical();
 
         if Self::is_allowlisted(ip, config) {
@@ -302,10 +295,6 @@ impl AbuseRegistry {
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
     ) -> EventResult {
-        if !config.enabled {
-            return EventResult::Recorded;
-        }
-
         // Allowlisted IPs are never tracked or banned
         if Self::is_allowlisted(event.ip.to_canonical(), config) {
             return EventResult::Recorded;
@@ -336,7 +325,10 @@ impl AbuseRegistry {
         let eviction_window = Duration::from_secs(max_window_secs);
         self.evict_stale_trackers_with_window(eviction_window);
 
-        let key = format!("{}:{}", event.ip.to_canonical(), event.event_type.as_str());
+        let key = TrackerKey {
+            ip: event.ip.to_canonical(),
+            threshold: TrackedThreshold::Event(event.event_type),
+        };
 
         let Some(threshold) = config
             .thresholds
@@ -357,7 +349,7 @@ impl AbuseRegistry {
     /// about to be removed.
     fn record_tracked_event(
         &self,
-        key: String,
+        key: TrackerKey,
         threshold: &EventThreshold,
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
@@ -405,17 +397,15 @@ impl AbuseRegistry {
             let eviction_window = Duration::from_secs(error_threshold.event_threshold.window_secs);
             self.evict_stale_trackers_with_window(eviction_window);
 
-            let key = format!(
-                "{}:{}:{}",
-                event.ip.to_canonical(),
-                event.event_type.as_str(),
-                error_threshold
-                    .status_codes
-                    .iter()
-                    .map(std::string::ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
+            // FIXME: two error-rate thresholds with the same status code list
+            // share one tracker, so one response is recorded once per such
+            // threshold and they ban after fewer responses than configured.
+            let key = TrackerKey {
+                ip: event.ip.to_canonical(),
+                threshold: TrackedThreshold::ErrorRate {
+                    status_codes: error_threshold.status_codes.as_slice().into(),
+                },
+            };
             match self.record_tracked_event(key, &error_threshold.event_threshold, event, config) {
                 EventResult::BanTriggered => return EventResult::BanTriggered,
                 EventResult::Recorded => {}
@@ -439,12 +429,12 @@ impl AbuseRegistry {
 
 impl AbuseRecorder for AbuseRegistry {
     fn record_event(&self, event: &AbuseEvent, ctx: &HttpContext) -> EventResult {
-        let result = ctx
-            .extensions
-            .get::<AbuseRegistryConfig>()
-            .map_or(EventResult::Recorded, |config| {
-                self.record_event_with_config(event, config)
-            });
+        let result = match ctx.extensions.get::<AbuseProtection>() {
+            Some(AbuseProtection::Enabled {
+                registry_config, ..
+            }) => self.record_event_with_config(event, registry_config),
+            Some(AbuseProtection::Disabled) | None => EventResult::Recorded,
+        };
 
         if result == EventResult::BanTriggered {
             ctx.events.emit(ferron_observability::Event::Log(
@@ -491,10 +481,13 @@ impl AbuseRecorder for AbuseRegistry {
     }
 
     fn is_banned(&self, ip: IpAddr, ctx: &HttpContext) -> bool {
-        let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() else {
-            return false;
+        let registry_config = match ctx.extensions.get::<AbuseProtection>() {
+            Some(AbuseProtection::Enabled {
+                registry_config, ..
+            }) => registry_config,
+            Some(AbuseProtection::Disabled) | None => return false,
         };
-        match self.check_ban(ip, config) {
+        match self.check_ban(ip, registry_config) {
             BanCheck::Banned { .. } => true,
             // Only the first observer of an expiry sees this variant, so the
             // transition is logged exactly once per ban lifecycle.
@@ -579,7 +572,6 @@ mod tests {
 
     fn make_test_config() -> AbuseRegistryConfig {
         AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
@@ -596,6 +588,19 @@ mod tests {
             BanCheck::Banned { .. } => true,
             BanCheck::Expired { .. } | BanCheck::Clean => false,
         }
+    }
+
+    fn enabled_protection(registry_config: AbuseRegistryConfig) -> AbuseProtection {
+        AbuseProtection::Enabled {
+            registry_config,
+            log_rejections: false,
+        }
+    }
+
+    fn context(protection: AbuseProtection) -> HttpContext {
+        let mut ctx = HttpContext::default();
+        ctx.extensions.insert::<AbuseProtection>(protection);
+        ctx
     }
 
     fn test_ip() -> IpAddr {
@@ -667,10 +672,6 @@ mod tests {
 
     #[test]
     fn disabled_registry_never_bans() {
-        let config = AbuseRegistryConfig {
-            enabled: false,
-            ..make_test_config()
-        };
         let registry = AbuseRegistry::new();
         let event = AbuseEvent::new(
             AbuseEventType::RateLimitExceeded,
@@ -679,14 +680,24 @@ mod tests {
             50,
         );
 
+        // Requirement: `abuse_protection false` records nothing and bans no one.
+        let disabled = context(AbuseProtection::Disabled);
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event_with_config(&event, &config),
+                AbuseRecorder::record_event(&registry, &event, &disabled),
                 EventResult::Recorded
             );
         }
+        assert!(!AbuseRecorder::is_banned(&registry, test_ip(), &disabled));
+        assert_eq!(registry.event_trackers.len(), 0);
 
-        assert!(!is_banned(&registry, test_ip(), &config));
+        // Control: the same events ban the client when protection is enabled.
+        let enabled = context(enabled_protection(make_test_config()));
+        let results: Vec<EventResult> = (0..3)
+            .map(|_| AbuseRecorder::record_event(&registry, &event, &enabled))
+            .collect();
+        assert_eq!(results.last(), Some(&EventResult::BanTriggered));
+        assert!(AbuseRecorder::is_banned(&registry, test_ip(), &enabled));
     }
 
     #[test]
@@ -716,7 +727,6 @@ mod tests {
     #[test]
     fn different_event_types_tracked_separately() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![
                 EventThreshold::new(AbuseEventType::RateLimitExceeded, 2, 10),
@@ -788,7 +798,6 @@ mod tests {
     #[test]
     fn empty_thresholds_list_no_ban() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: Vec::new(),
@@ -814,7 +823,6 @@ mod tests {
     #[test]
     fn no_matching_threshold_for_event_type() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
@@ -864,8 +872,12 @@ mod tests {
 
         // Requirement: eviction removes a tracker with no event inside the
         // window and keeps one with a recent event.
-        let recent_key = "192.0.2.1:rate_limit_exceeded".to_string();
-        let stale_key = "192.0.2.2:rate_limit_exceeded".to_string();
+        let tracker_key = |ip: &str| TrackerKey {
+            ip: ip.parse().unwrap(),
+            threshold: TrackedThreshold::Event(AbuseEventType::RateLimitExceeded),
+        };
+        let recent_key = tracker_key("192.0.2.1");
+        let stale_key = tracker_key("192.0.2.2");
         let mut recent = EventTracker::new();
         recent.record();
         registry.event_trackers.insert(recent_key.clone(), recent);
@@ -951,7 +963,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_triggers_ban_on_matching_status_code() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![ErrorRateThresholdConfig::new(3, 60, vec![404, 403])],
@@ -986,7 +997,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_ignores_non_matching_status_code() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![ErrorRateThresholdConfig::new(3, 60, vec![404])],
@@ -1016,7 +1026,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_no_status_code_returns_recorded() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![ErrorRateThresholdConfig::new(3, 60, vec![404])],
@@ -1045,7 +1054,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_multiple_status_codes_count_together() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![ErrorRateThresholdConfig::new(3, 60, vec![404, 403])],
@@ -1088,7 +1096,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_empty_config_no_ban() {
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: Vec::new(),
@@ -1117,7 +1124,6 @@ mod tests {
     #[test]
     fn error_rate_threshold_disabled_never_bans() {
         let config = AbuseRegistryConfig {
-            enabled: false,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![ErrorRateThresholdConfig::new(1, 60, vec![404])],
@@ -1134,13 +1140,21 @@ mod tests {
             404,
         );
 
+        let disabled = context(AbuseProtection::Disabled);
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event_with_config(&event, &config),
+                AbuseRecorder::record_event(&registry, &event, &disabled),
                 EventResult::Recorded
             );
         }
-        assert!(!is_banned(&registry, ip, &config));
+        assert!(!AbuseRecorder::is_banned(&registry, ip, &disabled));
+
+        // Control: one matching response bans when protection is enabled.
+        let enabled = context(enabled_protection(config));
+        assert_eq!(
+            AbuseRecorder::record_event(&registry, &event, &enabled),
+            EventResult::BanTriggered
+        );
     }
 
     fn ban_test_ip(registry: &AbuseRegistry, config: &AbuseRegistryConfig) {
@@ -1236,11 +1250,8 @@ mod tests {
         let registry = AbuseRegistry::new();
         ban_test_ip(&registry, &make_test_config());
 
-        let disabled = AbuseRegistryConfig {
-            enabled: false,
-            ..make_test_config()
-        };
-        assert_eq!(registry.check_ban(test_ip(), &disabled), BanCheck::Clean);
+        let disabled = context(AbuseProtection::Disabled);
+        assert!(!AbuseRecorder::is_banned(&registry, test_ip(), &disabled));
 
         let allowlisted = AbuseRegistryConfig {
             allowlist: vec!["192.168.1.0/24".parse().unwrap()],

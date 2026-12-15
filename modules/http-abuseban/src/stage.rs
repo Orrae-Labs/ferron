@@ -11,8 +11,8 @@ use http::HeaderMap;
 use std::sync::Arc;
 use typemap_rev::Entry;
 
-use crate::config::parse_abuse_protection_config;
-use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck};
+use crate::config::{AbuseProtection, parse_abuse_protection_config};
+use crate::registry::{AbuseRegistry, BanCheck};
 
 /// HTTP pipeline stage that checks for IP bans and rejects banned clients.
 #[expect(
@@ -29,19 +29,17 @@ impl AbuseProtectionStage {
     }
 
     fn run_abuse_protection(&self, context: &mut HttpContext) -> bool {
-        let Some(config) = parse_abuse_protection_config(&context.configuration) else {
+        let Some(parsed) = parse_abuse_protection_config(&context.configuration) else {
             return true;
         };
 
-        let log_rejections = config.log_rejections;
-        let registry_config: &AbuseRegistryConfig =
-            match context.extensions.entry::<AbuseRegistryConfig>() {
-                Entry::Occupied(mut slot) => {
-                    slot.insert(config.registry_config);
-                    slot.into_mut()
-                }
-                Entry::Vacant(slot) => slot.insert(config.registry_config),
-            };
+        let protection: &AbuseProtection = match context.extensions.entry::<AbuseProtection>() {
+            Entry::Occupied(mut slot) => {
+                slot.insert(parsed);
+                slot.into_mut()
+            }
+            Entry::Vacant(slot) => slot.insert(parsed),
+        };
 
         let client_ip = context.remote_address.map(|a| a.ip().to_canonical());
 
@@ -51,28 +49,37 @@ impl AbuseProtectionStage {
             return true;
         };
 
-        match self.registry.check_ban(client_ip, registry_config) {
-            BanCheck::Banned { reason, remaining } => {
-                reject_banned(
-                    context,
-                    client_ip,
-                    reason,
-                    remaining.as_secs(),
-                    log_rejections,
-                );
-                return false;
+        match protection {
+            AbuseProtection::Disabled => {}
+            AbuseProtection::Enabled {
+                registry_config,
+                log_rejections,
+            } => {
+                let log_rejections = *log_rejections;
+                match self.registry.check_ban(client_ip, registry_config) {
+                    BanCheck::Banned { reason, remaining } => {
+                        reject_banned(
+                            context,
+                            client_ip,
+                            reason,
+                            remaining.as_secs(),
+                            log_rejections,
+                        );
+                        return false;
+                    }
+                    BanCheck::Expired { reason } => {
+                        // Only the first observer of an expiry sees this variant, so
+                        // the transition is logged exactly once per ban lifecycle.
+                        crate::registry::emit_ban_expired(
+                            context,
+                            client_ip,
+                            &reason,
+                            self.registry.active_ban_count(),
+                        );
+                    }
+                    BanCheck::Clean => {}
+                }
             }
-            BanCheck::Expired { reason } => {
-                // Only the first observer of an expiry sees this variant, so
-                // the transition is logged exactly once per ban lifecycle.
-                crate::registry::emit_ban_expired(
-                    context,
-                    client_ip,
-                    &reason,
-                    self.registry.active_ban_count(),
-                );
-            }
-            BanCheck::Clean => {}
         }
 
         {
@@ -113,8 +120,11 @@ impl AbuseProtectionStage {
 
     /// Records an error-rate abuse event when the response status matches a configured threshold.
     fn record_error_rate_event(&self, ctx: &HttpContext) {
-        let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() else {
-            return;
+        let config = match ctx.extensions.get::<AbuseProtection>() {
+            Some(AbuseProtection::Enabled {
+                registry_config, ..
+            }) => registry_config,
+            Some(AbuseProtection::Disabled) | None => return,
         };
 
         if config.error_rate_thresholds.is_empty() {
@@ -372,7 +382,6 @@ mod tests {
     #[tokio::test]
     async fn rejects_banned_ip_with_403() {
         let registry_config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
@@ -408,7 +417,6 @@ mod tests {
     #[tokio::test]
     async fn includes_retry_after_header() {
         let registry_config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 3600,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
@@ -449,7 +457,6 @@ mod tests {
     #[tokio::test]
     async fn multiple_ips_independent() {
         let registry_config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
@@ -491,7 +498,6 @@ mod tests {
         let stage = AbuseProtectionStage::new(registry.clone());
 
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![crate::registry::ErrorRateThresholdConfig::new(
@@ -504,7 +510,11 @@ mod tests {
 
         let addr: SocketAddr = "192.0.2.1:12345".parse().unwrap();
         let mut ctx = make_context(addr, make_config_with_abuse());
-        ctx.extensions.insert::<AbuseRegistryConfig>(config.clone());
+        ctx.extensions
+            .insert::<AbuseProtection>(AbuseProtection::Enabled {
+                registry_config: config.clone(),
+                log_rejections: false,
+            });
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
 
         // Requirement: two 404 responses within the window meet a threshold of
@@ -521,7 +531,6 @@ mod tests {
         let stage = AbuseProtectionStage::new(registry.clone());
 
         let config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs: 60,
             thresholds: vec![],
             error_rate_thresholds: vec![crate::registry::ErrorRateThresholdConfig::new(
@@ -534,7 +543,11 @@ mod tests {
 
         let addr: SocketAddr = "192.0.2.1:12345".parse().unwrap();
         let mut ctx = make_context(addr, make_config_with_abuse());
-        ctx.extensions.insert::<AbuseRegistryConfig>(config.clone());
+        ctx.extensions
+            .insert::<AbuseProtection>(AbuseProtection::Enabled {
+                registry_config: config.clone(),
+                log_rejections: false,
+            });
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(200, None));
 
         for _ in 0..5 {
@@ -581,7 +594,6 @@ mod tests {
 
     fn ban_test_addr(registry: &AbuseRegistry, ban_duration_secs: u64) -> SocketAddr {
         let registry_config = AbuseRegistryConfig {
-            enabled: true,
             ban_duration_secs,
             thresholds: vec![EventThreshold::new(
                 AbuseEventType::RateLimitExceeded,
