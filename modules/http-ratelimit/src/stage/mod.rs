@@ -53,10 +53,10 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RateLimitEngine {
-    /// In-memory backends keyed by (`zone_id`, rule fingerprint).
-    memory_backends: Mutex<HashMap<(RateLimitZoneId, String), MemoryBackend>>,
-    /// Redis backends keyed by (`zone_id`, rule fingerprint, backend fingerprint).
-    redis_backends: Mutex<HashMap<(RateLimitZoneId, String, String), Arc<RedisBackend>>>,
+    /// In-memory backends by zone and rule fingerprint.
+    memory_backends: Mutex<RuleBackends<MemoryBackend>>,
+    /// Redis backends by backend fingerprint, zone and rule fingerprint.
+    redis_backends: Mutex<HashMap<String, RuleBackends<Arc<RedisBackend>>>>,
     /// Last rejection-log time per (zone, rule fingerprint, lookup key).
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
@@ -101,41 +101,46 @@ impl RateLimitEngine {
     }
 
     /// Get or create the in-memory backend for the given rule and zone.
-    fn memory_backend(&self, config: &RateLimitConfig, zone_id: &RateLimitZoneId) -> MemoryBackend {
-        let key = (zone_id.clone(), Self::rule_fingerprint(config));
-        self.memory_backends
-            .lock()
-            .entry(key)
-            .or_insert_with(|| {
-                MemoryBackend::new(
-                    config.rate + config.burst,
-                    u64_to_f64(config.rate),
-                    config.bucket_ttl_secs,
-                    config.max_buckets,
-                )
-            })
-            .clone()
+    fn memory_backend(
+        &self,
+        config: &RateLimitConfig,
+        zone_id: &RateLimitZoneId,
+        fingerprint: &str,
+    ) -> MemoryBackend {
+        let mut backends = self.memory_backends.lock();
+        if let Some(existing) = find_rule_backend(&backends, zone_id, fingerprint) {
+            return existing.clone();
+        }
+        let backend = MemoryBackend::new(
+            config.rate + config.burst,
+            u64_to_f64(config.rate),
+            config.bucket_ttl_secs,
+            config.max_buckets,
+        );
+        backends
+            .entry(zone_id.clone())
+            .or_default()
+            .insert(fingerprint.to_owned(), backend.clone());
+        backend
     }
 
     /// Get or create the Redis backend for the given rule, zone and Redis settings.
     fn redis_backend(
         &self,
-        config: &RateLimitConfig,
         zone_id: &RateLimitZoneId,
+        fingerprint: &str,
         redis_config: &RedisConfig,
     ) -> Result<Arc<RedisBackend>, RedisBackendError> {
-        let key = (
-            zone_id.clone(),
-            Self::rule_fingerprint(config),
-            redis_config.fingerprint(),
-        );
+        let backend_fingerprint = redis_config.fingerprint();
 
         // Fast path under lock: clone Arc if present.
+        if let Some(existing) = self
+            .redis_backends
+            .lock()
+            .get(&backend_fingerprint)
+            .and_then(|backends| find_rule_backend(backends, zone_id, fingerprint))
         {
-            let backends = self.redis_backends.lock();
-            if let Some(existing) = backends.get(&key) {
-                return Ok(existing.clone());
-            }
+            return Ok(existing.clone());
         }
 
         if redis_config.url.is_empty() {
@@ -151,7 +156,11 @@ impl RateLimitEngine {
         Ok(self
             .redis_backends
             .lock()
-            .entry(key)
+            .entry(backend_fingerprint)
+            .or_default()
+            .entry(zone_id.clone())
+            .or_default()
+            .entry(fingerprint.to_owned())
             .or_insert_with(|| Arc::new(backend))
             .clone())
     }
@@ -221,13 +230,13 @@ impl RateLimitEngine {
         // block inherits the global one; absent means in-memory.
         let zone_id = resolve_zone_id(&ctx.configuration, ctx.hostname.as_deref());
         let backend_config = parse_backend_config(&ctx.configuration);
-        let backend_label = backend_config.label().to_string();
+        let backend_label = backend_config.label();
 
         for config in &rules {
             let scope = RuleScope {
                 zone_id: &zone_id,
                 config,
-                backend_label: &backend_label,
+                backend_label,
             };
             match self.check_rule(ctx, &scope, &backend_config).await {
                 RuleOutcome::Passed => {}
@@ -252,10 +261,12 @@ impl RateLimitEngine {
         let Some(key) = scope.config.key.extract(ctx) else {
             return RuleOutcome::Passed;
         };
+        let fingerprint = Self::rule_fingerprint(scope.config);
         match backend_config {
-            BackendConfig::Memory => self.check_memory_rule(ctx, scope, key).await,
+            BackendConfig::Memory => self.check_memory_rule(ctx, scope, &fingerprint, &key).await,
             BackendConfig::Redis(redis_config) => {
-                self.check_redis_rule(ctx, scope, redis_config, key).await
+                self.check_redis_rule(ctx, scope, redis_config, &fingerprint, &key)
+                    .await
             }
         }
     }
@@ -271,20 +282,20 @@ impl RateLimitEngine {
         &self,
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
-        key: String,
+        fingerprint: &str,
+        key: &str,
     ) -> RuleOutcome {
         let config = scope.config;
-        let backend = self.memory_backend(config, scope.zone_id);
-        let fingerprint = Self::rule_fingerprint(config);
+        let backend = self.memory_backend(config, scope.zone_id, fingerprint);
 
-        let Ok(decision) = backend.try_consume(&key) else {
+        let Ok(decision) = backend.try_consume(key) else {
             Self::emit_at_capacity(ctx, scope);
             return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
         };
         let outcome = match decision {
             RateLimitDecision::Allowed => TokenOutcome::Taken { throttled: false },
             RateLimitDecision::Denied { .. } if config.throttle => {
-                let Ok(throttled) = backend.consume_throttled(&key).await else {
+                let Ok(throttled) = backend.consume_throttled(key).await else {
                     return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
                 };
                 TokenOutcome::Taken { throttled }
@@ -293,8 +304,7 @@ impl RateLimitEngine {
                 TokenOutcome::Refused { retry_after_secs }
             }
         };
-        let lookup_key = key.clone();
-        self.record_outcome(ctx, scope, key, &fingerprint, &lookup_key, outcome)
+        self.record_outcome(ctx, scope, key, fingerprint, key, outcome)
     }
 
     /// Checks one rule against a Redis backend.
@@ -310,11 +320,12 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         redis_config: &RedisConfig,
-        key: String,
+        fingerprint: &str,
+        key: &str,
     ) -> RuleOutcome {
         let config = scope.config;
         let fail_open = redis_config.fail_open;
-        let backend = match self.redis_backend(config, scope.zone_id, redis_config) {
+        let backend = match self.redis_backend(scope.zone_id, fingerprint, redis_config) {
             Ok(b) => b,
             Err(e) => {
                 // Invalid backend config (e.g. redis without URL).
@@ -322,8 +333,7 @@ impl RateLimitEngine {
             }
         };
 
-        let fingerprint = Self::rule_fingerprint(config);
-        let lookup_key = Self::namespaced_key(scope.zone_id, &fingerprint, &key);
+        let lookup_key = Self::namespaced_key(scope.zone_id, fingerprint, key);
         let request = TokenRequest {
             lookup_key: &lookup_key,
             capacity: config.rate + config.burst,
@@ -364,7 +374,7 @@ impl RateLimitEngine {
                 TokenOutcome::Refused { retry_after_secs }
             }
         };
-        self.record_outcome(ctx, scope, key, &fingerprint, &lookup_key, outcome)
+        self.record_outcome(ctx, scope, key, fingerprint, &lookup_key, outcome)
     }
 
     /// Records whether the rule took a token, and turns a refusal into the deny response.
@@ -372,7 +382,7 @@ impl RateLimitEngine {
         &self,
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
-        key: String,
+        key: &str,
         fingerprint: &str,
         lookup_key: &str,
         outcome: TokenOutcome,
@@ -445,7 +455,7 @@ impl RateLimitEngine {
         &self,
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
-        key: String,
+        key: &str,
         fingerprint: &str,
         lookup_key: &str,
         retry_after: f64,
@@ -473,7 +483,10 @@ impl RateLimitEngine {
                         "ferron.ratelimit.zone",
                         LogAttributeValue::String(zone_id.label().to_string()),
                     ),
-                    ("ferron.ratelimit.key", LogAttributeValue::String(key)),
+                    (
+                        "ferron.ratelimit.key",
+                        LogAttributeValue::String(key.to_owned()),
+                    ),
                     (
                         "ferron.ratelimit.key_type",
                         LogAttributeValue::String(key_type_label(&config.key).to_string()),
@@ -718,6 +731,17 @@ impl RateLimitEngine {
     }
 }
 
+/// Backends by zone, then by rule fingerprint, so a lookup borrows both keys.
+type RuleBackends<V> = HashMap<RateLimitZoneId, HashMap<String, V>>;
+
+fn find_rule_backend<'a, V>(
+    backends: &'a RuleBackends<V>,
+    zone_id: &RateLimitZoneId,
+    fingerprint: &str,
+) -> Option<&'a V> {
+    backends.get(zone_id)?.get(fingerprint)
+}
+
 /// Unit of the backend error counter, kept out of `emit_backend_error` because a literal
 /// `{error}` next to an `error` binding looks like a missed format argument.
 const ERROR_UNIT: &str = "{error}";
@@ -743,7 +767,7 @@ enum TokenOutcome {
 struct RuleScope<'a> {
     zone_id: &'a RateLimitZoneId,
     config: &'a RateLimitConfig,
-    backend_label: &'a str,
+    backend_label: &'static str,
 }
 
 impl RuleScope<'_> {
