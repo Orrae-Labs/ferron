@@ -292,7 +292,6 @@ impl ferron_core::Module for TlsHttpModule {
             }
         });
 
-        // Start the on-demand background listener if there are on-demand configs
         let task_state = GLOBAL_TASK_STATE.get_or_init();
         if !task_state.on_demand_configs.blocking_read().is_empty() {
             let on_demand_rx = task_state.on_demand_rx.clone();
@@ -351,7 +350,6 @@ impl ModuleLoader for TlsHttpModuleLoader {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
 
-        // Store the event sink in the global task state for on-demand mode
         GLOBAL_TASK_STATE.set_event_sink(event_sink.clone());
 
         if self.loaded_module.is_none() {

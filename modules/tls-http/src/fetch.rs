@@ -36,8 +36,7 @@ pub(crate) type ErrorMessageLock = Arc<RwLock<Option<String>>>;
 )]
 pub(crate) type SniCertLock = Arc<TokioRwLock<HashMap<String, Arc<rustls::sign::CertifiedKey>>>>;
 
-/// Emit a log event through the observability sink.
-fn emit_log(
+fn emit_log_and_record_error(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
@@ -57,8 +56,7 @@ fn emit_log(
     *error_message.write() = Some(message.to_string());
 }
 
-/// Emit a log event without setting the `error_message` lock.
-fn emit_log_simple(
+fn emit_log(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     level: LogLevel,
     summary: &'static str,
@@ -76,7 +74,6 @@ fn emit_log_simple(
     }));
 }
 
-/// Emit a metric event through the observability sink.
 #[inline]
 fn emit_metric(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
@@ -104,7 +101,6 @@ struct TlsHttpResponse {
     certificate: String,
 }
 
-/// HTTPS client used to talk to the certificate endpoint.
 type TlsHttpClient = HyperClient<hyper_rustls::HttpsConnector<HttpConnector>, Empty<bytes::Bytes>>;
 
 /// Fetch a certificate for a specific domain from the given endpoint URL.
@@ -288,7 +284,7 @@ impl WarnLogger<'_> {
         attributes: Vec<(&'static str, LogAttributeValue)>,
     ) {
         if let Some(error_message) = self.error_message {
-            emit_log(
+            emit_log_and_record_error(
                 self.event_sink,
                 LogLevel::Warn,
                 summary,
@@ -298,7 +294,7 @@ impl WarnLogger<'_> {
                 error_message,
             );
         } else {
-            emit_log_simple(
+            emit_log(
                 self.event_sink,
                 LogLevel::Warn,
                 summary,
@@ -325,11 +321,10 @@ fn leaf_changed(
     }
 }
 
-/// Build a hyper HTTPS client.
 fn build_hyper_client(no_verification: bool) -> Result<TlsHttpClient, ()> {
-    let tls_config = build_rustls_client_config(no_verification).map_err(|_| {
-        // Error already logged at call sites
-    })?;
+    // FIXME: the client configuration error is dropped here and no caller logs
+    // it, so an on-demand fetch that fails at this step leaves no trace.
+    let tls_config = build_rustls_client_config(no_verification).map_err(|_| ())?;
     Ok(HyperClient::builder(TokioExecutor::new()).build(
         hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls_config)
@@ -436,7 +431,7 @@ pub(crate) async fn run_tls_http_background_task(
             continue;
         }
 
-        emit_log_simple(
+        emit_log(
             &event_sink,
             LogLevel::Info,
             "On-demand certificate requested",
@@ -462,7 +457,7 @@ pub(crate) async fn run_tls_http_background_task(
         drop(configs_guard);
 
         let Some(config) = config else {
-            emit_log_simple(
+            emit_log(
                 &event_sink,
                 LogLevel::Error,
                 "On-demand config not found",
@@ -507,7 +502,7 @@ pub(crate) async fn run_tls_http_background_task(
             .await
             .insert(sni_hostname.clone(), certified_key);
 
-        emit_log_simple(
+        emit_log(
             &event_sink,
             LogLevel::Info,
             "On-demand certificate fetched",
@@ -546,7 +541,7 @@ async fn is_issuance_allowed(
     {
         Ok(true) => true,
         Ok(false) => {
-            emit_log_simple(
+            emit_log(
                 event_sink,
                 LogLevel::Error,
                 "Certificate issuance denied",
@@ -560,7 +555,7 @@ async fn is_issuance_allowed(
             false
         }
         Err(err) => {
-            emit_log_simple(
+            emit_log(
                 event_sink,
                 LogLevel::Error,
                 "Ask endpoint error",
@@ -593,7 +588,9 @@ async fn refresh_on_demand_cert_loop(
     loop {
         tokio::time::sleep(refresh_config.refresh_interval).await;
 
-        // On failure `fetch_cert_for_domain` has already logged the error.
+        // FIXME: `fetch_cert_for_domain` logs request and response failures,
+        // but drops client configuration and URL errors without logging them,
+        // so those failures leave no trace here.
         if let Ok(new_cert) = fetch_cert_for_domain(
             &refresh_config.url,
             &sni,
@@ -617,7 +614,7 @@ async fn refresh_on_demand_cert_loop(
                     );
                 }
                 sni_cert_lock.write().await.insert(sni.clone(), new_cert);
-                emit_log_simple(
+                emit_log(
                     &event_sink,
                     LogLevel::Info,
                     "TLS-HTTP certificate refreshed",
@@ -636,7 +633,6 @@ async fn refresh_on_demand_cert_loop(
     }
 }
 
-/// Count one successful certificate refresh.
 fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSink>) {
     emit_metric(
         event_sink,
@@ -649,7 +645,6 @@ fn emit_refreshed_metric(event_sink: &Arc<ferron_observability::CompositeEventSi
     );
 }
 
-/// Report the time until the next certificate refresh.
 fn emit_next_refresh_metric(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     refresh_interval: std::time::Duration,
@@ -715,7 +710,7 @@ pub(crate) async fn fetch_tls_cert_loop(
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
     let url_string = config.url.to_string();
-    emit_log(
+    emit_log_and_record_error(
         &event_sink,
         LogLevel::Info,
         "TLS-HTTP polling started",
@@ -726,7 +721,7 @@ pub(crate) async fn fetch_tls_cert_loop(
     );
 
     let Ok(tls_config) = build_rustls_client_config(config.no_verification) else {
-        emit_log(
+        emit_log_and_record_error(
             &event_sink,
             LogLevel::Warn,
             "TLS-HTTP client config build failed",
@@ -766,7 +761,6 @@ pub(crate) async fn fetch_tls_cert_loop(
             continue;
         };
 
-        // Check if the certified key has actually changed
         let key_changed = leaf_changed(
             certified_key.read().as_ref().map(AsRef::as_ref),
             &certified_key_to_write,
@@ -778,7 +772,7 @@ pub(crate) async fn fetch_tls_cert_loop(
             }
 
             *certified_key.write() = Some(certified_key_to_write);
-            emit_log(
+            emit_log_and_record_error(
                 &event_sink,
                 LogLevel::Info,
                 "TLS-HTTP certificate refreshed",
@@ -821,10 +815,6 @@ impl ResolvesServerCert for TlsHttpResolver {
     }
 }
 
-/// Builds a Rustls client configuration.
-///
-/// If `no_verification` is true, all certificate validation is skipped
-/// (for testing or internal endpoints).
 fn build_rustls_client_config(
     no_verification: bool,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
@@ -893,14 +883,13 @@ fn build_rustls_client_config(
     }
 }
 
-/// Build a `RootCertStore` with native system certificates, falling back to
-/// embedded `webpki-roots` if native certs cannot be loaded.
+/// Build a `RootCertStore` with the native system certificates that load,
+/// plus the embedded `webpki-roots`, which are always added.
 fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::Error + Send + Sync>>
 {
     let mut root_store = rustls::RootCertStore::empty();
     let mut found_any = false;
 
-    // Try native certs first
     match rustls_native_certs::load_native_certs() {
         cert_result if !cert_result.errors.is_empty() => {
             ferron_core::log_warn!(
@@ -925,7 +914,6 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
         }
     }
 
-    // Always add webpki-roots as fallback
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
     if !found_any {
