@@ -12,11 +12,11 @@ mod client;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorScopedKey,
 };
-use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
@@ -94,13 +94,13 @@ impl ConfigurationValidator for CommandDnsConfigurationValidator {
         let command_value = config
             .get_value("command")
             .and_then(|v| v.as_string_with_interpolations(&HashMap::new()));
-        if let Some(command) = command_value {
-            if !command.starts_with('/') {
-                validator_ctx.add_best_practice_violation(
+        if let Some(command) = command_value
+            && !command.starts_with('/')
+        {
+            validator_ctx.add_best_practice_violation(
                     "The `command` DNS provider executes an external program; prefer an absolute, trusted path to avoid running untrusted binaries from PATH.",
                     None,
                 );
-            }
         }
 
         Ok(())
