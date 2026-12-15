@@ -239,21 +239,21 @@ pub(crate) fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
     let service = service_manager.open_service(SERVICE_NAME, service_access)?;
 
     // Stop the service if running
-    if let Ok(status) = service.query_status() {
-        if status.current_state != windows_service::service::ServiceState::Stopped {
-            println!("Stopping service...");
-            service.stop()?;
+    if let Ok(status) = service.query_status()
+        && status.current_state != windows_service::service::ServiceState::Stopped
+    {
+        println!("Stopping service...");
+        service.stop()?;
 
-            // Wait for service to stop
-            let timeout = Duration::from_secs(30);
-            let start = std::time::Instant::now();
-            while start.elapsed() < timeout {
-                std::thread::sleep(Duration::from_secs(1));
-                if let Ok(status) = service.query_status() {
-                    if status.current_state == windows_service::service::ServiceState::Stopped {
-                        break;
-                    }
-                }
+        // Wait for service to stop
+        let timeout = Duration::from_secs(30);
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Ok(status) = service.query_status()
+                && status.current_state == windows_service::service::ServiceState::Stopped
+            {
+                break;
             }
         }
     }
