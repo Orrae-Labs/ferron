@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::admin::{check_config_drift, AdminMetrics, ADMIN_METRICS};
+use ferron_core::admin::{ADMIN_METRICS, AdminMetrics, check_config_drift};
 use ferron_observability::{
     CompositeEventSink, Event, LogEvent, MetricEvent, MetricType, MetricValue,
 };
