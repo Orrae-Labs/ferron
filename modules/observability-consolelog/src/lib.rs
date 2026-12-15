@@ -1,20 +1,20 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use ferron_core::config::validator::{
-    validate_scoped_block_flat, ConfigurationValidationError, ConfigurationValidator,
-};
 use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::validator::{
+    ConfigurationValidationError, ConfigurationValidator, validate_scoped_block_flat,
+};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::Registry;
-use ferron_core::{config_validator_scoped_key, log_debug, log_error, log_info, log_warn, Module};
+use ferron_core::{Module, config_validator_scoped_key, log_debug, log_error, log_info, log_warn};
 use ferron_observability::module::{
-    config_uses_provider, format_metadata_prefix, try_send_event, ConfiguredEvent,
-    SharedEventChannel,
+    ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
+    try_send_event,
 };
 use ferron_observability::{
     AccessEvent, Event, EventSink, LogFormatterContext, ObservabilityContext,
@@ -172,18 +172,18 @@ fn format_access_event(
         .unwrap_or("text");
 
     // Try to resolve the formatter from the registry
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>() {
-        if let Some(formatter) = formatter_registry.get(formatter_name) {
-            let mut ctx = LogFormatterContext {
-                access_event: access_event.clone(),
-                log_config: log_config.clone(),
-                output: None,
-            };
-            if formatter.execute(&mut ctx).is_ok() {
-                if let Some(output) = ctx.output {
-                    return Some(output);
-                }
-            }
+    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
+        && let Some(formatter) = formatter_registry.get(formatter_name)
+    {
+        let mut ctx = LogFormatterContext {
+            access_event: access_event.clone(),
+            log_config: log_config.clone(),
+            output: None,
+        };
+        if formatter.execute(&mut ctx).is_ok()
+            && let Some(output) = ctx.output
+        {
+            return Some(output);
         }
     }
 
