@@ -93,7 +93,6 @@ type SeenDirectives = std::collections::HashSet<String>;
 
 /// Backend block validation.
 impl RateLimitValidator {
-    /// Validate a `rate_limit_backend { ... }` block.
     fn validate_backend_block(
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
@@ -333,7 +332,6 @@ impl RateLimitValidator {
         Ok(())
     }
 
-    /// Validate a host-level `rate_limit` block.
     fn validate_host_rate_limit_block(
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
@@ -341,7 +339,6 @@ impl RateLimitValidator {
         Self::validate_rate_limit_block(block, ctx, HOST_RATE_LIMIT_DIRECTIVES)
     }
 
-    /// Validate a `rate_limit` block with the given allowed directives.
     fn validate_rate_limit_block(
         block: &ServerConfigurationBlock,
         ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,

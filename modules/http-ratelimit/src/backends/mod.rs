@@ -1,7 +1,7 @@
 //! Pluggable rate limiting backends.
 //!
-//! The in-memory backend (`memory`) preserves the original single-node
-//! token-bucket behavior. The Redis backend (`redis`) provides distributed
+//! The in-memory backend (`memory`) keeps per-key token buckets on this
+//! node. The Redis backend (`redis`) provides distributed
 //! limiting over Redis or Valkey via an atomic Lua token-bucket script.
 
 #[expect(

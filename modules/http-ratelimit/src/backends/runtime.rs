@@ -7,7 +7,6 @@
 
 use std::sync::OnceLock;
 
-/// Captured secondary runtime handle.
 static SECONDARY_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 /// Try to get the captured secondary handle, if `Module::start` ran.

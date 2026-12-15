@@ -23,13 +23,10 @@ struct TokenBucket {
     tokens: f64,
     /// Tokens added per second.
     refill_rate: f64,
-    /// Last time tokens were refilled.
     last_refill: Instant,
 }
 
 impl TokenBucket {
-    /// Create a new token bucket.
-    ///
     /// The bucket starts full (`tokens == capacity`).
     #[inline]
     const fn new(capacity: u64, refill_rate: f64, now: Instant) -> Self {
@@ -41,10 +38,6 @@ impl TokenBucket {
         }
     }
 
-    /// Attempt to consume `n` tokens.
-    ///
-    /// Refills the bucket first based on elapsed time, then attempts consumption.
-    /// Returns `true` if tokens were consumed, `false` if the bucket is empty.
     #[inline]
     fn try_consume(&mut self, n: u64, now: Instant) -> bool {
         self.refill(now);
@@ -57,7 +50,6 @@ impl TokenBucket {
         }
     }
 
-    /// Refill tokens based on elapsed time since last refill.
     #[inline]
     fn refill(&mut self, now: Instant) {
         let elapsed = now.duration_since(self.last_refill).as_secs_f64();
@@ -68,7 +60,6 @@ impl TokenBucket {
         }
     }
 
-    /// Get the current number of available tokens (after refill).
     #[inline]
     fn available_tokens(&self, now: Instant) -> f64 {
         let elapsed = now.duration_since(self.last_refill).as_secs_f64();
@@ -77,9 +68,8 @@ impl TokenBucket {
             .min(u64_to_f64(self.capacity))
     }
 
-    /// Estimate seconds until `n` tokens are available.
     #[inline]
-    fn time_until_available(&self, n: u64, now: Instant) -> f64 {
+    fn secs_until_available(&self, n: u64, now: Instant) -> f64 {
         let current = self.available_tokens(now);
         let needed = u64_to_f64(n) - current;
         if needed <= 0.0 {
@@ -117,7 +107,6 @@ impl ConcurrentTokenBucket {
         }
     }
 
-    /// Attempt to consume `n` tokens. Returns `true` on success.
     #[inline]
     #[cfg(any(test, feature = "fuzz"))]
     #[cfg_attr(
@@ -138,7 +127,7 @@ impl ConcurrentTokenBucket {
         if bucket.try_consume(n, now) {
             Ok(())
         } else {
-            Err(bucket.time_until_available(n, now))
+            Err(bucket.secs_until_available(n, now))
         }
     }
 
@@ -229,19 +218,19 @@ mod tests {
     }
 
     #[test]
-    fn time_until_available_zero_when_full() {
+    fn secs_until_available_zero_when_full() {
         let now = Instant::now();
         let bucket = TokenBucket::new(10, 1.0, now);
-        assert_close(bucket.time_until_available(5, now), 0.0);
+        assert_close(bucket.secs_until_available(5, now), 0.0);
     }
 
     #[test]
-    fn time_until_available_positive_when_low() {
+    fn secs_until_available_positive_when_low() {
         // Requirement: 4 tokens at 2 tokens/s from an empty bucket take 2 s.
         let now = Instant::now();
         let mut bucket = TokenBucket::new(10, 2.0, now);
         assert!(bucket.try_consume(10, now)); // drain
-        assert_close(bucket.time_until_available(4, now), 2.0);
+        assert_close(bucket.secs_until_available(4, now), 2.0);
     }
 
     #[test]

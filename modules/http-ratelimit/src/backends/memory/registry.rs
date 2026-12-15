@@ -15,33 +15,32 @@ use super::token_bucket::ConcurrentTokenBucket;
 /// Entry wrapping a token bucket with metadata for eviction.
 struct BucketEntry {
     bucket: ConcurrentTokenBucket,
-    /// Instant of the last successful access (used for TTL eviction).
-    last_accessed: AtomicU64,
+    /// Whole seconds from process start to the last `get_or_create` of this key.
+    last_access_secs: AtomicU64,
 }
 
 impl BucketEntry {
     fn new(bucket: ConcurrentTokenBucket, now: Instant) -> Self {
         Self {
             bucket,
-            last_accessed: AtomicU64::new(secs_since_process_start(now)),
+            last_access_secs: AtomicU64::new(secs_since_process_start(now)),
         }
     }
 
     fn touch(&self, now: Instant) {
-        self.last_accessed
+        self.last_access_secs
             .store(secs_since_process_start(now), Ordering::Relaxed);
     }
 
-    fn last_accessed(&self) -> u64 {
-        self.last_accessed.load(Ordering::Relaxed)
+    fn last_access_secs(&self) -> u64 {
+        self.last_access_secs.load(Ordering::Relaxed)
     }
 
     fn is_stale(&self, ttl_secs: u64, now: Instant) -> bool {
-        secs_since_process_start(now).saturating_sub(self.last_accessed()) > ttl_secs
+        secs_since_process_start(now).saturating_sub(self.last_access_secs()) > ttl_secs
     }
 }
 
-// Use a process-start-relative counter for TTL.
 static PROCESS_START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
 fn secs_since_process_start(now: Instant) -> u64 {
@@ -62,12 +61,9 @@ fn secs_since_process_start(now: Instant) -> u64 {
     )
 )]
 pub struct TokenBucketRegistry {
-    /// Sharded concurrent map from key -> bucket entry.
     buckets: Arc<DashMap<String, BucketEntry, FxBuildHasher>>,
-    /// Parameters for creating new buckets.
     capacity: u64,
     refill_rate: f64,
-    /// TTL in seconds for evicting stale buckets.
     ttl_secs: u64,
     /// Maximum number of buckets. When exceeded, stale entries are evicted
     /// before new ones are created.
@@ -75,7 +71,6 @@ pub struct TokenBucketRegistry {
 }
 
 impl TokenBucketRegistry {
-    /// Create a new registry with the given parameters.
     #[must_use]
     #[cfg_attr(
         not(feature = "fuzz"),
@@ -107,21 +102,16 @@ impl TokenBucketRegistry {
         )
     )]
     pub fn get_or_create(&self, key: &str, now: Instant) -> Option<ConcurrentTokenBucket> {
-        // Fast path: bucket exists
         if let Some(entry) = self.buckets.get(key) {
             entry.touch(now);
             return Some(entry.bucket.clone());
         }
 
-        // Slow path: need to create a new bucket
-        // First try eviction if we're at capacity
         if self.buckets.len() >= self.max_buckets {
             self.evict_stale(now);
         }
 
-        // Try again after eviction
         if self.buckets.len() >= self.max_buckets {
-            // Still at capacity (backpressure)...
             return None;
         }
 
@@ -134,7 +124,6 @@ impl TokenBucketRegistry {
                 Some(entry.bucket.clone())
             }
             dashmap::mapref::entry::Entry::Vacant(vacant) => {
-                // We can create a new bucket
                 let bucket = ConcurrentTokenBucket::new(self.capacity, self.refill_rate, now);
                 let entry = BucketEntry::new(bucket.clone(), now);
                 vacant.insert(entry);
@@ -143,13 +132,11 @@ impl TokenBucketRegistry {
         }
     }
 
-    /// Evict stale buckets that haven't been accessed within the TTL window.
     fn evict_stale(&self, now: Instant) {
         self.buckets
             .retain(|_, entry| !entry.is_stale(self.ttl_secs, now));
     }
 
-    /// Get the current number of active buckets.
     #[cfg(test)]
     #[must_use]
     fn len(&self) -> usize {

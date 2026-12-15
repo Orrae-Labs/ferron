@@ -1,9 +1,7 @@
 //! In-memory rate limiting backend.
 //!
-//! This module hosts the original single-node implementation based on
-//! per-key token buckets stored in a sharded `DashMap`. It is the default
-//! backend and preserves the exact semantics used before distributed
-//! backends were introduced.
+//! Per-key token buckets stored in a sharded `DashMap` on this node. This is
+//! the backend used when no `rate_limit_backend` block selects another.
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -48,7 +46,6 @@ pub(crate) struct MemoryBackend {
 }
 
 impl MemoryBackend {
-    /// Create a backend with the given bucket parameters.
     #[must_use]
     pub(crate) fn new(capacity: u64, refill_rate: f64, ttl_secs: u64, max_buckets: usize) -> Self {
         Self {
@@ -67,10 +64,7 @@ impl MemoryBackend {
         })
     }
 
-    /// Sleep until a token is likely available, then retry once.
-    ///
-    /// For memory this delegates to the bucket's blocking `consume`, which
-    /// sleeps on the primary `zincio` timer.
+    /// Waits in the bucket until a token is available, and returns whether it had to wait.
     #[expect(
         clippy::future_not_send,
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"

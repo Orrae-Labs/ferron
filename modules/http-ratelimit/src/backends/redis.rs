@@ -229,18 +229,11 @@ impl RedisBackend {
         );
 
         match try_get_secondary_handle() {
-            Some(handle) => {
-                // We are likely on a primary `zincio` thread; hop to Tokio.
-                // `handle.spawn` requires `Send`, and the redis future is `Send`.
-
-                handle.spawn(fut).await.map_err(RedisBackendError::Join)?
-            }
+            Some(handle) => handle.spawn(fut).await.map_err(RedisBackendError::Join)?,
             _ => {
                 if tokio::runtime::Handle::try_current().is_ok() {
-                    // Unit tests on Tokio...
                     fut.await
                 } else {
-                    // Backend not yet available, bailing out...
                     Err(RedisBackendError::NotStarted)
                 }
             }

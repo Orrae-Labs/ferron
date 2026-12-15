@@ -42,7 +42,6 @@ pub(crate) enum BackendType {
 }
 
 impl BackendType {
-    /// Parse from a `type` directive value.
     #[must_use]
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
@@ -100,9 +99,7 @@ pub(crate) struct RedisConfig {
 }
 
 impl RedisConfig {
-    /// Default Redis key prefix.
     const DEFAULT_KEY_PREFIX: &'static str = "ferron:rl:";
-    /// Default Redis timeout in milliseconds.
     const DEFAULT_TIMEOUT_MS: u64 = 200;
 
     /// Stable fingerprint for engine cache keys.
@@ -139,7 +136,6 @@ pub(crate) fn parse_backend_config(
     parse_backend_block(children)
 }
 
-/// Parse a single `rate_limit_backend { ... }` block.
 fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
     let backend_type = block
         .get_value("type")
@@ -153,7 +149,6 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
     }
 }
 
-/// Parse the Redis settings of a `rate_limit_backend { ... }` block.
 fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
     let url = block
         .get_value("url")
@@ -249,7 +244,6 @@ impl RateLimitZoneId {
 }
 
 impl RateLimitConfig {
-    /// Default values for rate limit configuration.
     const DEFAULT_BURST: u64 = 0;
     const DEFAULT_DENY_STATUS: u16 = 429;
     const DEFAULT_BUCKET_TTL_SECS: u64 = 600; // 10 minutes

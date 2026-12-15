@@ -64,7 +64,6 @@ pub(crate) struct RateLimitEngine {
 }
 
 impl RateLimitEngine {
-    /// Create a new empty rate limit engine.
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
@@ -100,7 +99,6 @@ impl RateLimitEngine {
         format!("{}:{}:{}", zone_id.label(), fingerprint, user_key)
     }
 
-    /// Get or create the in-memory backend for the given rule and zone.
     fn memory_backend(
         &self,
         config: &RateLimitConfig,
@@ -124,7 +122,6 @@ impl RateLimitEngine {
         backend
     }
 
-    /// Get or create the Redis backend for the given rule, zone and Redis settings.
     fn redis_backend(
         &self,
         zone_id: &RateLimitZoneId,
@@ -133,7 +130,6 @@ impl RateLimitEngine {
     ) -> Result<Arc<RedisBackend>, RedisBackendError> {
         let backend_fingerprint = redis_config.fingerprint();
 
-        // Fast path under lock: clone Arc if present.
         if let Some(existing) = self
             .redis_backends
             .lock()
@@ -189,7 +185,6 @@ impl RateLimitEngine {
         );
         let now = Instant::now();
 
-        // Read-lock fast path
         if let Some(logged_at) = self.rejection_logs.get(&key)
             && now.duration_since(*logged_at.value()).as_secs() < REJECTION_LOG_SUPPRESSION_SECS
         {
@@ -271,8 +266,6 @@ impl RateLimitEngine {
         }
     }
 
-    /// Checks one rule against the in-memory backend.
-    ///
     /// A throttled rule waits in the bucket's blocking consume until a token is available.
     #[expect(
         clippy::future_not_send,
@@ -307,8 +300,6 @@ impl RateLimitEngine {
         self.record_outcome(ctx, scope, key, fingerprint, key, outcome)
     }
 
-    /// Checks one rule against a Redis backend.
-    ///
     /// A throttled rule sleeps once for the reported retry time and retries once;
     /// it never busy-loops.
     #[expect(
@@ -341,7 +332,6 @@ impl RateLimitEngine {
             ttl_secs: config.bucket_ttl_secs,
         };
 
-        // Attempt to consume one token, mapping backend errors.
         let decision = match request.send(&backend).await {
             Ok(decision) => decision,
             Err(error) => {
@@ -420,7 +410,6 @@ impl RateLimitEngine {
 
     /// Records a rejection because the bucket registry is at capacity.
     fn emit_at_capacity(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
-        // Registry at capacity, apply backpressure
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
             target: "ferron-http-ratelimit",
@@ -572,7 +561,6 @@ impl RateLimitEngine {
 
     /// Records a request that got a token (possibly after throttling).
     fn emit_passed(ctx: &mut HttpContext, scope: &RuleScope<'_>, throttled: bool) {
-        // Token consumed successfully, emit allowed counter
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferron.ratelimit.allowed",
             attributes: scope.metric_attributes(),
@@ -866,7 +854,6 @@ pub(crate) struct RateLimitStage {
 }
 
 impl RateLimitStage {
-    /// Create a new rate limit stage with the shared engine.
     pub(crate) const fn new(engine: Arc<RateLimitEngine>) -> Self {
         Self { engine }
     }
@@ -899,10 +886,10 @@ impl Stage<HttpContext> for RateLimitStage {
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         if let Some(response) = self.engine.check_rate_limits(ctx).await {
             ctx.res = Some(response);
-            return Ok(false); // response is ready
+            return Ok(false);
         }
 
-        Ok(true) // Continue to next stage
+        Ok(true)
     }
 }
 

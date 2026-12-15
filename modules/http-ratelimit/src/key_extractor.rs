@@ -14,17 +14,12 @@ use ferron_http::HttpContext;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum KeyExtractor {
-    /// Use the client's remote IP address as the key.
     RemoteAddress,
-    /// Use the request URI path as the key.
     Uri,
-    /// Use the value of a specific request header as the key.
     Header(String),
 }
 
 impl KeyExtractor {
-    /// Parse a key extractor from a configuration string.
-    ///
     /// Supported formats:
     /// - `"remote_address"` -> `RemoteAddress`
     /// - `"uri"` -> `Uri`
