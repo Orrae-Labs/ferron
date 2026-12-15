@@ -14,14 +14,14 @@ pub(crate) struct MlDsaLevel {
 }
 
 /// ML-DSA-87 (NIST category 5) for the root CA, which stays valid for ten years.
-pub(crate) static CA_LEVEL: MlDsaLevel = MlDsaLevel {
+pub(crate) const CA_LEVEL: MlDsaLevel = MlDsaLevel {
     rcgen: &rcgen::PKCS_ML_DSA_87,
     aws_lc: &ML_DSA_87_SIGNING,
     oid: &[2, 16, 840, 1, 101, 3, 4, 3, 19],
 };
 
 /// ML-DSA-65 (NIST category 3) for leaf certificates, the same category as ML-KEM-768.
-pub(crate) static LEAF_LEVEL: MlDsaLevel = MlDsaLevel {
+pub(crate) const LEAF_LEVEL: MlDsaLevel = MlDsaLevel {
     rcgen: &rcgen::PKCS_ML_DSA_65,
     aws_lc: &ML_DSA_65_SIGNING,
     oid: &[2, 16, 840, 1, 101, 3, 4, 3, 18],
