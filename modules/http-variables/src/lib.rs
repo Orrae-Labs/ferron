@@ -131,7 +131,6 @@ impl Stage<HttpContext> for VariablesStage {
         c.has_directive("set_var") || c.has_directive("log_field")
     }
 
-    #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         let rules = parse_set_var_rules(&ctx.configuration);
         let mappings = config::evaluate_set_var_rules(rules, ctx);
@@ -146,7 +145,6 @@ impl Stage<HttpContext> for VariablesStage {
         Ok(true)
     }
 
-    #[inline]
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
         let rules = parse_log_field_rules(&ctx.configuration);
         if rules.is_empty() {
