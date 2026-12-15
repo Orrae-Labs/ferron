@@ -4,6 +4,7 @@
 //! response bodies to protect backend servers and control memory usage.
 
 use std::io;
+use std::num::NonZeroUsize;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -26,7 +27,14 @@ impl TypeMapKey for BufferStateKey {
 
 /// State passed between `run()` and `run_inverse()` for response buffering.
 struct BufferState {
-    response_buffer_size: Option<usize>,
+    response_buffer_size: NonZeroUsize,
+}
+
+/// Which side of the exchange a body or header map belongs to.
+#[derive(Clone, Copy)]
+enum BodyDirection {
+    Request,
+    Response,
 }
 
 /// Pipeline stage for HTTP request and response buffering.
@@ -63,18 +71,15 @@ impl HttpBufferStage {
     }
 
     /// Checks if the request or response headers are configured to explicitly disable buffering.
-    fn is_buffering_disabled(headers: &http::HeaderMap, is_response: bool) -> bool {
-        // X-Accel-Buffering (used by many NGINX setups)
-        if is_response && headers.get("x-accel-buffering").is_some_and(|v| v == "no") {
-            return true;
-        }
+    fn is_buffering_disabled(headers: &http::HeaderMap, direction: BodyDirection) -> bool {
+        let accel_buffering_off = match direction {
+            BodyDirection::Request => false,
+            // X-Accel-Buffering (used by many NGINX setups)
+            BodyDirection::Response => headers.get("x-accel-buffering").is_some_and(|v| v == "no"),
+        };
 
         // Incremental (see RFC 10036)
-        if headers.get("incremental").is_some_and(|v| v == "?1") {
-            return true;
-        }
-
-        false
+        accel_buffering_off || headers.get("incremental").is_some_and(|v| v == "?1")
     }
 }
 
@@ -111,6 +116,23 @@ async fn buffer_body(
     Ok(StreamBody::new(chained).boxed_unsync())
 }
 
+/// Converts a directive value to a buffer size, where 0 means disabled.
+///
+/// # Errors
+///
+/// Returns `invalid_message` as a custom pipeline error when `value` is
+/// negative or does not fit in `usize`.
+fn parse_buffer_size(
+    value: Option<i64>,
+    invalid_message: &'static str,
+) -> Result<Option<NonZeroUsize>, PipelineError> {
+    value.map_or(Ok(None), |n| {
+        usize::try_from(n)
+            .map(NonZeroUsize::new)
+            .map_err(|_| PipelineError::custom(invalid_message))
+    })
+}
+
 #[async_trait(?Send)]
 impl Stage<HttpContext> for HttpBufferStage {
     fn name(&self) -> &'static str {
@@ -137,42 +159,32 @@ impl Stage<HttpContext> for HttpBufferStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let request_buffer_size: Option<usize> = ctx
-            .configuration
-            .get_value("buffer_request", true)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-            .map(|n| {
-                n.try_into()
-                    .map_err(|_| PipelineError::custom("Invalid `buffer_request` directive value"))
-            })
-            .transpose()?;
+        let request_buffer_size = parse_buffer_size(
+            ctx.configuration
+                .get_value("buffer_request", true)
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number),
+            "Invalid `buffer_request` directive value",
+        )?;
 
-        let response_buffer_size = ctx
-            .configuration
-            .get_value("buffer_response", true)
-            .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-            .map(|n| {
-                n.try_into()
-                    .map_err(|_| PipelineError::custom("Invalid `buffer_response` directive value"))
-            })
-            .transpose()?;
+        let response_buffer_size = parse_buffer_size(
+            ctx.configuration
+                .get_value("buffer_response", true)
+                .and_then(ferron_core::config::ServerConfigurationValue::as_number),
+            "Invalid `buffer_response` directive value",
+        )?;
 
         let capacity = request_buffer_size
-            .unwrap_or(0)
-            .max(response_buffer_size.unwrap_or(0));
+            .map_or(0, NonZeroUsize::get)
+            .max(response_buffer_size.map_or(0, NonZeroUsize::get));
         ctx.get_span_attributes().insert(
             "ferron.buffer.capacity",
             TraceAttributeValue::I64(i64::try_from(capacity).unwrap_or(i64::MAX)),
         );
 
-        if let Some(max_size) = request_buffer_size
-            && max_size > 0
-        {
-            if ctx
-                .req
-                .as_ref()
-                .is_some_and(|req| Self::is_buffering_disabled(req.headers(), false))
-            {
+        if let Some(max_size) = request_buffer_size {
+            if ctx.req.as_ref().is_some_and(|req| {
+                Self::is_buffering_disabled(req.headers(), BodyDirection::Request)
+            }) {
                 // If request buffering would be disabled, client could be able to
                 // do slow HTTP POST attacks, possibly defeating the protection
                 // designed for pre-fork backends.
@@ -182,12 +194,14 @@ impl Stage<HttpContext> for HttpBufferStage {
                 return Ok(false);
             }
 
-            Self::buffer_request_body(ctx, max_size).await?;
+            Self::buffer_request_body(ctx, max_size.get()).await?;
         }
 
-        ctx.extensions.insert::<BufferStateKey>(BufferState {
-            response_buffer_size,
-        });
+        if let Some(response_buffer_size) = response_buffer_size {
+            ctx.extensions.insert::<BufferStateKey>(BufferState {
+                response_buffer_size,
+            });
+        }
 
         Ok(true)
     }
@@ -197,13 +211,7 @@ impl Stage<HttpContext> for HttpBufferStage {
             return Ok(());
         };
 
-        let Some(max_size) = state.response_buffer_size else {
-            return Ok(());
-        };
-
-        if max_size == 0 {
-            return Ok(());
-        }
+        let max_size = state.response_buffer_size.get();
 
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
@@ -214,7 +222,7 @@ impl Stage<HttpContext> for HttpBufferStage {
             None => return Ok(()),
         };
 
-        if Self::is_buffering_disabled(response.headers(), true) {
+        if Self::is_buffering_disabled(response.headers(), BodyDirection::Response) {
             ctx.res = Some(HttpResponse::Custom(response));
         } else {
             let buffered_response = Self::buffer_response_body(response, max_size).await?;
@@ -347,7 +355,7 @@ mod tests {
 
         // Simulate run() storing state
         ctx.extensions.insert::<BufferStateKey>(BufferState {
-            response_buffer_size: Some(1024),
+            response_buffer_size: NonZeroUsize::new(1024).unwrap(),
         });
 
         let stage = HttpBufferStage::new();
@@ -374,7 +382,7 @@ mod tests {
         ctx.res = Some(HttpResponse::BuiltinError(404, None));
 
         ctx.extensions.insert::<BufferStateKey>(BufferState {
-            response_buffer_size: Some(1024),
+            response_buffer_size: NonZeroUsize::new(1024).unwrap(),
         });
 
         let stage = HttpBufferStage::new();
