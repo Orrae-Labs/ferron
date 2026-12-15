@@ -2138,25 +2138,25 @@ fn translate_log_date_format(node: &kdlite::dom::Node<'static>, ctx: &mut BlockC
         .and_then(|e| kdl_str(&e.value).map(str::to_string));
     if let Some(value) = value {
         observability_log.statements.iter_mut().for_each(|s| {
-            if let ferronconf::Statement::Directive(d) = s {
-                if d.name == "access_pattern" {
-                    d.args.iter_mut().for_each(|a| {
-                        if let ferronconf::Value::String(s, _) = a {
-                            *s = s.replace("%t", &format!("%{{{value}}}t"));
-                        }
-                    });
-                }
+            if let ferronconf::Statement::Directive(d) = s
+                && d.name == "access_pattern"
+            {
+                d.args.iter_mut().for_each(|a| {
+                    if let ferronconf::Value::String(s, _) = a {
+                        *s = s.replace("%t", &format!("%{{{value}}}t"));
+                    }
+                });
             }
         });
         observability_otlp.statements.iter_mut().for_each(|s| {
-            if let ferronconf::Statement::Directive(d) = s {
-                if d.name == "access_pattern" {
-                    d.args.iter_mut().for_each(|a| {
-                        if let ferronconf::Value::String(s, _) = a {
-                            *s = s.replace("%t", &format!("%{{{value}}}t"));
-                        }
-                    });
-                }
+            if let ferronconf::Statement::Directive(d) = s
+                && d.name == "access_pattern"
+            {
+                d.args.iter_mut().for_each(|a| {
+                    if let ferronconf::Value::String(s, _) = a {
+                        *s = s.replace("%t", &format!("%{{{value}}}t"));
+                    }
+                });
             }
         });
         *date_format = Some(value);
@@ -2281,27 +2281,27 @@ fn translate_log_json(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<
             span: ferronconf::Span { line: 0, column: 0 },
         }));
     for entry in &node.entries {
-        if let Some(key) = entry.key() {
-            if let kdlite::dom::Value::String(s) = &entry.value {
-                log_block.statements.push(ferronconf::Statement::Directive(
-                    ferronconf::Directive {
-                        trailing_comment: None,
-                        name: "field".to_string(),
-                        args: vec![
-                            ferronconf::Value::String(
-                                key.to_string(),
-                                ferronconf::Span { line: 0, column: 0 },
-                            ),
-                            ferronconf::Value::String(
-                                s.to_string(),
-                                ferronconf::Span { line: 0, column: 0 },
-                            ),
-                        ],
-                        block: None,
-                        span: ferronconf::Span { line: 0, column: 0 },
-                    },
-                ));
-            }
+        if let Some(key) = entry.key()
+            && let kdlite::dom::Value::String(s) = &entry.value
+        {
+            log_block
+                .statements
+                .push(ferronconf::Statement::Directive(ferronconf::Directive {
+                    trailing_comment: None,
+                    name: "field".to_string(),
+                    args: vec![
+                        ferronconf::Value::String(
+                            key.to_string(),
+                            ferronconf::Span { line: 0, column: 0 },
+                        ),
+                        ferronconf::Value::String(
+                            s.to_string(),
+                            ferronconf::Span { line: 0, column: 0 },
+                        ),
+                    ],
+                    block: None,
+                    span: ferronconf::Span { line: 0, column: 0 },
+                }));
         }
     }
     observability_log
@@ -2533,31 +2533,31 @@ fn translate_lb_health_check_max_fails(
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    if let Some(e) = node.entries.first() {
-        if let kdlite::dom::Value::Integer(i) = &e.value {
-            let proxy_statements = &mut nested_directives
-                .entry("proxy".to_string())
-                .or_insert_with(|| ferronconf::Block {
-                    trailing_comments: HashMap::new(),
-                    blank_lines_before: HashMap::new(),
-                    statements: vec![],
-                    span: ferronconf::Span { line: 0, column: 0 },
-                })
-                .statements;
-            push_circuit_breaker_option(
-                proxy_statements,
-                ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name: "max_fails".to_string(),
-                    args: vec![ferronconf::Value::Integer(
-                        i128_to_i64_saturating(*i),
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }),
-            );
-        }
+    if let Some(e) = node.entries.first()
+        && let kdlite::dom::Value::Integer(i) = &e.value
+    {
+        let proxy_statements = &mut nested_directives
+            .entry("proxy".to_string())
+            .or_insert_with(|| ferronconf::Block {
+                trailing_comments: HashMap::new(),
+                blank_lines_before: HashMap::new(),
+                statements: vec![],
+                span: ferronconf::Span { line: 0, column: 0 },
+            })
+            .statements;
+        push_circuit_breaker_option(
+            proxy_statements,
+            ferronconf::Statement::Directive(ferronconf::Directive {
+                trailing_comment: None,
+                name: "max_fails".to_string(),
+                args: vec![ferronconf::Value::Integer(
+                    i128_to_i64_saturating(*i),
+                    ferronconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferronconf::Span { line: 0, column: 0 },
+            }),
+        );
     }
 }
 
@@ -2638,31 +2638,31 @@ fn translate_lb_health_check_window(node: &kdlite::dom::Node<'static>, ctx: &mut
     let BlockContext {
         nested_directives, ..
     } = ctx;
-    if let Some(e) = node.entries.first() {
-        if let kdlite::dom::Value::Integer(i) = &e.value {
-            let proxy_statements = &mut nested_directives
-                .entry("proxy".to_string())
-                .or_insert_with(|| ferronconf::Block {
-                    trailing_comments: HashMap::new(),
-                    blank_lines_before: HashMap::new(),
-                    statements: vec![],
-                    span: ferronconf::Span { line: 0, column: 0 },
-                })
-                .statements;
-            push_circuit_breaker_option(
-                proxy_statements,
-                ferronconf::Statement::Directive(ferronconf::Directive {
-                    trailing_comment: None,
-                    name: "window".to_string(),
-                    args: vec![ferronconf::Value::String(
-                        format!("{i}ms"),
-                        ferronconf::Span { line: 0, column: 0 },
-                    )],
-                    block: None,
-                    span: ferronconf::Span { line: 0, column: 0 },
-                }),
-            );
-        }
+    if let Some(e) = node.entries.first()
+        && let kdlite::dom::Value::Integer(i) = &e.value
+    {
+        let proxy_statements = &mut nested_directives
+            .entry("proxy".to_string())
+            .or_insert_with(|| ferronconf::Block {
+                trailing_comments: HashMap::new(),
+                blank_lines_before: HashMap::new(),
+                statements: vec![],
+                span: ferronconf::Span { line: 0, column: 0 },
+            })
+            .statements;
+        push_circuit_breaker_option(
+            proxy_statements,
+            ferronconf::Statement::Directive(ferronconf::Directive {
+                trailing_comment: None,
+                name: "window".to_string(),
+                args: vec![ferronconf::Value::String(
+                    format!("{i}ms"),
+                    ferronconf::Span { line: 0, column: 0 },
+                )],
+                block: None,
+                span: ferronconf::Span { line: 0, column: 0 },
+            }),
+        );
     }
 }
 
@@ -3030,21 +3030,21 @@ fn translate_forward_proxy_auth(node: &kdlite::dom::Node<'static>, ctx: &mut Blo
         span: ferronconf::Span { line: 0, column: 0 },
     };
     for entry in node.entries.iter().skip(1) {
-        if let Some(key) = entry.key() {
-            if let kdlite::dom::Value::String(s) = &entry.value {
-                auth_block.statements.push(ferronconf::Statement::Directive(
-                    ferronconf::Directive {
-                        trailing_comment: None,
-                        name: key.to_string(),
-                        args: vec![ferronconf::Value::String(
-                            s.to_string(),
-                            ferronconf::Span { line: 0, column: 0 },
-                        )],
-                        block: None,
-                        span: ferronconf::Span { line: 0, column: 0 },
-                    },
-                ));
-            }
+        if let Some(key) = entry.key()
+            && let kdlite::dom::Value::String(s) = &entry.value
+        {
+            auth_block
+                .statements
+                .push(ferronconf::Statement::Directive(ferronconf::Directive {
+                    trailing_comment: None,
+                    name: key.to_string(),
+                    args: vec![ferronconf::Value::String(
+                        s.to_string(),
+                        ferronconf::Span { line: 0, column: 0 },
+                    )],
+                    block: None,
+                    span: ferronconf::Span { line: 0, column: 0 },
+                }));
         }
     }
     statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
@@ -4353,19 +4353,19 @@ fn translate_server_administrator_email(
     ctx: &mut BlockContext<'_>,
 ) {
     let BlockContext { statements, .. } = ctx;
-    if let Some(e) = node.entries.first() {
-        if let kdlite::dom::Value::String(s) = &e.value {
-            statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
-                trailing_comment: None,
-                name: "admin_email".to_string(),
-                args: vec![ferronconf::Value::String(
-                    s.to_string(),
-                    ferronconf::Span { line: 0, column: 0 },
-                )],
-                block: None,
-                span: ferronconf::Span { line: 0, column: 0 },
-            }));
-        }
+    if let Some(e) = node.entries.first()
+        && let kdlite::dom::Value::String(s) = &e.value
+    {
+        statements.push(ferronconf::Statement::Directive(ferronconf::Directive {
+            trailing_comment: None,
+            name: "admin_email".to_string(),
+            args: vec![ferronconf::Value::String(
+                s.to_string(),
+                ferronconf::Span { line: 0, column: 0 },
+            )],
+            block: None,
+            span: ferronconf::Span { line: 0, column: 0 },
+        }));
     }
 }
 
@@ -4551,21 +4551,21 @@ fn translate_rewrite(node: &kdlite::dom::Node<'static>, ctx: &mut BlockContext<'
             span: ferronconf::Span { line: 0, column: 0 },
         };
         for entry in node.entries.iter().skip(2) {
-            if let Some(key) = entry.key() {
-                if let kdlite::dom::Value::Bool(b) = &entry.value {
-                    block.statements.push(ferronconf::Statement::Directive(
-                        ferronconf::Directive {
-                            trailing_comment: None,
-                            name: key.to_string(),
-                            args: vec![ferronconf::Value::Boolean(
-                                *b,
-                                ferronconf::Span { line: 0, column: 0 },
-                            )],
-                            block: None,
-                            span: ferronconf::Span { line: 0, column: 0 },
-                        },
-                    ));
-                }
+            if let Some(key) = entry.key()
+                && let kdlite::dom::Value::Bool(b) = &entry.value
+            {
+                block
+                    .statements
+                    .push(ferronconf::Statement::Directive(ferronconf::Directive {
+                        trailing_comment: None,
+                        name: key.to_string(),
+                        args: vec![ferronconf::Value::Boolean(
+                            *b,
+                            ferronconf::Span { line: 0, column: 0 },
+                        )],
+                        block: None,
+                        span: ferronconf::Span { line: 0, column: 0 },
+                    }));
             }
         }
         statements.push(ferronconf::Statement::Directive(ferronconf::Directive {

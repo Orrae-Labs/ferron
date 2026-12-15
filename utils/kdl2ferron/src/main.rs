@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::{crate_name, crate_version, Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, crate_name, crate_version};
 
 use crate::read_kdl::read_kdl_file;
 use crate::translate::translate;
