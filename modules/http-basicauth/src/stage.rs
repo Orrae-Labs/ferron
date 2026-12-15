@@ -9,8 +9,8 @@ use std::sync::{Arc, LazyLock};
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{get_global_abuse_recorder, AbuseEvent, AbuseEventType};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
@@ -254,20 +254,20 @@ impl Stage<HttpContext> for BasicAuthStage {
 
         // Only apply IP-based brute-force protection when a client IP is known
         // (e.g. not for Unix socket listeners, which have no remote address).
-        if let Some(ip) = ip {
-            if engine.is_locked(ip) {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Warn,
-                    message: format!("basicauth: IP '{ip}' locked (brute-force protection)"),
-                    summary: "Basic auth client locked".into(),
-                    target: "ferron-http-basicauth",
-                    attributes: vec![("client.address", LogAttributeValue::String(ip.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(Self::make_lockout_response(ctx, &engine));
-                record_auth_result(ctx, AuthResult::Failure);
-                return Ok(false);
-            }
+        if let Some(ip) = ip
+            && engine.is_locked(ip)
+        {
+            ctx.events.emit(Event::Log(LogEvent {
+                level: LogLevel::Warn,
+                message: format!("basicauth: IP '{ip}' locked (brute-force protection)"),
+                summary: "Basic auth client locked".into(),
+                target: "ferron-http-basicauth",
+                attributes: vec![("client.address", LogAttributeValue::String(ip.to_string()))],
+                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            }));
+            ctx.res = Some(Self::make_lockout_response(ctx, &engine));
+            record_auth_result(ctx, AuthResult::Failure);
+            return Ok(false);
         }
 
         let Some(stored_hash) = config.users.get(&username) else {

@@ -13,8 +13,8 @@
 
 use std::num::NonZeroU32;
 
-use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 /// The scrypt memory limit passed to AWS-LC. A value of `0` selects AWS-LC's
 /// built-in default limit of 32 MiB, which prevents hostile hashes from
@@ -575,24 +575,24 @@ mod tests {
     #[test]
     fn rejects_malformed_hashes() {
         let cases = [
-            "plaintext", // not hashed
-            "$argon2id$v=19$m=19456,t=2,p=1", // missing field
-            "$argon2id$v=19$m=19456,t=2,p=1$abc", // missing field
-            "$argon2x$v=19$m=19456,t=2,p=1$abc$def", // wrong variant
-            "$argon2id$v=18$m=19456,t=2,p=1$c2FsdA$aGFzaA==", // wrong version
-            "$argon2id$v=19$m=19456,t=2$c2FsdA$aGFzaA==", // missing field
-            "$argon2id$v=19$m=19456,t=2,p=1$x$aGFzaA==", // invalid hash
+            "plaintext",                                                            // not hashed
+            "$argon2id$v=19$m=19456,t=2,p=1",                                       // missing field
+            "$argon2id$v=19$m=19456,t=2,p=1$abc",                                   // missing field
+            "$argon2x$v=19$m=19456,t=2,p=1$abc$def",                                // wrong variant
+            "$argon2id$v=18$m=19456,t=2,p=1$c2FsdA$aGFzaA==",                       // wrong version
+            "$argon2id$v=19$m=19456,t=2$c2FsdA$aGFzaA==",                           // missing field
+            "$argon2id$v=19$m=19456,t=2,p=1$x$aGFzaA==",                            // invalid hash
             "$argon2id$v=19$m=99999999999,t=2,p=1$c2FsdA$aGFzaA==", // extreme parameters!
             "$argon2id$v=19$m=8388608,t=99999999,p=1$c2FsdA$aGFzaA==", // extreme parameters!
-            "$argon2id$v=19$m=8388608,t=2,p=999$c2FsdA$aGFzaA==", // extreme parameters!
-            "$pbkdf2-sha256$600000$!!!$!!!", // "!!!"
+            "$argon2id$v=19$m=8388608,t=2,p=999$c2FsdA$aGFzaA==",   // extreme parameters!
+            "$pbkdf2-sha256$600000$!!!$!!!",                        // "!!!"
             "$pbkdf2-sha256$0$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // 0 iters
             "$pbkdf2-sha256$99999999999$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // extreme parameters!
             "$pbkdf2-sha256$x=1$c2FsdA$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // malformed parameters
             "$pbkdf2-sha256$i=600000,l=16$\
                 q/OlsSBToMqk35bOAlik5w==$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=",
             "$pbkdf2-sha256$600000$$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk=", // "$$"
-            "$pbkdf2-sha256$600000$c2FsdA$", // missing field
+            "$pbkdf2-sha256$600000$c2FsdA$",                                       // missing field
             "$pbkdf2-md5$600000$c2FsdA$ZGVyaXZlZA==", // broken algorithm (MD5)
             "$scrypt$ln=0,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // ln = 0
             "$scrypt$ln=100,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // wrong ln
@@ -600,11 +600,11 @@ mod tests {
             "$scrypt$ln=14,r=8,p=0$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // p = 0
             "$scrypt$ln=14,r=8$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // missing parameter
             "$scrypt$ln=14,r=8,p=1$$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // "$$"
-            "$scrypt$ln=14,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$", // missing field
+            "$scrypt$ln=14,r=8,p=1$M1J2e6IxMyKOibSPlT0NKw==$",                     // missing field
             "$scrypt$ln=14,r=8,p=1,extra=1$M1J2e6IxMyKOibSPlT0NKw==$K2jSRWWk89vtjk0207snEFx7Opbfi08uhqg8AZWIObw=", // extra parameter
             "$2f$10$pB25l7z4Jx53TWwB7kzCeeKsGmNJ/ewTst8GdmBISV02ZnKZKiMBW", // wrong version
             "$2a$15$pB25l7z4Jx53TWwB7kzCeeKsGmNJ/ewTst8GdmBISV02ZnKZKiMBW", // wrong rounds
-            "$2b$10$sdfgkohsdfhjksdfhjkwersfhjkrtsdfghjkm" // bazgraniny... randomly smashed on a keyboard
+            "$2b$10$sdfgkohsdfhjksdfhjkwersfhjkrtsdfghjkm", // bazgraniny... randomly smashed on a keyboard
         ];
         for hash in cases {
             assert!(!verify(PASSWORD, hash), "should reject {hash}");

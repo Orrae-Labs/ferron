@@ -71,10 +71,10 @@ fn parse_basicauth_block(
     config: &mut BasicAuthConfig,
     vars: &impl Variables,
 ) {
-    if let Some(realm_val) = block.get_value("realm") {
-        if let Some(realm_str) = realm_val.as_str() {
-            config.realm = realm_str.to_string();
-        }
+    if let Some(realm_val) = block.get_value("realm")
+        && let Some(realm_str) = realm_val.as_str()
+    {
+        config.realm = realm_str.to_string();
     }
 
     if let Some(users_entries) = block.directives.get("users") {
@@ -104,41 +104,38 @@ fn parse_users_block(
     // e.g.: `alice "$argon2id$..."`
     for (username, entries) in block.directives.iter() {
         for entry in entries {
-            if let Some(hash_val) = entry.args.first() {
-                if let Some(hash_str) = hash_val.as_string_with_interpolations(vars) {
-                    users.insert(username.clone(), hash_str);
-                }
+            if let Some(hash_val) = entry.args.first()
+                && let Some(hash_str) = hash_val.as_string_with_interpolations(vars)
+            {
+                users.insert(username.clone(), hash_str);
             }
         }
     }
 }
 
 fn parse_brute_force_block(block: &ServerConfigurationBlock, bfc: &mut BruteForceConfig) {
-    if let Some(max_attempts_val) = block.get_value("max_attempts") {
-        if let Some(n) = max_attempts_val.as_number() {
-            if n > 0 {
-                bfc.max_attempts = usize::try_from(n).unwrap_or(usize::MAX);
-            }
-        }
+    if let Some(max_attempts_val) = block.get_value("max_attempts")
+        && let Some(n) = max_attempts_val.as_number()
+        && n > 0
+    {
+        bfc.max_attempts = usize::try_from(n).unwrap_or(usize::MAX);
     }
 
     if let Some(secs) = block
         .get_value("lockout_duration")
         .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
+        && secs > 0
     {
-        if secs > 0 {
-            bfc.lockout_duration_secs = secs;
-        }
+        bfc.lockout_duration_secs = secs;
     }
 
     if let Some(secs) = block
         .get_value("window")
         .and_then(ferron_core::config::ServerConfigurationValue::as_duration)
         .map(|d| d.as_secs())
+        && secs > 0
     {
-        if secs > 0 {
-            bfc.window_secs = secs;
-        }
+        bfc.window_secs = secs;
     }
 }

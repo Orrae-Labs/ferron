@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ferron_core::config::validator::{
-    entry_span, first_entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -153,17 +153,17 @@ impl BasicAuthValidator {
             for entry in entries {
                 Self::validate_single_string_entry(entry, &format!("user '{username}'"))?;
 
-                if let Some(value) = entry.args.first() {
-                    if let Some(hash_str) = value.as_str() {
-                        Self::validate_password_hash(hash_str, username)?;
-                        if !hash_str.starts_with("$argon2id$") {
-                            ctx.add_best_practice_violation(
+                if let Some(value) = entry.args.first()
+                    && let Some(hash_str) = value.as_str()
+                {
+                    Self::validate_password_hash(hash_str, username)?;
+                    if !hash_str.starts_with("$argon2id$") {
+                        ctx.add_best_practice_violation(
                                 format!(
                                     "Password hash for user '{username}' does not use Argon2id; prefer Argon2id for new Basic Auth credentials"
                                 ),
                                 entry_span(entry),
                             );
-                        }
                     }
                 }
             }
