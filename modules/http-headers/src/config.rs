@@ -20,14 +20,40 @@ pub(crate) enum HeaderAction {
     Remove(HeaderName),
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum AllowedOrigins {
+    /// The `origins` list contains `*`.
+    Any,
+    /// Exact origins to echo back. An empty list allows no origin, which leaves CORS disabled.
+    Listed(Vec<String>),
+}
+
+impl Default for AllowedOrigins {
+    fn default() -> Self {
+        Self::Listed(Vec::new())
+    }
+}
+
+impl From<Vec<String>> for AllowedOrigins {
+    fn from(origins: Vec<String>) -> Self {
+        if origins.iter().any(|origin| origin == "*") {
+            Self::Any
+        } else {
+            Self::Listed(origins)
+        }
+    }
+}
+
 #[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct CorsConfig {
-    /// Allowed origins (empty means disabled, `["*"]` means any origin).
-    pub origins: Vec<String>,
+    pub origins: AllowedOrigins,
     pub methods: Vec<String>,
     pub headers: Vec<String>,
     /// Whether credentials (cookies, auth) are allowed.
@@ -93,13 +119,13 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
             "origins" => {
-                for entry in entries {
-                    for arg in &entry.args {
-                        if let Some(origin) = arg.as_string_with_interpolations(ctx) {
-                            cors.origins.push(origin);
-                        }
-                    }
-                }
+                cors.origins = AllowedOrigins::from(
+                    entries
+                        .iter()
+                        .flat_map(|entry| &entry.args)
+                        .filter_map(|arg| arg.as_string_with_interpolations(ctx))
+                        .collect::<Vec<_>>(),
+                );
             }
             "methods" => {
                 for entry in entries {
