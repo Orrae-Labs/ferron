@@ -125,8 +125,8 @@ impl Stage<HttpContext> for HttpReplaceStage {
 
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
-            Some(res) => {
-                ctx.res = Some(res);
+            Some(other @ (HttpResponse::BuiltinError(..) | HttpResponse::Abort)) => {
+                ctx.res = Some(other);
                 ctx.get_span_attributes()
                     .insert("ferron.replace.applied", TraceAttributeValue::Bool(false));
                 return Ok(());
