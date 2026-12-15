@@ -181,7 +181,8 @@ mod tests {
     use bytes::Bytes;
     use ferron_core::config::layer::LayeredConfiguration;
     use ferron_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
     };
     use ferron_http::HttpRequest;
     use ferron_observability::CompositeEventSink;
@@ -292,8 +293,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
 
@@ -302,7 +302,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.txt", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
 
@@ -312,7 +312,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "file_type", Some(block));
         let mut ctx = make_test_context("/file.pdf", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(
             ctx.variables.get("file_type"),
             Some(&"document".to_string())
@@ -325,7 +325,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
 
@@ -334,7 +334,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
 
@@ -344,7 +344,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.txt", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.variables.get("not_pdf"), Some(&"1".to_string()));
     }
 
@@ -354,7 +354,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert!(!ctx.variables.contains_key("not_pdf"));
     }
 
@@ -364,7 +364,7 @@ mod tests {
         let mut ctx = make_test_context("/any", Some(config));
         ctx.remote_address = Some("192.168.1.100:12345".parse().unwrap());
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.variables.get("is_local"), Some(&"1".to_string()));
     }
 
@@ -378,7 +378,226 @@ mod tests {
                 .insert("user-agent", "Mozilla/5.0".parse().unwrap());
         }
         let stage = VariablesStage;
-        let _ = stage.run(&mut ctx).await.unwrap();
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.variables.get("is_browser"), Some(&"1".to_string()));
+    }
+
+    fn make_log_field_config(
+        entries: Vec<ServerConfigurationDirectiveEntry>,
+    ) -> LayeredConfiguration {
+        let mut top_directives = StdHashMap::default();
+        top_directives.insert("log_field".to_string(), entries);
+        let mut config = LayeredConfiguration::new();
+        config.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(top_directives),
+            matchers: StdHashMap::default(),
+            span: None,
+        }));
+        config
+    }
+
+    fn string_log_field<'a>(ctx: &'a mut HttpContext, name: &str) -> Option<&'a str> {
+        match custom_access_log_fields(ctx).get(name)? {
+            CustomAccessLogField::String(value) => Some(value),
+            CustomAccessLogField::U64(_)
+            | CustomAccessLogField::F64(_)
+            | CustomAccessLogField::Bool(_) => None,
+        }
+    }
+
+    // Requirement: `log_field <name> <variable>` logs the variable's value under that name.
+    #[tokio::test]
+    async fn log_field_logs_a_variable() {
+        let config = make_log_field_config(vec![make_entry(
+            vec![
+                make_value_string("path"),
+                make_value_string("request.uri.path"),
+            ],
+            None,
+        )]);
+        let mut ctx = make_test_context("/doc.pdf", Some(config));
+        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        assert_eq!(string_log_field(&mut ctx, "path"), Some("/doc.pdf"));
+    }
+
+    // Requirement: an interpolated source is expanded with the request's variables.
+    #[tokio::test]
+    async fn log_field_logs_an_interpolated_string() {
+        let source = ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::String("path=".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("request.uri.path".to_string()),
+            ],
+            None,
+        );
+        let config = make_log_field_config(vec![make_entry(
+            vec![make_value_string("path"), source],
+            None,
+        )]);
+        let mut ctx = make_test_context("/doc.pdf", Some(config));
+        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        assert_eq!(string_log_field(&mut ctx, "path"), Some("path=/doc.pdf"));
+    }
+
+    // Requirement: a variable that does not resolve adds no field; the resolved field beside
+    // it is the control.
+    #[tokio::test]
+    async fn log_field_skips_an_unresolved_variable() {
+        let config = make_log_field_config(vec![
+            make_entry(
+                vec![
+                    make_value_string("missing"),
+                    make_value_string("no_such_variable"),
+                ],
+                None,
+            ),
+            make_entry(
+                vec![
+                    make_value_string("path"),
+                    make_value_string("request.uri.path"),
+                ],
+                None,
+            ),
+        ]);
+        let mut ctx = make_test_context("/doc.pdf", Some(config));
+        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        assert!(!custom_access_log_fields(&mut ctx).contains_key("missing"));
+        assert_eq!(string_log_field(&mut ctx, "path"), Some("/doc.pdf"));
+    }
+
+    fn validator_context() -> ferron_core::config::validator::ConfigurationValidatorContext {
+        ferron_core::config::validator::ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: Arc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        }
+    }
+
+    fn validate(directive: &str, entry: ServerConfigurationDirectiveEntry) -> Result<(), String> {
+        let mut directives = StdHashMap::default();
+        directives.insert(directive.to_string(), vec![entry]);
+        let block = ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            matchers: StdHashMap::default(),
+            span: None,
+        };
+        VariablesValidator
+            .validate_block(&block, &mut validator_context())
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_var_args() -> Vec<ServerConfigurationValue> {
+        vec![
+            make_value_string("request.uri.path"),
+            make_value_string(r"\.pdf$"),
+            make_value_string("is_pdf"),
+        ]
+    }
+
+    #[test]
+    fn validator_accepts_set_var_and_its_block() {
+        let block = make_set_var_block(Some("document"), Some(true), Some(false));
+        assert_eq!(
+            validate("set_var", make_entry(set_var_args(), None)),
+            Ok(())
+        );
+        assert_eq!(
+            validate("set_var", make_entry(set_var_args(), Some(block))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn validator_refuses_set_var_without_three_arguments() {
+        let mut args = set_var_args();
+        args.pop();
+        assert_eq!(
+            validate("set_var", make_entry(args, None)),
+            Err("Invalid `set_var` — must have exactly three arguments (source, regex, variable), got 2".to_string())
+        );
+    }
+
+    #[test]
+    fn validator_refuses_set_var_with_an_invalid_regex() {
+        let mut args = set_var_args();
+        args[1] = make_value_string("(");
+        let error = validate("set_var", make_entry(args, None)).unwrap_err();
+        assert!(
+            error.starts_with("Invalid `set_var` — failed to compile regular expression: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validator_refuses_unknown_set_var_sub_directive() {
+        let mut block = make_set_var_block(None, None, None);
+        Arc::make_mut(&mut block.directives).insert(
+            "unknown".to_string(),
+            vec![make_entry(vec![make_value_string("x")], None)],
+        );
+        assert_eq!(
+            validate("set_var", make_entry(set_var_args(), Some(block))),
+            Err("Invalid `set_var` — unknown sub-directive `unknown` inside set_var block (recognized: value, case_insensitive, negate)".to_string())
+        );
+    }
+
+    #[test]
+    fn validator_refuses_non_boolean_negate() {
+        let mut block = make_set_var_block(None, None, None);
+        Arc::make_mut(&mut block.directives).insert(
+            "negate".to_string(),
+            vec![make_entry(vec![make_value_string("yes")], None)],
+        );
+        assert_eq!(
+            validate("set_var", make_entry(set_var_args(), Some(block))),
+            Err("Invalid `negate` inside set_var block — must be a boolean".to_string())
+        );
+    }
+
+    #[test]
+    fn validator_accepts_log_field() {
+        assert_eq!(
+            validate(
+                "log_field",
+                make_entry(
+                    vec![
+                        make_value_string("path"),
+                        make_value_string("request.uri.path")
+                    ],
+                    None,
+                ),
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn validator_refuses_log_field_without_two_arguments() {
+        assert_eq!(
+            validate("log_field", make_entry(vec![make_value_string("path")], None)),
+            Err("Invalid `log_field` — must have exactly two arguments (field name and source), got 1".to_string())
+        );
+    }
+
+    #[test]
+    fn validator_refuses_non_string_log_field_source() {
+        assert_eq!(
+            validate(
+                "log_field",
+                make_entry(
+                    vec![
+                        make_value_string("path"),
+                        ServerConfigurationValue::Number(1, None),
+                    ],
+                    None,
+                ),
+            ),
+            Err(
+                "Invalid `log_field` — the source must be a string or interpolated string"
+                    .to_string()
+            )
+        );
     }
 }

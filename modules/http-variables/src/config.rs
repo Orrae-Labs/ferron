@@ -126,6 +126,8 @@ fn parse_log_field_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Lo
         return None;
     };
 
+    // FIXME: the validator accepts an interpolated field name, but `as_str` drops the whole
+    // rule here without a diagnostic.
     let field_name = field_name.as_str()?.to_string();
     let source = match source {
         ServerConfigurationValue::String(s, _) => LogFieldSource::Variable(s.clone()),
@@ -147,6 +149,8 @@ fn parse_set_var_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<SetV
         return None;
     };
 
+    // FIXME: the validator accepts interpolated source, regex and variable arguments, but
+    // `as_str` drops the whole rule here without a diagnostic.
     let source = source.as_str()?.to_string();
     let pattern_str = pattern_str.as_str()?.to_string();
     let variable = variable.as_str()?.to_string();
@@ -183,6 +187,8 @@ fn parse_set_var_block(block: &ServerConfigurationBlock) -> SetVarOptions {
     };
     let defaults = SetVarOptions::default();
     SetVarOptions {
+        // FIXME: the validator accepts an interpolated `value`, but `as_str` ignores it here and
+        // the rule sets DEFAULT_SET_VAR_VALUE instead.
         value: first_entry("value")
             .and_then(|entry| entry.args.first())
             .and_then(ServerConfigurationValue::as_str)
