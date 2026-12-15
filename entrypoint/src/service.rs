@@ -3,7 +3,7 @@
 //! This module provides functionality to run the application as a Windows service,
 //! including service registration, start/stop handling, and graceful restart support.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cli::ConfigSource;
@@ -23,18 +23,16 @@ const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
 const SERVICE_DESCRIPTION: &str =
     "Ferron is a fast, modern web server built for production debugging.";
 
-/// Command-line parameters passed from `run_service` to the service thread.
-struct ServiceParams {
+/// What `run_service` hands to the service thread, which the dispatcher
+/// starts without a way to pass arguments.
+struct ServiceLaunch {
     config: ConfigSource,
     verbose: bool,
+    loaders: Vec<Box<dyn ModuleLoader>>,
 }
 
-static PARAMS: OnceLock<ServiceParams> = OnceLock::new();
-
-/// Module loaders handed from `run_service` to the service thread, or `None`
-/// when none are waiting.
-static MODULE_LOADERS: parking_lot::Mutex<Option<Vec<Box<dyn ModuleLoader>>>> =
-    parking_lot::Mutex::new(None);
+/// Holds the launch from `run_service` until the service thread takes it.
+static LAUNCH: parking_lot::Mutex<Option<ServiceLaunch>> = parking_lot::Mutex::new(None);
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -56,9 +54,17 @@ pub(crate) fn run_service(
         env!("CARGO_PKG_NAME")
     );
 
-    // The dispatcher starts the service once per process, so the cell is empty here.
-    let _params_already_set = PARAMS.set(ServiceParams { config, verbose });
-    *MODULE_LOADERS.lock() = Some(loaders);
+    {
+        let mut launch = LAUNCH.lock();
+        if launch.is_some() {
+            return Err(anyhow::anyhow!("Windows service is already starting").into());
+        }
+        *launch = Some(ServiceLaunch {
+            config,
+            verbose,
+            loaders,
+        });
+    }
 
     define_windows_service!(ffi_service_entry, service_main);
 
@@ -114,7 +120,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
 
     let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)?;
 
-    let Some(params) = PARAMS.get() else {
+    let Some(launch) = LAUNCH.lock().take() else {
         return Err(anyhow::anyhow!("Windows service command line parameters not set").into());
     };
 
@@ -131,10 +137,6 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     };
     status_handle.set_service_status(status.clone())?;
 
-    let Some(module_loaders) = MODULE_LOADERS.lock().take() else {
-        return Err(anyhow::anyhow!("Windows service module loaders not set").into());
-    };
-
     if let Ok(mut program_dir) = std::env::current_exe() {
         program_dir.pop();
         if let Err(e) = std::env::set_current_dir(&program_dir) {
@@ -145,7 +147,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let server_result = crate::run(&params.config, params.verbose, module_loaders);
+    let server_result = crate::run(&launch.config, launch.verbose, launch.loaders);
 
     if let Err(e) = server_result {
         ferron_core::log_error!("Server error: {}", e);
