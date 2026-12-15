@@ -1,11 +1,8 @@
 use ferron_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
-    first_entry_span,
+    entry_span, first_entry_span,
 };
-use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
-};
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -262,16 +259,4 @@ fn is_sensitive_dns_key(key: &str) -> bool {
             | "session_token"
             | "token"
     )
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
 }
