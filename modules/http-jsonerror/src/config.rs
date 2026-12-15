@@ -16,20 +16,17 @@ pub(crate) enum JsonErrorFormat {
     Simple,
 }
 
-/// Parsed configuration for the `json_errors` directive.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct JsonErrorConfig {
-    /// Whether JSON error responses are enabled.
     pub enabled: bool,
     /// Output format (RFC 9457 problem details or simple JSON).
     pub format: JsonErrorFormat,
     /// Base URI for the `type` field in RFC 9457 format. `{status}` is replaced with the HTTP status code.
     /// Default: `about:blank`
     pub type_uri: String,
-    /// Whether to include `trace_id` when trace context is available.
     pub trace_id: bool,
 }
 
@@ -45,7 +42,6 @@ impl Default for JsonErrorConfig {
 }
 
 impl JsonErrorConfig {
-    /// Parse `json_errors` configuration from the layered configuration.
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let mut result = Self::default();
 
