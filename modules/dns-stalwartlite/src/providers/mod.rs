@@ -16,7 +16,7 @@ mod util;
 pub(crate) fn register_providers(
     registry: ferron_core::registry::RegistryBuilder,
 ) -> ferron_core::registry::RegistryBuilder {
-    let registry = crate::register_providers!(registry,
+    let registry = util::register_providers!(registry,
         dnsimple => DnsimpleDnsProvider,
         googlecloud => GoogleCloudDnsProvider,
         ovh => OvhDnsProvider,
@@ -25,7 +25,7 @@ pub(crate) fn register_providers(
         route53 => Route53DnsProvider,
         spaceship => SpaceshipDnsProvider,
     );
-    crate::register_simple_providers!(
+    util::register_simple_providers!(
         registry,
         BunnyDnsProvider,
         CloudflareDnsProvider,

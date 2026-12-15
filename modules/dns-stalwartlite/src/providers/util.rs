@@ -25,7 +25,6 @@ pub(super) fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
         .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
 }
 
-#[macro_export]
 macro_rules! dns_provider {
     ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr_2021) => {
         pub(super) struct $struct;
@@ -55,7 +54,6 @@ macro_rules! dns_provider {
     };
 }
 
-#[macro_export]
 macro_rules! register_providers {
     ($registry:ident, $($mod:ident => $provider:ident),+ $(,)?) => {
         $registry $(
@@ -66,7 +64,6 @@ macro_rules! register_providers {
     };
 }
 
-#[macro_export]
 macro_rules! register_simple_providers {
     ($registry:ident, $($provider:ident),+ $(,)?) => {
         $registry $(
@@ -76,3 +73,5 @@ macro_rules! register_simple_providers {
         )+
     };
 }
+
+pub(super) use {dns_provider, register_providers, register_simple_providers};
