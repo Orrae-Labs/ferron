@@ -1327,6 +1327,7 @@ dependencies = [
  "ferron-observability",
  "futures-util",
  "http",
+ "http-body",
  "http-body-util",
  "rustc-hash",
  "tokio",

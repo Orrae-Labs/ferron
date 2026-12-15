@@ -17,6 +17,7 @@ ferron-http = { path = "../../types/http" }
 ferron-observability = { path = "../../types/observability" }
 
 [dev-dependencies]
+http-body = "1"
 tokio = { version = "1", features = ["rt", "macros"] }
 ferron-observability = { path = "../../types/observability" }
 typemap_rev = "0.4"

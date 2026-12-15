@@ -246,6 +246,7 @@ mod tests {
     use ferron_http::HttpContext;
     use ferron_observability::CompositeEventSink;
     use http::Request;
+    use http_body::Frame;
     use http_body_util::{BodyExt, Full};
     use rustc_hash::FxHashMap;
     use std::sync::Arc;
@@ -297,6 +298,53 @@ mod tests {
             .unwrap()
     }
 
+    fn take_custom_response(
+        ctx: &mut HttpContext,
+    ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => response,
+            Some(HttpResponse::BuiltinError(..) | HttpResponse::Abort) | None => {
+                panic!("expected a custom response")
+            }
+        }
+    }
+
+    fn stream_body(
+        frames: Vec<Result<Frame<Bytes>, io::Error>>,
+    ) -> UnsyncBoxBody<Bytes, io::Error> {
+        StreamBody::new(stream::iter(frames)).boxed_unsync()
+    }
+
+    fn data_frame(text: &str) -> Frame<Bytes> {
+        Frame::data(Bytes::from(text.to_owned()))
+    }
+
+    fn error_frame() -> Result<Frame<Bytes>, io::Error> {
+        Err(io::Error::other("body read failed"))
+    }
+
+    fn make_request_with_frames(
+        frames: Vec<Result<Frame<Bytes>, io::Error>>,
+        headers: &[(&str, &str)],
+    ) -> http::Request<UnsyncBoxBody<Bytes, io::Error>> {
+        let mut builder = Request::builder().uri("/test");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(stream_body(frames)).unwrap()
+    }
+
+    fn make_response_with_frames(
+        frames: Vec<Result<Frame<Bytes>, io::Error>>,
+        headers: &[(&str, &str)],
+    ) -> http::Response<UnsyncBoxBody<Bytes, io::Error>> {
+        let mut builder = http::Response::builder().status(200);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(stream_body(frames)).unwrap()
+    }
+
     #[tokio::test]
     async fn test_request_buffering_within_limit() {
         let body_data = Bytes::from("Hello, World!");
@@ -305,8 +353,7 @@ mod tests {
 
         let stage = HttpBufferStage::new();
         let result = stage.run(&mut ctx).await;
-        assert!(result.is_ok());
-        assert!(result.unwrap());
+        assert_eq!(result, Ok(true));
 
         // Verify the request is still present
         assert!(ctx.req.is_some());
@@ -322,76 +369,235 @@ mod tests {
 
     #[tokio::test]
     async fn test_request_buffering_exceeds_limit() {
-        let body_data = Bytes::from("A".repeat(1000));
-        let req = make_request_with_body(body_data.clone());
+        // Requirement (buffering.md): a body larger than the limit reaches
+        // later stages as the buffered frames, then the remaining body.
+        let a = "A".repeat(300);
+        let b = "B".repeat(300);
+        let c = "C".repeat(400);
+        let req = make_request_with_frames(
+            vec![Ok(data_frame(&a)), Ok(data_frame(&b)), Ok(data_frame(&c))],
+            &[],
+        );
         let mut ctx = make_context(Some(req), vec![("buffer_request", 500)]);
 
         let stage = HttpBufferStage::new();
         let result = stage.run(&mut ctx).await;
-        assert!(result.is_ok());
+        assert_eq!(result, Ok(true));
 
-        // Verify the request is still present
-        assert!(ctx.req.is_some());
-
-        // Collect the entire body to verify it's preserved
         let req = ctx.req.take().unwrap();
         let collected = req.into_body().collect().await.unwrap().to_bytes();
-        // The full body should still be there (buffering doesn't truncate)
-        assert_eq!(collected.len(), body_data.len());
+        assert_eq!(collected, Bytes::from(format!("{a}{b}{c}")));
     }
 
     #[tokio::test]
-    async fn test_response_buffering_within_limit() {
-        let body_data = Bytes::from("Response body");
-        let response = http::Response::builder()
-            .status(200)
-            .body(
-                Full::new(body_data.clone())
-                    .map_err(|e: std::convert::Infallible| match e {})
-                    .boxed_unsync(),
-            )
+    async fn request_buffering_stops_reading_at_limit() {
+        // Requirement (buffering.md): Ferron buffers up to the limit and then
+        // streams the rest. The error frame after the limit must not be read
+        // by the stage; it reaches the consumer of the remaining stream.
+        let req = make_request_with_frames(
+            vec![Ok(data_frame("aaa")), Ok(data_frame("bbb")), error_frame()],
+            &[],
+        );
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 4)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        assert_eq!(result, Ok(true));
+
+        let mut body = ctx.req.take().unwrap().into_body();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from("aaa"));
+        let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(second, Bytes::from("bbb"));
+        assert!(body.frame().await.unwrap().is_err());
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn request_buffering_stops_at_trailers() {
+        // Requirement (buffering.md): Ferron keeps non-data frames such as
+        // trailing headers and stops further collection.
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-checksum", http::HeaderValue::from_static("abc"));
+        let req = make_request_with_frames(
+            vec![
+                Ok(data_frame("body")),
+                Ok(Frame::trailers(trailers.clone())),
+                error_frame(),
+            ],
+            &[],
+        );
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        assert_eq!(result, Ok(true));
+
+        let mut body = ctx.req.take().unwrap().into_body();
+        let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(data, Bytes::from("body"));
+        let received = body
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_trailers()
             .unwrap();
+        assert_eq!(received, trailers);
+        assert!(body.frame().await.unwrap().is_err());
+    }
 
-        let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
-        ctx.res = Some(HttpResponse::Custom(response));
+    #[tokio::test]
+    async fn request_body_error_while_buffering_fails_the_stage() {
+        let req = make_request_with_frames(vec![Ok(data_frame("aaa")), error_frame()], &[]);
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
-        // Simulate run() storing state
-        ctx.extensions.insert::<BufferStateKey>(BufferState {
-            response_buffer_size: NonZeroUsize::new(1024).unwrap(),
-        });
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        std::assert_matches!(
+            result,
+            Err(PipelineError::Custom(ref message)) if message == "body read failed"
+        );
+    }
 
+    #[tokio::test]
+    async fn incremental_request_is_refused_with_501() {
+        // Requirement (buffering.md): if the request has an `Incremental: ?1`
+        // header, Ferron returns `501 Not Implemented`.
+        let req = make_request_with_frames(vec![Ok(data_frame("body"))], &[("incremental", "?1")]);
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        assert_eq!(result, Ok(false));
+        assert!(matches!(
+            ctx.res,
+            Some(HttpResponse::BuiltinError(501, None))
+        ));
+    }
+
+    #[tokio::test]
+    async fn request_without_incremental_header_is_not_refused() {
+        let req = make_request_with_frames(vec![Ok(data_frame("body"))], &[("incremental", "?0")]);
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        assert_eq!(result, Ok(true));
+        assert!(ctx.res.is_none());
+    }
+
+    #[tokio::test]
+    async fn accel_buffering_header_does_not_skip_request_buffering() {
+        // Requirement (buffering.md): `X-Accel-Buffering: no` is listed only
+        // for responses. The request body is still read, so the error frame
+        // fails the stage.
+        let req = make_request_with_frames(
+            vec![Ok(data_frame("aaa")), error_frame()],
+            &[("x-accel-buffering", "no")],
+        );
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        std::assert_matches!(result, Err(PipelineError::Custom(_)));
+    }
+
+    #[tokio::test]
+    async fn zero_request_buffer_size_disables_buffering() {
+        // Requirement (buffering.md): set the directive to `0` to disable
+        // buffering. The body is not read, so the error frame stays unread,
+        // and `Incremental: ?1` is not refused.
+        let req = make_request_with_frames(vec![error_frame()], &[("incremental", "?1")]);
+        let mut ctx = make_context(Some(req), vec![("buffer_request", 0)]);
+
+        let result = HttpBufferStage::new().run(&mut ctx).await;
+        assert_eq!(result, Ok(true));
+        assert!(ctx.res.is_none());
+        let mut body = ctx.req.take().unwrap().into_body();
+        assert!(body.frame().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn zero_response_buffer_size_disables_buffering() {
+        let mut ctx = make_context(None, vec![("buffer_response", 0)]);
         let stage = HttpBufferStage::new();
-        let result = stage.run_inverse(&mut ctx).await;
-        assert!(result.is_ok());
+        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+        assert!(!ctx.extensions.contains_key::<BufferStateKey>());
 
-        // Verify the response is still present
-        assert!(ctx.res.is_some());
+        ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
+            vec![error_frame()],
+            &[],
+        )));
+        assert_eq!(stage.run_inverse(&mut ctx).await, Ok(()));
+        let mut body = take_custom_response(&mut ctx).into_body();
+        assert!(body.frame().await.unwrap().is_err());
+    }
 
-        match ctx.res.take() {
-            Some(HttpResponse::Custom(response)) => {
-                let collected = response.into_body().collect().await.unwrap().to_bytes();
-                assert_eq!(collected, body_data);
-            }
-            _ => {
-                panic!("Expected Custom response");
-            }
+    #[tokio::test]
+    async fn response_buffering_runs_when_configured() {
+        // Control for the skip-header tests below: without a skip header the
+        // response body is read, so the error frame fails the stage.
+        let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
+        let stage = HttpBufferStage::new();
+        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+
+        ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
+            vec![Ok(data_frame("aaa")), error_frame()],
+            &[],
+        )));
+        std::assert_matches!(
+            stage.run_inverse(&mut ctx).await,
+            Err(PipelineError::Custom(_))
+        );
+    }
+
+    #[tokio::test]
+    async fn skip_headers_skip_response_buffering() {
+        // Requirement (buffering.md): if the response has an `Incremental: ?1`
+        // or `X-Accel-Buffering: no` header, Ferron skips buffering.
+        for header in [("x-accel-buffering", "no"), ("incremental", "?1")] {
+            let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
+            let stage = HttpBufferStage::new();
+            assert_eq!(stage.run(&mut ctx).await, Ok(true));
+
+            ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
+                vec![Ok(data_frame("aaa")), error_frame()],
+                &[header],
+            )));
+            assert_eq!(stage.run_inverse(&mut ctx).await, Ok(()), "{header:?}");
+            let mut body = take_custom_response(&mut ctx).into_body();
+            let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(data, Bytes::from("aaa"));
+            assert!(body.frame().await.unwrap().is_err(), "{header:?}");
         }
     }
 
     #[tokio::test]
-    async fn test_response_buffering_skipped_for_non_custom_response() {
+    async fn response_buffering_keeps_the_custom_body() {
+        // Requirement (buffering.md): buffering a custom response delays it
+        // but does not change its body.
         let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
-        ctx.res = Some(HttpResponse::BuiltinError(404, None));
-
-        ctx.extensions.insert::<BufferStateKey>(BufferState {
-            response_buffer_size: NonZeroUsize::new(1024).unwrap(),
-        });
-
         let stage = HttpBufferStage::new();
-        let result = stage.run_inverse(&mut ctx).await;
-        assert!(result.is_ok());
+        assert_eq!(stage.run(&mut ctx).await, Ok(true));
 
-        // Response should still be BuiltinError
-        assert!(matches!(ctx.res, Some(HttpResponse::BuiltinError(404, _))));
+        ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
+            vec![Ok(data_frame("Response ")), Ok(data_frame("body"))],
+            &[],
+        )));
+        assert_eq!(stage.run_inverse(&mut ctx).await, Ok(()));
+        let body = take_custom_response(&mut ctx).into_body();
+        let collected = body.collect().await.unwrap().to_bytes();
+        assert_eq!(collected, Bytes::from("Response body"));
+    }
+
+    #[tokio::test]
+    async fn builtin_error_response_is_not_buffered() {
+        // Requirement (buffering.md): only custom responses from the pipeline
+        // are buffered. Built-in error responses are not.
+        let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
+        let stage = HttpBufferStage::new();
+        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+
+        ctx.res = Some(HttpResponse::BuiltinError(404, None));
+        assert_eq!(stage.run_inverse(&mut ctx).await, Ok(()));
+        assert!(matches!(
+            ctx.res,
+            Some(HttpResponse::BuiltinError(404, None))
+        ));
     }
 }
