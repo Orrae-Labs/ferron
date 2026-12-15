@@ -34,10 +34,9 @@
 //! the methods you need, and register your module in the server's entrypoint.
 //! See the [`loader`] module for details.
 
-#[macro_use]
-pub mod cast;
 pub mod admin;
 pub mod builtin;
+pub mod cast;
 pub mod config;
 pub mod directives;
 pub mod loader;
