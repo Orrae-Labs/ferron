@@ -199,12 +199,17 @@ async fn send_request(
     {
         Ok(conn) => conn,
         Err(ClientError::ServiceUnavailable(err)) => {
-            respond_service_unavailable(http, &*err, backend_url);
+            respond_service_unavailable(http, &err, backend_url);
             return Ok(None);
         }
-        Err(ClientError::Other(err)) => {
-            return Err(PipelineError::custom(err.to_string()));
-        }
+        Err(
+            err @ (ClientError::InvalidUrl(_)
+            | ClientError::MissingHost
+            | ClientError::MissingPort
+            | ClientError::UnsupportedScheme
+            | ClientError::Connect(_)
+            | ClientError::Handshake(_)),
+        ) => return Err(PipelineError::custom(err.to_string())),
     };
 
     let conn = conn_item.inner().as_ref().ok_or_else(|| {
@@ -230,11 +235,7 @@ async fn send_request(
 }
 
 /// Logs and counts an unreachable backend and answers with a 503 error.
-fn respond_service_unavailable(
-    http: &mut HttpContext,
-    err: &(dyn std::error::Error + Send + Sync),
-    backend_url: &str,
-) {
+fn respond_service_unavailable(http: &mut HttpContext, err: &std::io::Error, backend_url: &str) {
     http.events.emit(Event::Log(LogEvent {
         level: ferron_observability::LogLevel::Error,
         message: format!("Service unavailable: {err}"),

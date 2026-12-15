@@ -15,10 +15,7 @@ use crate::{ConnpoolItem, ProxyBody};
 async fn fcgi_handshake<I>(
     io: I,
     keepalive: bool,
-) -> Result<
-    SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>,
-    Box<dyn std::error::Error + Send + Sync>,
->
+) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, std::io::Error>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
 {
@@ -36,16 +33,35 @@ where
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum ClientError {
-    ServiceUnavailable(Box<dyn std::error::Error + Send + Sync>),
-    Other(Box<dyn std::error::Error + Send + Sync>),
+    /// The backend refused the connection or could not be reached; answered with a 503.
+    ServiceUnavailable(std::io::Error),
+    InvalidUrl(http::uri::InvalidUri),
+    MissingHost,
+    MissingPort,
+    UnsupportedScheme,
+    Connect(std::io::Error),
+    Handshake(std::io::Error),
 }
 
-impl std::error::Error for ClientError {}
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ServiceUnavailable(err) | Self::Connect(err) | Self::Handshake(err) => Some(err),
+            Self::InvalidUrl(err) => Some(err),
+            Self::MissingHost | Self::MissingPort | Self::UnsupportedScheme => None,
+        }
+    }
+}
+
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ServiceUnavailable(err) => write!(f, "Service unavailable: {err}"),
-            Self::Other(err) => write!(f, "{err}"),
+            Self::InvalidUrl(err) => write!(f, "{err}"),
+            Self::MissingHost => f.write_str("The FastCGI URL doesn't include the host"),
+            Self::MissingPort => f.write_str("The FastCGI URL doesn't include the port"),
+            Self::UnsupportedScheme => f.write_str("Only TCP and Unix socket URLs are supported."),
+            Self::Connect(err) | Self::Handshake(err) => write!(f, "{err}"),
         }
     }
 }
@@ -59,26 +75,13 @@ async fn establish_connection(
     url: &str,
     keepalive: bool,
 ) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, ClientError> {
-    let backend_uri = url
-        .parse::<http::Uri>()
-        .map_err(|e| ClientError::Other(Box::new(e)))?;
+    let backend_uri = url.parse::<http::Uri>().map_err(ClientError::InvalidUrl)?;
     let scheme_str = backend_uri.scheme_str();
 
     let connect_result = match scheme_str {
         Some("tcp") => {
-            let Some(host) = backend_uri.host() else {
-                return Err(ClientError::Other(
-                    anyhow::anyhow!("The FastCGI URL doesn't include the host")
-                        .into_boxed_dyn_error(),
-                ));
-            };
-
-            let Some(port) = backend_uri.port_u16() else {
-                return Err(ClientError::Other(
-                    anyhow::anyhow!("The FastCGI URL doesn't include the port")
-                        .into_boxed_dyn_error(),
-                ));
-            };
+            let host = backend_uri.host().ok_or(ClientError::MissingHost)?;
+            let port = backend_uri.port_u16().ok_or(ClientError::MissingPort)?;
 
             let addr = format!("{host}:{port}");
 
@@ -88,25 +91,20 @@ async fn establish_connection(
             let path = backend_uri.path();
             ConnectedSocket::connect_unix(path).await
         }
-        _ => {
-            return Err(ClientError::Other(
-                anyhow::anyhow!("Only TCP and Unix socket URLs are supported.")
-                    .into_boxed_dyn_error(),
-            ));
-        }
+        _ => return Err(ClientError::UnsupportedScheme),
     };
 
     let connected_socket = match connect_result {
         Ok(socket) => socket,
         Err(err) if is_service_unavailable(&err) => {
-            return Err(ClientError::ServiceUnavailable(Box::new(err)));
+            return Err(ClientError::ServiceUnavailable(err));
         }
-        Err(err) => return Err(ClientError::Other(Box::new(err))),
+        Err(err) => return Err(ClientError::Connect(err)),
     };
 
     fcgi_handshake(connected_socket, keepalive)
         .await
-        .map_err(ClientError::Other)
+        .map_err(ClientError::Handshake)
 }
 
 /// Returns whether a connect error means the backend is down, which is answered with a 503.
@@ -215,5 +213,34 @@ impl Clone for FcgiClient {
             global_limit: self.global_limit,
             local_limits: self.local_limits.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientError;
+
+    #[test]
+    fn url_errors_keep_their_messages() {
+        assert_eq!(
+            ClientError::MissingHost.to_string(),
+            "The FastCGI URL doesn't include the host"
+        );
+        assert_eq!(
+            ClientError::MissingPort.to_string(),
+            "The FastCGI URL doesn't include the port"
+        );
+        assert_eq!(
+            ClientError::UnsupportedScheme.to_string(),
+            "Only TCP and Unix socket URLs are supported."
+        );
+    }
+
+    #[test]
+    fn io_errors_show_only_the_io_message() {
+        let connect = ClientError::Connect(std::io::Error::other("connect failed"));
+        assert_eq!(connect.to_string(), "connect failed");
+        let handshake = ClientError::Handshake(std::io::Error::other("handshake failed"));
+        assert_eq!(handshake.to_string(), "handshake failed");
     }
 }
