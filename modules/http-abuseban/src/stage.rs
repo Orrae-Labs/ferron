@@ -546,6 +546,14 @@ mod tests {
             !is_banned(&registry, addr.ip(), &config),
             "should not be banned for non-matching status codes"
         );
+
+        // Control: the same stage, client and threshold ban on a matching
+        // status code, so the refusal above comes from the status filter.
+        ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
+        for _ in 0..2 {
+            stage.run_inverse(&mut ctx).await.unwrap();
+        }
+        assert!(is_banned(&registry, addr.ip(), &config));
     }
 
     /// Test sink that records every event for assertions.
