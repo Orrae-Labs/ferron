@@ -153,38 +153,114 @@ pub fn init() {
 /// Argument parsing exits on its own first: with status 2
 /// after a usage error, and with status 0 after `--help` or `--version`.
 pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) -> ! {
-    if let Err(e) = main_inner(loaders) {
-        if e.downcast_ref::<ValidationReported>().is_some() {
-            // The JSON result on stdout already describes the failure.
-            std::process::exit(1);
+    match main_inner(loaders) {
+        Ok(()) => std::process::exit(0),
+        Err(EntrypointError::ValidationReported) => std::process::exit(1),
+        Err(
+            error @ (EntrypointError::AdapterNotDetermined
+            | EntrypointError::AdapterNotFound
+            | EntrypointError::Failed(_)),
+        ) => {
+            report_failure(&error);
+            std::process::exit(1)
         }
-        if !ferron_core::logging::is_init() {
-            // On failure the `eprintln!` fallback below reports the error.
-            let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Error);
+        #[cfg(unix)]
+        Err(error @ EntrypointError::DaemonAlreadyRunning { .. }) => {
+            report_failure(&error);
+            std::process::exit(1)
         }
-        if ferron_core::logging::is_init() {
-            ferron_core::log_error!("{}", e);
-        } else {
-            eprintln!("Error: {e}");
+        #[cfg(windows)]
+        Err(error @ EntrypointError::ServiceAlreadyStarting) => {
+            report_failure(&error);
+            std::process::exit(1)
         }
-        std::process::exit(1);
     }
-    std::process::exit(0);
 }
 
-/// A configuration validation failure already reported as JSON on stdout.
+fn report_failure(error: &EntrypointError) {
+    if !ferron_core::logging::is_init() {
+        // On failure the `eprintln!` fallback below reports the error.
+        let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Error);
+    }
+    if ferron_core::logging::is_init() {
+        ferron_core::log_error!("{}", error);
+    } else {
+        eprintln!("Error: {error}");
+    }
+}
+
+/// Why a command failed.
 #[derive(Debug)]
-struct ValidationReported;
+enum EntrypointError {
+    /// The validation result, printed as JSON on stdout, already describes
+    /// the failure.
+    ValidationReported,
+    /// `--pid-file` names a file that holds the PID of a running process.
+    #[cfg(unix)]
+    DaemonAlreadyRunning { pid_file: String },
+    /// No `--config-adapter` was given and no adapter claims the
+    /// configuration file's extension.
+    AdapterNotDetermined,
+    /// The adapter named by `--config-adapter` is not registered.
+    AdapterNotFound,
+    /// `run_service` was called again while an earlier launch is pending.
+    #[cfg(windows)]
+    ServiceAlreadyStarting,
+    /// Any other failure; its message is the wrapped error's message.
+    Failed(Box<dyn std::error::Error>),
+}
 
-impl std::fmt::Display for ValidationReported {
+impl std::fmt::Display for EntrypointError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("configuration validation failed")
+        match self {
+            Self::ValidationReported => f.write_str("configuration validation failed"),
+            #[cfg(unix)]
+            Self::DaemonAlreadyRunning { pid_file } => {
+                write!(f, "Daemon is already running (PID file exists: {pid_file})")
+            }
+            Self::AdapterNotDetermined => f.write_str(
+                "Configuration adapter not specified and could not be determined from file extension",
+            ),
+            Self::AdapterNotFound => f.write_str("Configuration adapter not found"),
+            #[cfg(windows)]
+            Self::ServiceAlreadyStarting => f.write_str("Windows service is already starting"),
+            Self::Failed(error) => std::fmt::Display::fmt(error, f),
+        }
     }
 }
 
-impl std::error::Error for ValidationReported {}
+impl std::error::Error for EntrypointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ValidationReported | Self::AdapterNotDetermined | Self::AdapterNotFound => None,
+            #[cfg(unix)]
+            Self::DaemonAlreadyRunning { .. } => None,
+            #[cfg(windows)]
+            Self::ServiceAlreadyStarting => None,
+            Self::Failed(error) => error.source(),
+        }
+    }
+}
 
-fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::error::Error>> {
+impl From<Box<dyn std::error::Error>> for EntrypointError {
+    fn from(error: Box<dyn std::error::Error>) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<anyhow::Error> for EntrypointError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<serde_json::Error> for EntrypointError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError> {
     let cli = Cli::parse();
 
     match cli.command {
@@ -238,7 +314,7 @@ fn run_daemon(
     verbose: bool,
     pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), EntrypointError> {
     use ferron_core::log_info;
     use ferron_core::logging::LogLevel;
 
@@ -264,7 +340,9 @@ fn run_daemon(
     if let Some(pid_path) = pid_file
         && daemon::check_pid_file(pid_path)?
     {
-        return Err(format!("Daemon is already running (PID file exists: {pid_path})").into());
+        return Err(EntrypointError::DaemonAlreadyRunning {
+            pid_file: pid_path.to_owned(),
+        });
     }
 
     log_info!("Daemonizing process...");
@@ -370,7 +448,7 @@ struct ResolvedAdapter {
 fn resolve_config_adapter(
     config: &ConfigSource,
     registry: &mut ConfigAdapterRegistry,
-) -> Result<ResolvedAdapter, Box<dyn std::error::Error>> {
+) -> Result<ResolvedAdapter, EntrypointError> {
     let path = config.path.as_deref().unwrap_or("./ferron.conf");
 
     let adapter_name = config.adapter.as_deref().or_else(|| {
@@ -387,15 +465,11 @@ fn resolve_config_adapter(
         params.insert("file".to_string(), path.to_owned());
     }
 
-    let adapter_name = adapter_name.ok_or_else(|| {
-        anyhow::anyhow!(
-            "Configuration adapter not specified and could not be determined from file extension"
-        )
-    })?;
+    let adapter_name = adapter_name.ok_or(EntrypointError::AdapterNotDetermined)?;
 
     let adapter = registry
         .remove(adapter_name)
-        .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
+        .ok_or(EntrypointError::AdapterNotFound)?;
 
     Ok(ResolvedAdapter { adapter, params })
 }
@@ -409,7 +483,7 @@ struct ConfigLoadResult {
 fn load_config_adapters(
     config: &ConfigSource,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<ConfigLoadResult, Box<dyn std::error::Error>> {
+) -> Result<ConfigLoadResult, EntrypointError> {
     let mut config_registry = ConfigAdapterRegistry::new();
     for loader in &mut loaders {
         loader.register_configuration_adapters(&mut config_registry);
@@ -584,7 +658,7 @@ pub(crate) fn run(
     config: &ConfigSource,
     verbose: bool,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), EntrypointError> {
     let log_level = if verbose {
         LogLevel::Debug
     } else {
@@ -663,7 +737,7 @@ fn check_configuration(
     loaders: Vec<Box<dyn ModuleLoader>>,
     check: Check,
     json: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), EntrypointError> {
     let report = if json {
         Report::Json
     } else {
@@ -682,7 +756,7 @@ fn validate(
     loaders: Vec<Box<dyn ModuleLoader>>,
     check: Check,
     report: Report,
-) -> Result<Vec<Box<dyn ModuleLoader>>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Box<dyn ModuleLoader>>, EntrypointError> {
     let ConfigLoadResult {
         mut loaders,
         config_adapter,
@@ -721,7 +795,7 @@ fn validate(
                             )
                         )?
                     );
-                    return Err(ValidationReported.into());
+                    return Err(EntrypointError::ValidationReported);
                 }
             },
             Report::Log(_) => {
@@ -752,7 +826,7 @@ fn validate(
                 ))?
             );
             if !validation_result.valid {
-                return Err(ValidationReported.into());
+                return Err(EntrypointError::ValidationReported);
             }
         }
         Report::Log(clean_result) => print_validation_result(validation_result, clean_result)?,
@@ -764,7 +838,7 @@ fn validate(
 fn adapt(
     config: &ConfigSource,
     loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), EntrypointError> {
     let ConfigLoadResult {
         config_adapter,
         config_adapter_params,
@@ -1111,10 +1185,33 @@ mod tests {
         else {
             panic!("an unclaimed extension resolved to an adapter");
         };
+        std::assert_matches!(error, EntrypointError::AdapterNotDetermined);
         assert_eq!(
             error.to_string(),
             "Configuration adapter not specified and could not be determined from file extension"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_already_running_names_the_pid_file() {
+        let error = EntrypointError::DaemonAlreadyRunning {
+            pid_file: "/run/ferron.pid".to_string(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "Daemon is already running (PID file exists: /run/ferron.pid)"
+        );
+    }
+
+    #[test]
+    fn wrapped_failure_prints_its_message_once_in_the_chain() {
+        let inner = anyhow::anyhow!("cause").context("outer");
+        let error = EntrypointError::from(inner);
+        assert_eq!(error.to_string(), "outer");
+        let source = std::error::Error::source(&error).unwrap();
+        assert_eq!(source.to_string(), "cause");
+        assert!(source.source().is_none());
     }
 
     #[test]
@@ -1126,6 +1223,7 @@ mod tests {
         ) else {
             panic!("an unregistered adapter name resolved to an adapter");
         };
+        std::assert_matches!(error, EntrypointError::AdapterNotFound);
         assert_eq!(error.to_string(), "Configuration adapter not found");
     }
 }

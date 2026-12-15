@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::EntrypointError;
 use crate::cli::ConfigSource;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::logging::LogLevel;
@@ -42,7 +43,7 @@ pub(crate) fn run_service(
     config: ConfigSource,
     verbose: bool,
     loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), EntrypointError> {
     let log_level = if verbose {
         LogLevel::Debug
     } else {
@@ -57,7 +58,7 @@ pub(crate) fn run_service(
     {
         let mut launch = LAUNCH.lock();
         if launch.is_some() {
-            return Err(anyhow::anyhow!("Windows service is already starting").into());
+            return Err(EntrypointError::ServiceAlreadyStarting);
         }
         *launch = Some(ServiceLaunch {
             config,
@@ -68,7 +69,8 @@ pub(crate) fn run_service(
 
     define_windows_service!(ffi_service_entry, service_main);
 
-    service_dispatcher::start(SERVICE_NAME, ffi_service_entry)?;
+    service_dispatcher::start(SERVICE_NAME, ffi_service_entry)
+        .map_err(|error| EntrypointError::Failed(Box::new(error)))?;
 
     Ok(())
 }
