@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::config::adapter::{
     ConfigurationAdapter, ConfigurationAdapterError, ConfigurationMetadata,
 };
-use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::loader::ModuleLoader;
 use notify::RecursiveMode;
-use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult};
+use notify_debouncer_full::{DebounceEventResult, new_debouncer_opt};
 use tokio::sync::mpsc;
 
 struct JsonConfigurationAdapter;
