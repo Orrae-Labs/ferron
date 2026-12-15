@@ -12,18 +12,18 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::config::Variables;
+use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
-use ferron_http::span::HttpContextSpanExt;
 use ferron_http::HttpContext;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferron_http::span::HttpContextSpanExt;
 use ferron_observability::TraceAttributeValue;
 
-use crate::config::{parse_log_field_rules, parse_set_var_rules, LogFieldSource};
+use crate::config::{LogFieldSource, parse_log_field_rules, parse_set_var_rules};
 use crate::validator::VariablesValidator;
 
 /// Module loader for the HTTP variables module.

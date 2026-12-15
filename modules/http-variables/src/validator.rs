@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
@@ -62,13 +62,13 @@ impl VariablesValidator {
             }
         }
 
-        if let ServerConfigurationValue::String(pattern, span) = regex {
-            if let Err(e) = regex::Regex::new(pattern) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `set_var` — failed to compile regular expression: {e}"
-                ))
-                .with_span(span.clone()));
-            }
+        if let ServerConfigurationValue::String(pattern, span) = regex
+            && let Err(e) = regex::Regex::new(pattern)
+        {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `set_var` — failed to compile regular expression: {e}"
+            ))
+            .with_span(span.clone()));
         }
 
         if let Some(children) = &entry.children {

@@ -143,22 +143,21 @@ fn parse_set_var_block(
     case_insensitive: &mut bool,
     negate: &mut bool,
 ) {
-    if let Some(entries) = block.directives.get("value") {
-        if let Some(entry) = entries.first() {
-            if let Some(v) = entry.args.first().and_then(|v| v.as_str()) {
-                *value = v.to_string();
-            }
-        }
+    if let Some(entries) = block.directives.get("value")
+        && let Some(entry) = entries.first()
+        && let Some(v) = entry.args.first().and_then(|v| v.as_str())
+    {
+        *value = v.to_string();
     }
-    if let Some(entries) = block.directives.get("case_insensitive") {
-        if let Some(entry) = entries.first() {
-            *case_insensitive = entry.get_flag();
-        }
+    if let Some(entries) = block.directives.get("case_insensitive")
+        && let Some(entry) = entries.first()
+    {
+        *case_insensitive = entry.get_flag();
     }
-    if let Some(entries) = block.directives.get("negate") {
-        if let Some(entry) = entries.first() {
-            *negate = entry.get_flag();
-        }
+    if let Some(entries) = block.directives.get("negate")
+        && let Some(entry) = entries.first()
+    {
+        *negate = entry.get_flag();
     }
 }
 
