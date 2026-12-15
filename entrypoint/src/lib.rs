@@ -21,18 +21,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use clap::Parser;
+use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::config::adapter::ConfigurationAdapter;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::validator::{
     ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
     ConfigurationValidatorDiagnosticKind,
 };
-use ferron_core::config::ServerConfigurationSpan;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::logging::LogLevel;
 use ferron_core::registry::{Registry, RegistryBuilder};
 use ferron_core::runtime::{Runtime, RuntimeSettings};
-use ferron_core::shutdown::{ReloadState, RELOAD_STATE, RELOAD_TOKEN, SHUTDOWN_TOKEN};
+use ferron_core::shutdown::{RELOAD_STATE, RELOAD_TOKEN, ReloadState, SHUTDOWN_TOKEN};
 use ferron_core::{log_debug, log_info, log_warn};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -44,7 +44,7 @@ use tikv_jemallocator::Jemalloc;
 
 #[cfg(windows)]
 use crate::cli::WinServiceCommands;
-use crate::cli::{parse_config_params, Cli, Commands};
+use crate::cli::{Cli, Commands, parse_config_params};
 use crate::panic::install_panic_hook;
 
 /// A configuration validator registered by a module loader.
@@ -320,10 +320,10 @@ fn run_daemon(
     log_info!("Configuration validation successful");
 
     // Check if an existing daemon is already running (if PID file is specified)
-    if let Some(pid_path) = pid_file {
-        if daemon::check_pid_file(pid_path)? {
-            return Err(format!("Daemon is already running (PID file exists: {pid_path})").into());
-        }
+    if let Some(pid_path) = pid_file
+        && daemon::check_pid_file(pid_path)?
+    {
+        return Err(format!("Daemon is already running (PID file exists: {pid_path})").into());
     }
 
     // Daemonize the process
@@ -440,16 +440,15 @@ fn load_config_adapters(
     let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
     // Determine configuration adapter based on file extension if not specified
-    if adapter_name.is_none() {
-        if let Some(ext) = std::path::Path::new(&path)
+    if adapter_name.is_none()
+        && let Some(ext) = std::path::Path::new(&path)
             .extension()
             .and_then(|s| s.to_str())
-        {
-            for (name, adapter) in &config_registry {
-                if adapter.file_extension().iter().any(|e| e == &ext) {
-                    adapter_name = Some(name.to_string());
-                    break;
-                }
+    {
+        for (name, adapter) in &config_registry {
+            if adapter.file_extension().iter().any(|e| e == &ext) {
+                adapter_name = Some(name.to_string());
+                break;
             }
         }
     }
@@ -698,16 +697,15 @@ pub(crate) fn run(
     let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
     // Determine configuration adapter based on file extension if not specified
-    if config_adapter_name.is_none() {
-        if let Some(ext) = std::path::Path::new(&path)
+    if config_adapter_name.is_none()
+        && let Some(ext) = std::path::Path::new(&path)
             .extension()
             .and_then(|s| s.to_str())
-        {
-            for (name, adapter) in &config_registry {
-                if adapter.file_extension().iter().any(|e| e == &ext) {
-                    config_adapter_name = Some(name);
-                    break;
-                }
+    {
+        for (name, adapter) in &config_registry {
+            if adapter.file_extension().iter().any(|e| e == &ext) {
+                config_adapter_name = Some(name);
+                break;
             }
         }
     }
@@ -766,7 +764,7 @@ fn validate(
     let (config, _, _) = {
         let result = config_adapter.adapt(&config_adapter_params);
         if json {
-            let resultv = match result {
+            match result {
                 Ok(resultv) => resultv,
                 Err(e) => {
                     let validation_result = ConfigurationValidationResult {
@@ -788,8 +786,7 @@ fn validate(
                     );
                     return Err(ValidationReported.into());
                 }
-            };
-            resultv
+            }
         } else {
             result.map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?
         }
@@ -953,10 +950,8 @@ fn load_modules(
 
                 (runtime, watcher)
             }
-            Err(e) => {
-                if let (Some(runtime), Some(watcher)) =
-                    (runtime.as_mut(), watcher.borrow_mut().take())
-                {
+            Err(e) => match (runtime.as_mut(), watcher.borrow_mut().take()) {
+                (Some(runtime), Some(watcher)) => {
                     {
                         let mut reload_metrics =
                             ferron_core::admin::ADMIN_METRICS.reload_metrics.write();
@@ -966,10 +961,11 @@ fn load_modules(
                     reload_state.1.set_state(Some(e.to_string()));
 
                     (runtime, watcher)
-                } else {
+                }
+                _ => {
                     return Err(e);
                 }
-            }
+            },
         };
 
         // Run the runtime (check for shutdown/reload signal)

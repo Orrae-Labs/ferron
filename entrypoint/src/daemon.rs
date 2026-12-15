@@ -111,7 +111,7 @@ fn fork_process() -> Result<nix::unistd::ForkResult> {
 
 /// Close standard file descriptors and redirect them to /dev/null
 fn close_standard_fds() -> Result<()> {
-    use nix::fcntl::{open, OFlag};
+    use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
     use nix::unistd::{dup2_stderr, dup2_stdin, dup2_stdout};
 
