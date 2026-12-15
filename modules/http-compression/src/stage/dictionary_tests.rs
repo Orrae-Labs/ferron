@@ -21,7 +21,7 @@ use http::header::{self, HeaderName, HeaderValue};
 use http_body_util::{BodyExt as _, Full};
 
 use super::{DictionaryServingStage, DynamicCompressionStage};
-use crate::dictionary::{DictionaryTable, DIRECTIVE};
+use crate::dictionary::{DIRECTIVE, DictionaryTable};
 
 const TEMPLATE: &[u8] = b"<!doctype html><html><head><title>Articles</title>\
     <link rel=stylesheet href=/site.css></head><body><header>Site</header><main>";

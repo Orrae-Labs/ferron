@@ -10,8 +10,8 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirective
 use ferron_core::pipeline::Stage as _;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::CompositeEventSink;
-use http::header::{self, HeaderName, HeaderValue};
 use http::StatusCode;
+use http::header::{self, HeaderName, HeaderValue};
 use http_body_util::{BodyExt as _, Full};
 
 use super::DynamicCompressionStage;

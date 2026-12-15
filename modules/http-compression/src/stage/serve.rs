@@ -5,7 +5,7 @@ use ferron_core::registry::StageConstraint;
 use ferron_http::{HttpContext, HttpResponse};
 
 use super::negotiation::{dictionary_response, request_path};
-use crate::dictionary::{SharedDictionaries, DIRECTIVE};
+use crate::dictionary::{DIRECTIVE, SharedDictionaries};
 
 /// Answers a `GET` or `HEAD` over HTTPS for a dictionary's URL.
 ///

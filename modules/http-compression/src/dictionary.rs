@@ -147,9 +147,10 @@ impl<'config> DictionarySource<'config> {
     /// The entry's arguments when it has exactly two plain strings.
     pub(crate) fn of_entry(entry: &'config ServerConfigurationDirectiveEntry) -> Option<Self> {
         match entry.args.as_slice() {
-            [ServerConfigurationValue::String(file, _), ServerConfigurationValue::String(pattern, _)] => {
-                Some(Self { file, pattern })
-            }
+            [
+                ServerConfigurationValue::String(file, _),
+                ServerConfigurationValue::String(pattern, _),
+            ] => Some(Self { file, pattern }),
             _ => None,
         }
     }

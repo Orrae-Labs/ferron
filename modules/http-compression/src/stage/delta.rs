@@ -11,7 +11,7 @@ use std::io::{self, Write as _};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use ferron_compression_dictionary::{brotli_window_log, zstd_window_log, DictionaryCoding};
+use ferron_compression_dictionary::{DictionaryCoding, brotli_window_log, zstd_window_log};
 use futures_channel::mpsc;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::combinators::UnsyncBoxBody;

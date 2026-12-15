@@ -7,7 +7,7 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ferron_core::validate_directive;
 
-use crate::dictionary::{open_dictionary, open_file, DictionarySource, LoadError, DIRECTIVE};
+use crate::dictionary::{DIRECTIVE, DictionarySource, LoadError, open_dictionary, open_file};
 
 #[expect(
     clippy::redundant_pub_crate,

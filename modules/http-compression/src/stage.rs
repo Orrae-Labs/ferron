@@ -11,15 +11,15 @@ mod serve;
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
+use async_compression::Level;
 use async_compression::brotli::EncoderParams;
 use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncoder, ZstdEncoder};
 use async_compression::zstd::CParameter;
-use async_compression::Level;
 use bytes::Bytes;
 use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::cache_control::CacheControl;
 use ferron_http::entity_tag::{self, EntityTag, EntityTagCondition};
 use ferron_http::field_list;
@@ -40,7 +40,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 pub(super) use self::serve::DictionaryServingStage;
 
 use self::negotiation::{
-    find_by_url, request_path, Delta, DeltaDecision, DeltaSkip, DictionaryRequest,
+    Delta, DeltaDecision, DeltaSkip, DictionaryRequest, find_by_url, request_path,
 };
 use crate::dictionary::SharedDictionaries;
 
@@ -801,10 +801,10 @@ fn determine_compression(accept_encoding: Option<&str>) -> Compression {
 
     for enc in parse_q_value_header_grouped(accept_encoding) {
         for penc in PREFERRED_CONTENT_ENCODING {
-            if enc.contains(*penc) {
-                if let Some(compression) = Compression::from_header_value(penc) {
-                    return compression;
-                }
+            if enc.contains(*penc)
+                && let Some(compression) = Compression::from_header_value(penc)
+            {
+                return compression;
             }
         }
     }
@@ -862,7 +862,7 @@ fn compress_body(
 }
 
 macro_rules! compress {
-    ($fn_name:ident, $compression:expr) => {
+    ($fn_name:ident, $compression:expr_2021) => {
         fn $fn_name(
             body: UnsyncBoxBody<Bytes, std::io::Error>,
         ) -> UnsyncBoxBody<Bytes, std::io::Error> {

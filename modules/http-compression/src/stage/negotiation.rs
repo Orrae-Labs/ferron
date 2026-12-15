@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use ferron_compression_dictionary::{
-    read_offer, DictionaryCoding, OfferRefusal, UncheckedOffer, USE_AS_DICTIONARY,
+    DictionaryCoding, OfferRefusal, USE_AS_DICTIONARY, UncheckedOffer, read_offer,
 };
 use http::header::{self, HeaderMap, HeaderValue};
 use http::{Method, Response, StatusCode};
