@@ -50,7 +50,6 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
             &mut loaded_files,
         )?;
 
-        // Compute content hash from all loaded files (main + includes)
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         let mut latest_mtime = SystemTime::UNIX_EPOCH;
         for file_path in &loaded_files {

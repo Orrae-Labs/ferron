@@ -374,7 +374,6 @@ impl<'a> HostCollector<'a> {
     }
 }
 
-/// Groups merged host blocks by protocol, then by port.
 fn group_hosts_by_port(
     hosts: BTreeMap<HostMergeKey, MergedBlock>,
 ) -> BTreeMap<String, Vec<ServerConfigurationPort>> {
