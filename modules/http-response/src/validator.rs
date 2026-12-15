@@ -6,7 +6,6 @@ use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 
-#[inline]
 fn validate_ip_directive(
     config: &ServerConfigurationBlock,
     used_directives: &mut std::collections::HashSet<String>,

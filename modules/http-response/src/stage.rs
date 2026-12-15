@@ -331,7 +331,6 @@ impl Stage<HttpContext> for HttpResponseStage {
             || c.has_directive("status")
     }
 
-    #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         if !Self::evaluate_abort(ctx) {
             return Ok(false);
