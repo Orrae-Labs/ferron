@@ -283,21 +283,7 @@ impl<C> Pipeline<C> {
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
     )]
     pub async fn execute(&self, ctx: &mut C) -> Result<(), PipelineError> {
-        let mut executed_stages = Vec::with_capacity(self.stages.len());
-        for stage in &self.stages {
-            executed_stages.push(stage);
-            match stage.run(ctx).await {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => return Err(e),
-            }
-        }
-
-        // Execute inverse operations in reverse order, stopping on error
-        for stage in executed_stages.iter().rev() {
-            stage.run_inverse(ctx).await?;
-        }
-        Ok(())
+        self.execute_with_hooks(ctx, &mut NoHooks).await
     }
 
     /// Execute stages without running inverse operations, returning the executed stages.
@@ -317,16 +303,8 @@ impl<C> Pipeline<C> {
         &'a self,
         ctx: &mut C,
     ) -> Result<Vec<&'a Arc<dyn Stage<C>>>, PipelineError> {
-        let mut executed_stages = Vec::with_capacity(self.stages.len());
-        for stage in &self.stages {
-            executed_stages.push(stage);
-            match stage.run(ctx).await {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(executed_stages)
+        self.execute_without_inverse_with_hooks(ctx, &mut NoHooks)
+            .await
     }
 
     /// Execute inverse (cleanup) operations for the given stages in reverse order.
@@ -346,10 +324,8 @@ impl<C> Pipeline<C> {
         ctx: &mut C,
         executed_stages: Vec<&'a Arc<dyn Stage<C>>>,
     ) -> Result<(), PipelineError> {
-        for stage in executed_stages.iter().rev() {
-            stage.run_inverse(ctx).await?;
-        }
-        Ok(())
+        self.execute_inverse_with_hooks(ctx, executed_stages, &mut NoHooks)
+            .await
     }
 
     /// Execute inverse operations for the given stages with per-stage hooks.
@@ -403,29 +379,9 @@ impl<C> Pipeline<C> {
         ctx: &mut C,
         hooks: &mut H,
     ) -> Result<(), PipelineError> {
-        let mut executed_stages = Vec::with_capacity(self.stages.len());
-        for stage in &self.stages {
-            hooks.before_stage(stage.as_ref()).await;
-            let result = stage.run(ctx).await;
-            hooks.after_stage(stage.as_ref(), &result, ctx).await;
-            executed_stages.push(stage);
-            match result {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => return Err(e),
-            }
-        }
-
-        // Execute inverse operations in reverse order, stopping on error
-        for stage in executed_stages.iter().rev() {
-            hooks.before_stage_inverse(stage.as_ref()).await;
-            let result = stage.run_inverse(ctx).await;
-            hooks
-                .after_stage_inverse(stage.as_ref(), &result, ctx)
-                .await;
-            result?;
-        }
-        Ok(())
+        let executed_stages = self.execute_without_inverse_with_hooks(ctx, hooks).await?;
+        self.execute_inverse_with_hooks(ctx, executed_stages, hooks)
+            .await
     }
 
     /// Execute stages without running inverse operations, with per-stage hooks.
@@ -455,9 +411,150 @@ impl<C> Pipeline<C> {
             match result {
                 Ok(true) => {}
                 Ok(false) => break,
+                // FIXME: the Stage::run and Stage::run_inverse docs promise
+                // that stages which already ran are cleaned up after an
+                // error, but this returns without running any run_inverse.
                 Err(e) => return Err(e),
             }
         }
         Ok(executed_stages)
+    }
+}
+
+/// Hooks that do nothing, for the pipeline entry points that take no hooks.
+struct NoHooks;
+
+impl<C> StageHooks<C> for NoHooks {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RecordingStage {
+        name: &'static str,
+        continues: bool,
+    }
+
+    #[async_trait(?Send)]
+    impl Stage<Vec<String>> for RecordingStage {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        async fn run(&self, ctx: &mut Vec<String>) -> Result<bool, PipelineError> {
+            ctx.push(format!("run {}", self.name));
+            Ok(self.continues)
+        }
+
+        async fn run_inverse(&self, ctx: &mut Vec<String>) -> Result<(), PipelineError> {
+            ctx.push(format!("inverse {}", self.name));
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingHooks {
+        calls: Vec<String>,
+    }
+
+    impl StageHooks<Vec<String>> for RecordingHooks {
+        async fn before_stage(&mut self, stage: &dyn Stage<Vec<String>>) {
+            self.calls.push(format!("before {}", stage.name()));
+        }
+
+        async fn after_stage(
+            &mut self,
+            stage: &dyn Stage<Vec<String>>,
+            _result: &Result<bool, PipelineError>,
+            _ctx: &mut Vec<String>,
+        ) {
+            self.calls.push(format!("after {}", stage.name()));
+        }
+
+        async fn before_stage_inverse(&mut self, stage: &dyn Stage<Vec<String>>) {
+            self.calls.push(format!("before inverse {}", stage.name()));
+        }
+
+        async fn after_stage_inverse(
+            &mut self,
+            stage: &dyn Stage<Vec<String>>,
+            _result: &Result<(), PipelineError>,
+            _ctx: &mut Vec<String>,
+        ) {
+            self.calls.push(format!("after inverse {}", stage.name()));
+        }
+    }
+
+    fn stopping_pipeline() -> Pipeline<Vec<String>> {
+        Pipeline::new()
+            .add_stage(Arc::new(RecordingStage {
+                name: "a",
+                continues: true,
+            }))
+            .add_stage(Arc::new(RecordingStage {
+                name: "b",
+                continues: false,
+            }))
+            .add_stage(Arc::new(RecordingStage {
+                name: "c",
+                continues: true,
+            }))
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    // Requirement: stages run in order until one returns Ok(false); then
+    // run_inverse runs for every stage that ran, in reverse order.
+    const STOPPED_AT_B: [&str; 4] = ["run a", "run b", "inverse b", "inverse a"];
+
+    #[test]
+    fn execute_stops_at_false_and_unwinds_in_reverse() {
+        let pipeline = stopping_pipeline();
+        let mut ctx = Vec::new();
+        assert_eq!(block_on(pipeline.execute(&mut ctx)), Ok(()));
+        assert_eq!(ctx, STOPPED_AT_B);
+    }
+
+    #[test]
+    fn execute_with_hooks_wraps_each_call_in_its_hooks() {
+        let pipeline = stopping_pipeline();
+        let mut ctx = Vec::new();
+        let mut hooks = RecordingHooks::default();
+        assert_eq!(
+            block_on(pipeline.execute_with_hooks(&mut ctx, &mut hooks)),
+            Ok(())
+        );
+        assert_eq!(ctx, STOPPED_AT_B);
+        assert_eq!(
+            hooks.calls,
+            [
+                "before a",
+                "after a",
+                "before b",
+                "after b",
+                "before inverse b",
+                "after inverse b",
+                "before inverse a",
+                "after inverse a",
+            ]
+        );
+    }
+
+    #[test]
+    fn split_execution_matches_execute() {
+        let pipeline = stopping_pipeline();
+        let mut ctx = Vec::new();
+        let executed = block_on(pipeline.execute_without_inverse(&mut ctx)).unwrap();
+        assert_eq!(ctx, ["run a", "run b"]);
+        assert_eq!(
+            block_on(pipeline.execute_inverse(&mut ctx, executed)),
+            Ok(())
+        );
+        assert_eq!(ctx, STOPPED_AT_B);
     }
 }
