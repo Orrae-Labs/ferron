@@ -1,7 +1,7 @@
+use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{
     ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
 };
-use ferron_core::config::ServerConfigurationValue;
 use ferron_core::{validate_directive, validate_nested};
 
 /// Characters that are not allowed in a `StatsD` metric name or prefix.
@@ -46,26 +46,24 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
             }
         }
 
-        if let Some(port_value) = config.get_value("port") {
-            if let Some(port) = port_value.as_number() {
-                if !(1..=65535).contains(&port) {
-                    validator_ctx
-                        .diagnostics
-                        .push(validator_ctx.create_diagnostic(
-                            ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                            format!(
-                                "Invalid `port` value: must be between 1 and 65535, got {port}"
-                            ),
-                            value_span(port_value),
-                        ));
-                }
-            }
+        if let Some(port_value) = config.get_value("port")
+            && let Some(port) = port_value.as_number()
+            && !(1..=65535).contains(&port)
+        {
+            validator_ctx
+                .diagnostics
+                .push(validator_ctx.create_diagnostic(
+                    ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                    format!("Invalid `port` value: must be between 1 and 65535, got {port}"),
+                    value_span(port_value),
+                ));
         }
 
-        if let Some(prefix_value) = config.get_value("prefix") {
-            if let Some(prefix) = prefix_value.as_str() {
-                if let Some(bad) = prefix.chars().find(|c| INVALID_NAME_CHARS.contains(c)) {
-                    validator_ctx
+        if let Some(prefix_value) = config.get_value("prefix")
+            && let Some(prefix) = prefix_value.as_str()
+            && let Some(bad) = prefix.chars().find(|c| INVALID_NAME_CHARS.contains(c))
+        {
+            validator_ctx
                         .diagnostics
                         .push(validator_ctx.create_diagnostic(
                             ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
@@ -74,8 +72,6 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
                             ),
                             value_span(prefix_value),
                         ));
-                }
-            }
         }
 
         Ok(())

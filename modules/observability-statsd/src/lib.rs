@@ -14,10 +14,10 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
 use ferron_core::shutdown::RELOAD_TOKEN;
-use ferron_core::{config_validator_scoped_key, Module};
+use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
-    config_uses_provider, try_send_event, ConfiguredEvent, InitAccessEvent, SharedEventChannel,
+    ConfiguredEvent, InitAccessEvent, SharedEventChannel, config_uses_provider, try_send_event,
 };
 use ferron_observability::{
     Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
@@ -238,15 +238,15 @@ fn format_metric_datagram(
 
     let mut datagram = format!("{name}:{value}|{type_suffix}");
 
-    if config.datadog {
-        if let Some(tags) = format_tags(
+    if config.datadog
+        && let Some(tags) = format_tags(
             event,
             control_plane_metadata,
             &config.baggage_promotions,
             tracker,
-        ) {
-            datagram.push_str(&tags);
-        }
+        )
+    {
+        datagram.push_str(&tags);
     }
 
     Some(datagram)
@@ -771,13 +771,15 @@ mod tests {
             None,
             vec![],
         );
-        assert!(format_metric_datagram(
-            &nan,
-            &config(None, false),
-            None,
-            &mut DistinctValueTracker::new()
-        )
-        .is_none());
+        assert!(
+            format_metric_datagram(
+                &nan,
+                &config(None, false),
+                None,
+                &mut DistinctValueTracker::new()
+            )
+            .is_none()
+        );
 
         let inf = metric(
             "ferron.test.gauge",
@@ -786,13 +788,15 @@ mod tests {
             None,
             vec![],
         );
-        assert!(format_metric_datagram(
-            &inf,
-            &config(None, false),
-            None,
-            &mut DistinctValueTracker::new()
-        )
-        .is_none());
+        assert!(
+            format_metric_datagram(
+                &inf,
+                &config(None, false),
+                None,
+                &mut DistinctValueTracker::new()
+            )
+            .is_none()
+        );
     }
 
     #[test]
