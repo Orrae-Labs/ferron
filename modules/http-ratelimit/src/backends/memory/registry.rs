@@ -6,8 +6,8 @@
 
 use dashmap::DashMap;
 use rustc_hash::FxBuildHasher;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::token_bucket::ConcurrentTokenBucket;

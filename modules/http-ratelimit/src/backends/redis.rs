@@ -165,22 +165,26 @@ impl RateLimitBackend for RedisBackend {
             ttl_secs,
         );
 
-        if let Some(handle) = try_get_secondary_handle() {
-            // We are likely on a primary `zincio` thread; hop to Tokio.
-            // `handle.spawn` requires `Send`, and the redis future is `Send`.
-            let join = handle
-                .spawn(fut)
-                .await
-                .map_err(|e| BackendError::Unavailable(format!("redis task join failed: {e}")))?;
-            join
-        } else if tokio::runtime::Handle::try_current().is_ok() {
-            // Unit tests on Tokio...
-            fut.await
-        } else {
-            // Backend not yet available, bailing out...
-            Err(BackendError::Unavailable(
-                "module not yet initialized".into(),
-            ))
+        match try_get_secondary_handle() {
+            Some(handle) => {
+                // We are likely on a primary `zincio` thread; hop to Tokio.
+                // `handle.spawn` requires `Send`, and the redis future is `Send`.
+
+                handle.spawn(fut).await.map_err(|e| {
+                    BackendError::Unavailable(format!("redis task join failed: {e}"))
+                })?
+            }
+            _ => {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    // Unit tests on Tokio...
+                    fut.await
+                } else {
+                    // Backend not yet available, bailing out...
+                    Err(BackendError::Unavailable(
+                        "module not yet initialized".into(),
+                    ))
+                }
+            }
         }
     }
 

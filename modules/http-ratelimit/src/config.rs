@@ -268,10 +268,10 @@ pub(crate) fn parse_rate_limit_config(
     let entries = config.get_entries("rate_limit", true);
 
     for entry in entries {
-        if let Some(children) = &entry.children {
-            if let Some(rule) = parse_rate_limit_block(children) {
-                rules.push(rule);
-            }
+        if let Some(children) = &entry.children
+            && let Some(rule) = parse_rate_limit_block(children)
+        {
+            rules.push(rule);
         }
     }
 
@@ -352,14 +352,14 @@ fn parse_zone_name(block: &ServerConfigurationBlock) -> Option<String> {
 /// a global zone by default.
 fn has_global_zone(configuration: &ferron_core::config::layer::LayeredConfiguration) -> bool {
     // Only check the global layer (first layer), not host layers
-    if let Some(global_layer) = configuration.layers.first() {
-        if let Some(entries) = global_layer.directives.get("rate_limit") {
-            for entry in entries {
-                if let Some(children) = &entry.children {
-                    if !children.directives.contains_key("zone") {
-                        return true;
-                    }
-                }
+    if let Some(global_layer) = configuration.layers.first()
+        && let Some(entries) = global_layer.directives.get("rate_limit")
+    {
+        for entry in entries {
+            if let Some(children) = &entry.children
+                && !children.directives.contains_key("zone")
+            {
+                return true;
             }
         }
     }
@@ -378,15 +378,15 @@ fn has_own_rate_limit_block(
     // returns the host's entries. If not, it falls back to global entries.
     //
     // To distinguish, we check if the LAST layer (host) has rate_limit entries.
-    if let Some(host_layer) = configuration.layers.last() {
-        if let Some(entries) = host_layer.directives.get("rate_limit") {
-            for entry in entries {
-                if let Some(children) = &entry.children {
-                    // Host has a rate_limit block. If it doesn't have a zone
-                    // directive, it's opting out of the global zone.
-                    if !children.directives.contains_key("zone") {
-                        return true;
-                    }
+    if let Some(host_layer) = configuration.layers.last()
+        && let Some(entries) = host_layer.directives.get("rate_limit")
+    {
+        for entry in entries {
+            if let Some(children) = &entry.children {
+                // Host has a rate_limit block. If it doesn't have a zone
+                // directive, it's opting out of the global zone.
+                if !children.directives.contains_key("zone") {
+                    return true;
                 }
             }
         }
@@ -411,10 +411,10 @@ pub(crate) fn resolve_zone_id(
     hostname: Option<&str>,
 ) -> RateLimitZoneId {
     for entry in configuration.get_entries("rate_limit", false) {
-        if let Some(children) = &entry.children {
-            if let Some(name) = parse_zone_name(children) {
-                return RateLimitZoneId::Named(name);
-            }
+        if let Some(children) = &entry.children
+            && let Some(name) = parse_zone_name(children)
+        {
+            return RateLimitZoneId::Named(name);
         }
     }
 

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{get_global_abuse_recorder, AbuseEvent, AbuseEventType};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
@@ -28,8 +28,8 @@ use crate::backends::{
     RedisBackend,
 };
 use crate::config::{
-    parse_backend_config, parse_rate_limit_config, resolve_zone_id, BackendConfig, BackendType,
-    RateLimitConfig, RateLimitZoneId,
+    BackendConfig, BackendType, RateLimitConfig, RateLimitZoneId, parse_backend_config,
+    parse_rate_limit_config, resolve_zone_id,
 };
 use crate::key_extractor::KeyExtractor;
 use dashmap::DashMap;
@@ -174,10 +174,10 @@ impl RateLimitEngine {
         let now = Instant::now();
 
         // Read-lock fast path
-        if let Some(logged_at) = self.rejection_logs.get(&key) {
-            if now.duration_since(*logged_at.value()).as_secs() < REJECTION_LOG_SUPPRESSION_SECS {
-                return false;
-            }
+        if let Some(logged_at) = self.rejection_logs.get(&key)
+            && now.duration_since(*logged_at.value()).as_secs() < REJECTION_LOG_SUPPRESSION_SECS
+        {
+            return false;
         }
 
         match self.rejection_logs.entry(key) {
