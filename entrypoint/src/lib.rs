@@ -897,8 +897,12 @@ fn load_modules(
     per_protocol_validator_registry: &PerProtocolValidators,
     scoped_validator_registry: &ScopedValidators,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // FIXME: the loop phase is encoded by these two Options (both None before
+    // the first load, both Some once running), so the mixed states are
+    // representable and only refused at run time. One state enum would rule
+    // them out.
     let mut runtime = None;
-    let watcher = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let mut watcher = None;
     ferron_core::registry::GLOBAL_REGISTRY
         .set(registry.clone())
         .ok();
@@ -914,7 +918,7 @@ fn load_modules(
         let reload_state: Arc<(CancellationToken, ReloadState)> = Arc::default();
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
-        let (runtime, mut watcher_obtained) = match load_modules_config(
+        let (runtime, mut watcher_obtained, stale_watcher) = match load_modules_config(
             config_adapter,
             config_adapter_params,
             &mut loaders,
@@ -923,7 +927,7 @@ fn load_modules(
             scoped_validator_registry,
             registry,
         ) {
-            Ok((config, watcher, modules, metadata)) => {
+            Ok((config, new_watcher, modules, metadata)) => {
                 let first_time = runtime.is_none();
                 let runtime = if let Some(existing) = runtime.as_mut() {
                     existing
@@ -939,9 +943,9 @@ fn load_modules(
                 record_successful_load(metadata, first_time);
                 reload_state.1.set_state(None);
 
-                (runtime, watcher)
+                (runtime, new_watcher, watcher.take())
             }
-            Err(e) => match (runtime.as_mut(), watcher.borrow_mut().take()) {
+            Err(e) => match (runtime.as_mut(), watcher.take()) {
                 (Some(runtime), Some(watcher)) => {
                     {
                         let mut reload_metrics =
@@ -951,16 +955,15 @@ fn load_modules(
 
                     reload_state.1.set_state(Some(e.to_string()));
 
-                    (runtime, watcher)
+                    (runtime, watcher, None)
                 }
-                _ => {
+                (None, Some(_) | None) | (Some(_), None) => {
                     return Err(e);
                 }
             },
         };
 
-        let watcher = watcher.clone();
-        let shutdown = runtime.block_on(async move {
+        let (response, watcher_obtained) = runtime.block_on(async move {
             let shutdown_token = SHUTDOWN_TOKEN.load();
             let reload_token = RELOAD_TOKEN.load();
             let response = tokio::select! {
@@ -981,9 +984,11 @@ fn load_modules(
                     res
                 }
             };
-            watcher.borrow_mut().replace(watcher_obtained);
-            response
-        })?;
+            drop(stale_watcher);
+            (response, watcher_obtained)
+        });
+        watcher = Some(watcher_obtained);
+        let shutdown = response?;
 
         if shutdown {
             log_info!("Shutting down the server...");
