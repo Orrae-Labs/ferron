@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use ferron_core::pipeline::StageOutcome;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -48,10 +49,10 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     async fn run(
         &self,
         ctx: &mut HttpContext,
-    ) -> Result<bool, ferron_core::pipeline::PipelineError> {
+    ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError> {
         let entries = ctx.configuration.get_entries("proxy", false);
         if entries.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let config_key = config_key(ctx);
@@ -59,10 +60,10 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         // Here, the configuration wouldn't be cached, because of dynamic upstream resolution...
         let mut config = match crate::config::parse_proxy_config(ctx) {
             Ok(Some(cfg)) => cfg,
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(StageOutcome::Continue),
             Err(e) => {
                 log_config_error(ctx, &e);
-                return Ok(true);
+                return Ok(StageOutcome::Continue);
             }
         };
 
@@ -116,7 +117,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             Ok((resp, m)) => (resp, m),
             Err(e) => {
                 report_proxy_error(ctx, &e);
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         };
 
@@ -143,7 +144,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             );
         }
 
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 
     #[inline]

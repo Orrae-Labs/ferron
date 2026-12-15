@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -883,13 +883,13 @@ impl Stage<HttpContext> for RateLimitStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         if let Some(response) = self.engine.check_rate_limits(ctx).await {
             ctx.res = Some(response);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 

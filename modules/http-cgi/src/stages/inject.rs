@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
@@ -35,13 +35,13 @@ impl Stage<HttpContext> for CgiInjectStage {
         config.is_some_and(|b| b.has_directive("cgi"))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(config) = CgiConfiguration::from_http_ctx(ctx) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         if ctx.configuration.get_entry("index", false).is_some() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let cgi_index_names: Vec<&str> = [(".php", "index.php"), (".cgi", "index.cgi")]
@@ -50,7 +50,7 @@ impl Stage<HttpContext> for CgiInjectStage {
             .map(|(_, index_name)| index_name)
             .collect();
         if cgi_index_names.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let mut directives = FxHashMap::default();
@@ -75,6 +75,6 @@ impl Stage<HttpContext> for CgiInjectStage {
         };
         ctx.configuration.add_layer(Arc::new(block));
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }

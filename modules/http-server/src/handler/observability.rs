@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ferron_core::pipeline::{PipelineError, Stage, StageHooks};
+use ferron_core::pipeline::{PipelineError, Stage, StageHooks, StageOutcome};
 use ferron_http::access_log::CustomAccessLogField;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpRequest, trace_context};
@@ -156,7 +156,7 @@ where
     async fn after_stage(
         &mut self,
         stage: &dyn Stage<C>,
-        result: &Result<bool, PipelineError>,
+        result: &Result<StageOutcome, PipelineError>,
         ctx: &mut C,
     ) {
         if !self.has_traces {
@@ -745,8 +745,9 @@ mod tests {
         async fn run(
             &self,
             _ctx: &mut ferron_http::HttpContext,
-        ) -> Result<bool, ferron_core::pipeline::PipelineError> {
-            Ok(true)
+        ) -> Result<ferron_core::pipeline::StageOutcome, ferron_core::pipeline::PipelineError>
+        {
+            Ok(StageOutcome::Continue)
         }
     }
 

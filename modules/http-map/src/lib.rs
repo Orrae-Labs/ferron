@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
@@ -98,7 +98,7 @@ impl Stage<HttpContext> for MapStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // FIXME: `get_entries` yields the innermost layer first, so a later, outer map for the
         // same destination overwrites it here; the docs say the innermost scope wins.
         let mappings = evaluate_map_directives(&ctx.configuration, ctx);
@@ -110,7 +110,7 @@ impl Stage<HttpContext> for MapStage {
         }
         ctx.get_span_attributes()
             .insert("ferron.map.edited", TraceAttributeValue::Bool(edited));
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 
@@ -264,7 +264,7 @@ mod tests {
         let mut ctx = make_test_context("/api", Some(config));
         let stage = MapStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
     }
 
@@ -283,7 +283,7 @@ mod tests {
         let mut ctx = make_test_context("/api/users", Some(config));
         let stage = MapStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let mut ctx = make_test_context("/users/42", Some(config));
         let stage = MapStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("user_id"), Some(&"42".to_string()));
     }
 
@@ -410,7 +410,10 @@ mod tests {
             vec![],
         ));
         let mut ctx = make_test_context("/api", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("category").map(String::as_str),
             Some("api")
@@ -431,7 +434,10 @@ mod tests {
             vec![],
         ));
         let mut ctx = make_test_context("/blog", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("category").map(String::as_str),
             Some("other:/blog")
@@ -448,7 +454,10 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/api/users", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("category").map(String::as_str),
             Some("exact")
@@ -465,7 +474,10 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/api/v2/users", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("category").map(String::as_str),
             Some("v2")
@@ -485,7 +497,10 @@ mod tests {
             )],
         );
         let mut ctx = make_test_context("/api/users", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("category").map(String::as_str),
             Some("wildcard")
@@ -508,7 +523,10 @@ mod tests {
             )],
         );
         let mut ctx = make_test_context("/users/42", Some(config));
-        assert!(MapStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            MapStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert_eq!(
             ctx.variables.get("user_id").map(String::as_str),
             Some("42-$2")

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::HttpContext;
 use rustc_hash::FxHashMap;
 
@@ -33,7 +33,7 @@ impl FcgiPassStage {
         &self,
         ctx: &mut HttpContext,
         config: FcgiConfiguration,
-    ) -> Result<bool, PipelineError> {
+    ) -> Result<StageOutcome, PipelineError> {
         match &config.mode {
             Mode::Pass => {}
             Mode::Scripts { extensions } => {
@@ -65,12 +65,12 @@ impl FcgiPassStage {
                         ctx.configuration.add_layer(Arc::new(block));
                     }
                 }
-                return Ok(true);
+                return Ok(StageOutcome::Continue);
             }
         }
 
         let Some(mut request) = ctx.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
@@ -132,17 +132,18 @@ impl Stage<HttpContext> for FcgiPassStage {
         config.is_some_and(|b| b.has_directive("fcgi") || b.has_directive("fcgi_php"))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let configs = FcgiConfiguration::from_http_ctx(ctx);
         if configs.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
         for config in configs {
-            if !self.run_once(ctx, config).await? {
-                return Ok(false);
+            match self.run_once(ctx, config).await? {
+                StageOutcome::Continue => {}
+                StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
         }
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 

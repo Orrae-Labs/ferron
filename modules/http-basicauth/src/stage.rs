@@ -7,7 +7,7 @@
 use std::sync::{Arc, LazyLock};
 
 use dashmap::DashMap;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -211,9 +211,9 @@ impl Stage<HttpContext> for BasicAuthStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(config) = parse_basicauth_config(&ctx.configuration, ctx) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Clone the `Arc` out so no `DashMap` shard guard is held across the `.await`s below.
@@ -241,14 +241,14 @@ impl Stage<HttpContext> for BasicAuthStage {
             // No credentials provided
             ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Skip);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         };
 
         let Some((username, password)) = Self::parse_basic_auth_header(auth_header) else {
             // Malformed credentials
             ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Failure);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         };
         let ip = ctx.remote_address.map(|a| a.ip().to_canonical());
 
@@ -267,7 +267,7 @@ impl Stage<HttpContext> for BasicAuthStage {
             }));
             ctx.res = Some(Self::make_lockout_response(ctx, &engine));
             record_auth_result(ctx, AuthResult::Failure);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         let Some(stored_hash) = config.users.get(&username) else {
@@ -292,7 +292,7 @@ impl Stage<HttpContext> for BasicAuthStage {
             }));
             ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Failure);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         };
 
         if Self::verify_password(&password, stored_hash).await {
@@ -308,10 +308,10 @@ impl Stage<HttpContext> for BasicAuthStage {
             record_auth_result(ctx, AuthResult::Success);
             ctx.get_span_attributes()
                 .insert("user.name", TraceAttributeValue::String(username));
-            Ok(true)
+            Ok(StageOutcome::Continue)
         } else {
             Self::reject_wrong_password(ctx, &engine, ip, &username, &config.realm);
-            Ok(false)
+            Ok(StageOutcome::Stop)
         }
     }
 }
@@ -471,7 +471,7 @@ mod tests {
         let mut ctx = make_test_context_with_auth_header(None, Some(config));
         let result = stage.run(&mut ctx).await.unwrap();
 
-        assert!(!result, "should stop pipeline");
+        assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
         assert!(ctx.res.is_some());
     }
 
@@ -493,7 +493,7 @@ mod tests {
             let mut ctx = make_test_context_with_auth_header(Some(&auth_header), Some(config));
             let result = stage.run(&mut ctx).await.unwrap();
 
-            assert!(!result, "should stop pipeline");
+            assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
             assert!(ctx.res.is_some());
         });
     }

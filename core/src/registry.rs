@@ -709,7 +709,7 @@ impl RegistryBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::{PipelineError, Stage};
+    use crate::pipeline::{PipelineError, Stage, StageOutcome};
     use async_trait::async_trait;
 
     #[test]
@@ -721,8 +721,8 @@ mod tests {
                 "hello"
             }
             #[inline]
-            async fn run(&self, _ctx: &mut ()) -> Result<bool, PipelineError> {
-                Ok(true)
+            async fn run(&self, _ctx: &mut ()) -> Result<StageOutcome, PipelineError> {
+                Ok(StageOutcome::Continue)
             }
         }
 
@@ -736,8 +736,8 @@ mod tests {
                 vec![StageConstraint::Before("hello".to_string())]
             }
             #[inline]
-            async fn run(&self, _ctx: &mut ()) -> Result<bool, PipelineError> {
-                Ok(true)
+            async fn run(&self, _ctx: &mut ()) -> Result<StageOutcome, PipelineError> {
+                Ok(StageOutcome::Continue)
             }
         }
 
@@ -751,8 +751,8 @@ mod tests {
                 vec![StageConstraint::After("hello".to_string())]
             }
             #[inline]
-            async fn run(&self, _ctx: &mut ()) -> Result<bool, PipelineError> {
-                Ok(true)
+            async fn run(&self, _ctx: &mut ()) -> Result<StageOutcome, PipelineError> {
+                Ok(StageOutcome::Continue)
             }
         }
 

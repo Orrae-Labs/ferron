@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -158,7 +158,7 @@ impl Stage<HttpContext> for HttpBufferStage {
         c.has_directive("buffer_request") || c.has_directive("buffer_response")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let request_directive = ctx
             .configuration
             .get_value("buffer_request", true)
@@ -193,7 +193,7 @@ impl Stage<HttpContext> for HttpBufferStage {
                 //
                 // Therefore, just return 501.
                 ctx.res = Some(HttpResponse::BuiltinError(501, None));
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
 
             Self::buffer_request_body(ctx, max_size.get()).await?;
@@ -205,7 +205,7 @@ impl Stage<HttpContext> for HttpBufferStage {
             });
         }
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
@@ -353,7 +353,7 @@ mod tests {
 
         let stage = HttpBufferStage::new();
         let result = stage.run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
 
         // Verify the request is still present
         assert!(ctx.req.is_some());
@@ -382,7 +382,7 @@ mod tests {
 
         let stage = HttpBufferStage::new();
         let result = stage.run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
 
         let req = ctx.req.take().unwrap();
         let collected = req.into_body().collect().await.unwrap().to_bytes();
@@ -401,7 +401,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 4)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
 
         let mut body = ctx.req.take().unwrap().into_body();
         let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
@@ -429,7 +429,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
 
         let mut body = ctx.req.take().unwrap().into_body();
         let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
@@ -465,7 +465,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(false));
+        assert_eq!(result, Ok(StageOutcome::Stop));
         assert!(matches!(
             ctx.res,
             Some(HttpResponse::BuiltinError(501, None))
@@ -478,7 +478,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 1024)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
         assert!(ctx.res.is_none());
     }
 
@@ -506,7 +506,7 @@ mod tests {
         let mut ctx = make_context(Some(req), vec![("buffer_request", 0)]);
 
         let result = HttpBufferStage::new().run(&mut ctx).await;
-        assert_eq!(result, Ok(true));
+        assert_eq!(result, Ok(StageOutcome::Continue));
         assert!(ctx.res.is_none());
         let mut body = ctx.req.take().unwrap().into_body();
         assert!(body.frame().await.unwrap().is_err());
@@ -516,7 +516,7 @@ mod tests {
     async fn zero_response_buffer_size_disables_buffering() {
         let mut ctx = make_context(None, vec![("buffer_response", 0)]);
         let stage = HttpBufferStage::new();
-        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+        assert_eq!(stage.run(&mut ctx).await, Ok(StageOutcome::Continue));
         assert!(!ctx.extensions.contains_key::<BufferStateKey>());
 
         ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
@@ -534,7 +534,7 @@ mod tests {
         // response body is read, so the error frame fails the stage.
         let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
         let stage = HttpBufferStage::new();
-        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+        assert_eq!(stage.run(&mut ctx).await, Ok(StageOutcome::Continue));
 
         ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
             vec![Ok(data_frame("aaa")), error_frame()],
@@ -553,7 +553,7 @@ mod tests {
         for header in [("x-accel-buffering", "no"), ("incremental", "?1")] {
             let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
             let stage = HttpBufferStage::new();
-            assert_eq!(stage.run(&mut ctx).await, Ok(true));
+            assert_eq!(stage.run(&mut ctx).await, Ok(StageOutcome::Continue));
 
             ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
                 vec![Ok(data_frame("aaa")), error_frame()],
@@ -573,7 +573,7 @@ mod tests {
         // but does not change its body.
         let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
         let stage = HttpBufferStage::new();
-        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+        assert_eq!(stage.run(&mut ctx).await, Ok(StageOutcome::Continue));
 
         ctx.res = Some(HttpResponse::Custom(make_response_with_frames(
             vec![Ok(data_frame("Response ")), Ok(data_frame("body"))],
@@ -591,7 +591,7 @@ mod tests {
         // are buffered. Built-in error responses are not.
         let mut ctx = make_context(None, vec![("buffer_response", 1024)]);
         let stage = HttpBufferStage::new();
-        assert_eq!(stage.run(&mut ctx).await, Ok(true));
+        assert_eq!(stage.run(&mut ctx).await, Ok(StageOutcome::Continue));
 
         ctx.res = Some(HttpResponse::BuiltinError(404, None));
         assert_eq!(stage.run_inverse(&mut ctx).await, Ok(()));

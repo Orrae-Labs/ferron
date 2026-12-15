@@ -12,8 +12,8 @@
 //! # Stage lifecycle
 //!
 //! 1. `run` is called for each stage in order.
-//!    - `Ok(true)` -- continue to the next stage.
-//!    - `Ok(false)` -- stop the pipeline gracefully (no error).
+//!    - `Ok(StageOutcome::Continue)` -- continue to the next stage.
+//!    - `Ok(StageOutcome::Stop)` -- stop the pipeline gracefully (no error).
 //!    - `Err(PipelineError)` -- stop the pipeline with an error.
 //! 2. After the forward pass, `run_inverse` is called for every stage that
 //!    successfully ran, in reverse order.
@@ -25,15 +25,23 @@ use std::sync::Arc;
 use crate::config::ServerConfigurationBlock;
 use crate::registry::StageConstraint;
 
+/// What the pipeline does after a stage's [`run`](Stage::run) succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageOutcome {
+    /// Run the next stage.
+    Continue,
+    /// Skip the remaining stages. This is a graceful stop, not an error:
+    /// the inverse pass still runs for the stages that ran, this one
+    /// included.
+    Stop,
+}
+
 /// Error type for pipeline execution failures.
 ///
-/// A [`PipelineError::Terminated`] indicates that a stage requested early
-/// but graceful pipeline termination. A [`PipelineError::Custom`] carries
-/// a human-readable message from the failing stage.
+/// A [`PipelineError::Custom`] carries a human-readable message from the
+/// failing stage. A graceful stop is [`StageOutcome::Stop`], not an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineError {
-    /// Stage requested early pipeline termination
-    Terminated,
     /// Custom error from a stage
     Custom(String),
 }
@@ -50,7 +58,6 @@ impl std::fmt::Display for PipelineError {
     #[inline]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Terminated => write!(f, "pipeline terminated by stage"),
             Self::Custom(msg) => write!(f, "pipeline error: {msg}"),
         }
     }
@@ -81,7 +88,7 @@ impl std::error::Error for PipelineError {}
 ///
 /// ```ignore
 /// use async_trait::async_trait;
-/// use ferron_core::pipeline::{Stage, PipelineError};
+/// use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 /// use ferron_core::registry::StageConstraint;
 ///
 /// struct AuthStage;
@@ -94,9 +101,9 @@ impl std::error::Error for PipelineError {}
 ///         vec![StageConstraint::After("logging".to_string())]
 ///     }
 ///
-///     async fn run(&self, ctx: &mut MyContext) -> Result<bool, PipelineError> {
+///     async fn run(&self, ctx: &mut MyContext) -> Result<StageOutcome, PipelineError> {
 ///         // ... authenticate request ...
-///         Ok(true) // continue to next stage
+///         Ok(StageOutcome::Continue)
 ///     }
 ///
 ///     async fn run_inverse(&self, ctx: &mut MyContext) -> Result<(), PipelineError> {
@@ -136,9 +143,9 @@ pub trait Stage<C>: Send + Sync {
     ///
     /// # Return values
     ///
-    /// - `Ok(true)` -- continue to the next stage.
-    /// - `Ok(false)` -- stop the pipeline gracefully (no error, remaining
-    ///   stages are skipped).
+    /// - `Ok(StageOutcome::Continue)` -- continue to the next stage.
+    /// - `Ok(StageOutcome::Stop)` -- stop the pipeline gracefully (no error,
+    ///   remaining stages are skipped).
     /// - `Err(PipelineError)` -- stop the pipeline with an error. Inverse
     ///   operations still run for stages that already executed.
     ///
@@ -146,13 +153,13 @@ pub trait Stage<C>: Send + Sync {
     ///
     /// Use `ctx.extensions` (a type map) to store data during `run` that
     /// `run_inverse` will read later.
-    async fn run(&self, ctx: &mut C) -> Result<bool, PipelineError>;
+    async fn run(&self, ctx: &mut C) -> Result<StageOutcome, PipelineError>;
 
     /// Cleanup operation for this stage, called in reverse execution order.
     ///
     /// `run_inverse` is called after the forward pass completes (successfully
-    /// or with error) for every stage whose `run` returned `Ok(true)` or
-    /// `Ok(false)`. Stages whose `run` returned `Err` are not cleaned up.
+    /// or with error) for every stage whose `run` returned `Ok`. Stages whose
+    /// `run` returned `Err` are not cleaned up.
     ///
     /// Use this to release resources, flush buffers, or inject response
     /// headers. If you stored data in `ctx.extensions` during `run`, retrieve
@@ -198,7 +205,7 @@ pub trait StageHooks<C>: Send + Sync {
     fn after_stage(
         &mut self,
         _stage: &dyn Stage<C>,
-        _result: &Result<bool, PipelineError>,
+        _result: &Result<StageOutcome, PipelineError>,
         _ctx: &mut C,
     ) -> impl Future<Output = ()> {
         async {}
@@ -269,7 +276,8 @@ impl<C> Pipeline<C> {
 
     /// Execute the pipeline, running inverse operations in reverse order on completion.
     ///
-    /// Stages execute in order until one returns `Ok(false)` or an error.
+    /// Stages execute in order until one returns `Ok(StageOutcome::Stop)` or
+    /// an error.
     /// After the forward pass, [`run_inverse`](Stage::run_inverse) is called
     /// for all executed stages in reverse order. If any `run_inverse` returns
     /// `Err`, execution stops immediately.
@@ -409,8 +417,8 @@ impl<C> Pipeline<C> {
             hooks.after_stage(stage.as_ref(), &result, ctx).await;
             executed_stages.push(stage);
             match result {
-                Ok(true) => {}
-                Ok(false) => break,
+                Ok(StageOutcome::Continue) => {}
+                Ok(StageOutcome::Stop) => break,
                 // FIXME: the Stage::run and Stage::run_inverse docs promise
                 // that stages which already ran are cleaned up after an
                 // error, but this returns without running any run_inverse.
@@ -432,7 +440,7 @@ mod tests {
 
     struct RecordingStage {
         name: &'static str,
-        continues: bool,
+        outcome: StageOutcome,
     }
 
     #[async_trait(?Send)]
@@ -441,9 +449,9 @@ mod tests {
             self.name
         }
 
-        async fn run(&self, ctx: &mut Vec<String>) -> Result<bool, PipelineError> {
+        async fn run(&self, ctx: &mut Vec<String>) -> Result<StageOutcome, PipelineError> {
             ctx.push(format!("run {}", self.name));
-            Ok(self.continues)
+            Ok(self.outcome)
         }
 
         async fn run_inverse(&self, ctx: &mut Vec<String>) -> Result<(), PipelineError> {
@@ -465,7 +473,7 @@ mod tests {
         async fn after_stage(
             &mut self,
             stage: &dyn Stage<Vec<String>>,
-            _result: &Result<bool, PipelineError>,
+            _result: &Result<StageOutcome, PipelineError>,
             _ctx: &mut Vec<String>,
         ) {
             self.calls.push(format!("after {}", stage.name()));
@@ -489,15 +497,15 @@ mod tests {
         Pipeline::new()
             .add_stage(Arc::new(RecordingStage {
                 name: "a",
-                continues: true,
+                outcome: StageOutcome::Continue,
             }))
             .add_stage(Arc::new(RecordingStage {
                 name: "b",
-                continues: false,
+                outcome: StageOutcome::Stop,
             }))
             .add_stage(Arc::new(RecordingStage {
                 name: "c",
-                continues: true,
+                outcome: StageOutcome::Continue,
             }))
     }
 
@@ -508,7 +516,7 @@ mod tests {
             .block_on(future)
     }
 
-    // Requirement: stages run in order until one returns Ok(false); then
+    // Requirement: stages run in order until one returns Stop; then
     // run_inverse runs for every stage that ran, in reverse order.
     const STOPPED_AT_B: [&str; 4] = ["run a", "run b", "inverse b", "inverse a"];
 

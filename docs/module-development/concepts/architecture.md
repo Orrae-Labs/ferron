@@ -24,8 +24,8 @@ Stages declare ordering with `StageConstraint::Before` and `StageConstraint::Aft
 
 Execution:
 
-- `run` runs in order. `Ok(true)` continues, `Ok(false)` stops the forward pass gracefully with no error, and `Err(PipelineError)` stops with an error.
-- After the forward pass, `run_inverse` runs in reverse order for every stage that returned `Ok(true)` or `Ok(false)`. Stages modify the response or emit access logs here. If any `run_inverse` returns `Err`, the pipeline stops.
+- `run` runs in order. `Ok(StageOutcome::Continue)` continues, `Ok(StageOutcome::Stop)` stops the forward pass gracefully with no error, and `Err(PipelineError)` stops with an error.
+- After the forward pass, `run_inverse` runs in reverse order for every stage that returned `Ok`. Stages modify the response or emit access logs here. If any `run_inverse` returns `Err`, the pipeline stops.
 
 Hooks (`StageHooks`) run before and after each stage. Ferron uses them to emit per-stage trace spans without coupling `Pipeline` to observability code.
 

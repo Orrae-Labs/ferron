@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Local};
 use ferron_core::cast::u64_to_f64;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpRequest;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -58,18 +58,18 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpFileContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
         if ctx.http.configuration.get_value("root", false).is_none() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(request) = ctx.http.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let Some(file) = ctx.file.take() else {
             ctx.http.req = Some(request);
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
         let metadata = file
             .metadata()
@@ -77,7 +77,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         if ctx.path_info.is_some() || !metadata.is_dir() {
             ctx.http.req = Some(request);
             ctx.file = Some(file);
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let dir_path_str = ctx.file_path.to_string_lossy().to_string();
@@ -98,7 +98,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
                 .header(header::ALLOW, "GET, HEAD, POST, OPTIONS")
                 .body(Empty::new().map_err(|never| match never {}).boxed_unsync());
             respond_built(ctx, request, response, 204, "options");
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         if method != Method::GET && method != Method::HEAD && method != Method::POST {
@@ -114,7 +114,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
                 405,
                 "method_not_allowed",
             );
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         if !ctx.http.configuration.get_flag("directory_listing", false) {
@@ -125,7 +125,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
                 403,
                 "listing_disabled",
             );
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         let entries = zincio::spawn_blocking({
@@ -168,7 +168,7 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         };
 
         respond_built(ctx, request, response, 200, "listing");
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 

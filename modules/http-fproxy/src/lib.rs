@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use ferron_core::Module;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::runtime::Runtime;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -234,10 +234,10 @@ impl Stage<HttpContext> for ForwardProxyStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let config = match config::parse_forward_proxy_config(ctx) {
             Ok(Some(cfg)) => cfg,
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(StageOutcome::Continue),
             Err(e) => {
                 ctx.events.emit(Event::Log(LogEvent {
                     level: LogLevel::Error,
@@ -247,7 +247,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
                     attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
                 }));
-                return Ok(true);
+                return Ok(StageOutcome::Continue);
             }
         };
 
@@ -266,9 +266,9 @@ impl Stage<HttpContext> for ForwardProxyStage {
                     CustomAccessLogField::String(mode.into()),
                 );
                 record_response_status(ctx);
-                Ok(false)
+                Ok(StageOutcome::Stop)
             }
-            Ok(proxy::ForwardProxyResult::PassThrough) => Ok(true),
+            Ok(proxy::ForwardProxyResult::PassThrough) => Ok(StageOutcome::Continue),
             Err(e) => {
                 ctx.events.emit(Event::Log(LogEvent {
                     level: LogLevel::Error,
@@ -299,7 +299,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
                     let status = e.http_status_hint().unwrap_or(502);
                     ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
                 }
-                Ok(false)
+                Ok(StageOutcome::Stop)
             }
         }
     }

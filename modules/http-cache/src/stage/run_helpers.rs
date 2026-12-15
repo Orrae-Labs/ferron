@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 use ahash::AHashMap;
-use ferron_core::pipeline::PipelineError;
+use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_http::{HttpContext, HttpResponse};
 
 use crate::config::{CacheConfig, CacheZoneId};
@@ -155,18 +155,18 @@ impl<'a> Forward<'a> {
 pub(super) async fn run_forward(
     stage: &HttpCacheStage,
     ctx: &mut HttpContext,
-) -> Result<bool, PipelineError> {
+) -> Result<StageOutcome, PipelineError> {
     let config = stage.get_config(ctx);
 
     if !config.enabled {
-        return Ok(true);
+        return Ok(StageOutcome::Continue);
     }
 
     let zone_id = resolve_zone_id(ctx.hostname.as_deref(), &config, &ctx.configuration);
     let store = stage.get_or_create_zone(&zone_id, &ctx.configuration).await;
 
     let Some(request) = ForwardRequest::read(ctx, &config) else {
-        return Ok(true);
+        return Ok(StageOutcome::Continue);
     };
     let fwd = Forward {
         config: &config,
@@ -179,22 +179,30 @@ pub(super) async fn run_forward(
     // downstream stages.
     if request.method == "PURGE" && config.purge_method {
         handle_purge_request(ctx, fwd)?;
-        return Ok(false);
+        return Ok(StageOutcome::Stop);
     }
 
     let Some(lookup_result) = look_up(ctx, fwd).await? else {
-        return Ok(false);
+        return Ok(StageOutcome::Stop);
     };
 
     if request.request_policy.only_if_cached && !matches!(lookup_result, LookupResult::Hit) {
         reject_only_if_cached(ctx, fwd);
-        return Ok(false);
+        return Ok(StageOutcome::Stop);
     }
 
-    let stop = match &lookup_result {
-        LookupResult::Hit => true,
-        LookupResult::StaleWhileRevalidate { inflight_key, .. } => inflight_key.is_none(),
-        LookupResult::Revalidate { .. } | LookupResult::Miss { .. } | LookupResult::Bypass => false,
+    let outcome = match &lookup_result {
+        LookupResult::Hit
+        | LookupResult::StaleWhileRevalidate {
+            inflight_key: None, ..
+        } => StageOutcome::Stop,
+        LookupResult::StaleWhileRevalidate {
+            inflight_key: Some(_),
+            ..
+        }
+        | LookupResult::Revalidate { .. }
+        | LookupResult::Miss { .. }
+        | LookupResult::Bypass => StageOutcome::Continue,
     };
 
     let inflight_guard = inflight_guard(&lookup_result, &store);
@@ -203,8 +211,9 @@ pub(super) async fn run_forward(
         add_revalidation_conditionals(ctx, entry);
     }
 
-    if !stop {
-        report_forward_outcome(ctx, fwd, &lookup_result);
+    match outcome {
+        StageOutcome::Continue => report_forward_outcome(ctx, fwd, &lookup_result),
+        StageOutcome::Stop => {}
     }
 
     let ForwardRequest {
@@ -235,7 +244,7 @@ pub(super) async fn run_forward(
         _inflight_guard: inflight_guard,
     });
 
-    Ok(!stop)
+    Ok(outcome)
 }
 
 /// Answers a `PURGE` request (purging is enabled): rejects it with 403 or

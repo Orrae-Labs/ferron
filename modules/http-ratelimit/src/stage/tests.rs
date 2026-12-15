@@ -206,7 +206,7 @@ async fn allows_requests_within_limit() {
     for i in 0..15 {
         let mut ctx = make_test_context(&format!("192.0.2.1:{}", 20000 + i), Some(config.clone()));
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "request should be allowed");
+        assert_eq!(result, StageOutcome::Continue, "request should be allowed");
         assert!(ctx.res.is_none());
     }
 }
@@ -221,14 +221,18 @@ async fn rejects_when_bucket_exhausted() {
     for i in 0..5 {
         let mut ctx = make_test_context(&format!("192.0.2.1:1234{i}"), Some(config.clone()));
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert!(ctx.res.is_none());
     }
 
     // 6th should be rejected; the next token arrives within a second.
     let mut ctx = make_test_context("192.0.2.1:12345", Some(config));
     let result = stage.run(&mut ctx).await.unwrap();
-    assert!(!result, "should stop pipeline when rate limited");
+    assert_eq!(
+        result,
+        StageOutcome::Stop,
+        "should stop pipeline when rate limited"
+    );
     assert_eq!(
         deny_status_and_retry_after(ctx.res.as_ref()),
         Some((429, Some("1")))
@@ -243,15 +247,15 @@ async fn different_ips_get_separate_buckets() {
 
     // IP1 uses its token
     let mut ctx1 = make_test_context("192.0.2.1:12345", Some(config.clone()));
-    assert!(stage.run(&mut ctx1).await.unwrap());
+    assert_eq!(stage.run(&mut ctx1).await.unwrap(), StageOutcome::Continue);
 
     // IP2 should still have its own token
     let mut ctx2 = make_test_context("192.0.2.2:12345", Some(config.clone()));
-    assert!(stage.run(&mut ctx2).await.unwrap());
+    assert_eq!(stage.run(&mut ctx2).await.unwrap(), StageOutcome::Continue);
 
     // IP1 should be exhausted
     let mut ctx1 = make_test_context("192.0.2.1:12345", Some(config));
-    assert!(!stage.run(&mut ctx1).await.unwrap());
+    assert_eq!(stage.run(&mut ctx1).await.unwrap(), StageOutcome::Stop);
 }
 
 #[tokio::test]
@@ -291,12 +295,12 @@ async fn redis_backend_shares_limit_across_engines() {
     let stage_b = RateLimitStage::new(engine_b);
 
     let mut ctx = make_test_context("192.0.2.99:12345", Some(config.clone()));
-    assert!(stage_a.run(&mut ctx).await.unwrap());
+    assert_eq!(stage_a.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
     let mut ctx = make_test_context("192.0.2.99:12345", Some(config.clone()));
-    assert!(stage_a.run(&mut ctx).await.unwrap());
+    assert_eq!(stage_a.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
     // Third request on the *other* engine must still be denied (shared).
     let mut ctx = make_test_context("192.0.2.99:12345", Some(config));
-    assert!(!stage_b.run(&mut ctx).await.unwrap());
+    assert_eq!(stage_b.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
     assert_eq!(
         deny_status_and_retry_after(ctx.res.as_ref()),
         Some((429, Some("1")))
@@ -313,7 +317,11 @@ async fn redis_fail_open_allows_when_unreachable() {
     for _ in 0..3 {
         let mut ctx = make_test_context("192.0.2.50:12345", Some(config.clone()));
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "fail-open should allow on backend error");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "fail-open should allow on backend error"
+        );
         assert!(ctx.res.is_none());
     }
 }
@@ -332,7 +340,11 @@ async fn redis_fail_closed_denies_when_unreachable() {
 
     let mut ctx = make_test_context("192.0.2.51:12345", Some(config));
     let result = stage.run(&mut ctx).await.unwrap();
-    assert!(!result, "fail-closed should deny on backend error");
+    assert_eq!(
+        result,
+        StageOutcome::Stop,
+        "fail-closed should deny on backend error"
+    );
     assert_eq!(
         deny_status_and_retry_after(ctx.res.as_ref()),
         Some((429, Some("1")))
@@ -354,13 +366,17 @@ async fn redis_throttle_sleeps_once_and_allows() {
 
     for _ in 0..5 {
         let mut ctx = make_test_context("192.0.2.60:12345", Some(config.clone()));
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
     }
 
     let start = std::time::Instant::now();
     let mut ctx = make_test_context("192.0.2.60:12345", Some(config));
     let result = stage.run(&mut ctx).await.unwrap();
-    assert!(result, "throttle should allow after a single sleep");
+    assert_eq!(
+        result,
+        StageOutcome::Continue,
+        "throttle should allow after a single sleep"
+    );
     assert!(ctx.res.is_none());
     assert!(
         start.elapsed() >= std::time::Duration::from_millis(50),
@@ -420,13 +436,13 @@ async fn rejection_emits_no_per_request_log_by_default() {
 
     // Exhaust the bucket, then reject twice.
     let mut ctx = make_test_context("192.0.2.70:12345", Some(config.clone()));
-    assert!(stage.run(&mut ctx).await.unwrap());
+    assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
 
     let recorder = Arc::new(RecordingSink::default());
     for _ in 0..2 {
         let mut ctx = make_test_context("192.0.2.70:12345", Some(config.clone()));
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
     }
 
     // Exactly one transition log for both rejections; no per-request spam.
@@ -450,13 +466,13 @@ async fn rejection_logs_every_request_when_opted_in() {
     let config = make_config_with_backend_and_log_rejections(1, 0, false, None, true);
 
     let mut ctx = make_test_context("192.0.2.71:12345", Some(config.clone()));
-    assert!(stage.run(&mut ctx).await.unwrap());
+    assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
 
     let recorder = Arc::new(RecordingSink::default());
     for _ in 0..2 {
         let mut ctx = make_test_context("192.0.2.71:12345", Some(config.clone()));
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
     }
 
     assert_eq!(

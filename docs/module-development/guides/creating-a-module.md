@@ -35,7 +35,7 @@ ferron-http = { git = "https://github.com/ferronweb/ferron", branch = "3.x" }
 use std::sync::Arc;
 use async_trait::async_trait;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{Stage, PipelineError};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::{RegistryBuilder, StageConstraint};
 use ferron_http::HttpContext;
 
@@ -47,9 +47,9 @@ impl Stage<HttpContext> for ExampleStage {
     fn constraints(&self) -> Vec<StageConstraint> {
         vec![StageConstraint::Before("reverse_proxy".into())]
     }
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // read ctx.configuration, inspect ctx.req, set ctx.res
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 

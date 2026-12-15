@@ -1,6 +1,6 @@
 //! Serves configured dictionaries at their URLs (RFC 9842 section 2.1).
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::{HttpContext, HttpResponse};
 
@@ -67,12 +67,12 @@ impl Stage<HttpContext> for DictionaryServingStage {
         config.is_some_and(|c| c.has_directive(DIRECTIVE))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         if !ctx.configuration.get_flag("dynamic_compressed", true) {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
         let Some(request) = ctx.req.as_ref() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
         let configured = self.dictionaries.load().for_request(&ctx.configuration);
         let response = dictionary_response(
@@ -84,9 +84,9 @@ impl Stage<HttpContext> for DictionaryServingStage {
         match response {
             Some(response) => {
                 ctx.res = Some(HttpResponse::Custom(response));
-                Ok(false)
+                Ok(StageOutcome::Stop)
             }
-            None => Ok(true),
+            None => Ok(StageOutcome::Continue),
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -223,7 +223,7 @@ impl ForwardedAuthenticationStage {
         &self,
         ctx: &mut HttpContext,
         config: &ForwardedAuthConfig,
-    ) -> Result<bool, PipelineError> {
+    ) -> Result<StageOutcome, PipelineError> {
         let auth_request = match Self::build_auth_request(ctx, config) {
             Ok(req) => req,
             Err(e) => {
@@ -233,7 +233,7 @@ impl ForwardedAuthenticationStage {
                     "Forwarded auth failed to build request",
                     e.to_string(),
                 );
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         };
 
@@ -260,7 +260,7 @@ impl ForwardedAuthenticationStage {
                     "Forwarded auth failed to get connection",
                     e.to_string(),
                 );
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         };
 
@@ -277,11 +277,11 @@ impl ForwardedAuthenticationStage {
         match send_result {
             Ok(auth_response) if auth_response.status().is_success() => {
                 on_auth_success(ctx, config, &auth_response)?;
-                Ok(true)
+                Ok(StageOutcome::Continue)
             }
             Ok(auth_response) => {
                 on_auth_failure(ctx, config, auth_response);
-                Ok(false)
+                Ok(StageOutcome::Stop)
             }
             Err(e) => {
                 respond_internal_error(
@@ -290,7 +290,7 @@ impl ForwardedAuthenticationStage {
                     "Forwarded auth request failed",
                     e.to_string(),
                 );
-                Ok(false)
+                Ok(StageOutcome::Stop)
             }
         }
     }
@@ -442,9 +442,9 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
         config.is_some_and(|c| c.has_directive("auth_to"))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let configs = match parse_forwarded_auth_from_context(ctx) {
-            Ok(cfgs) if cfgs.is_empty() => return Ok(true), // No forwarded auth configured
+            Ok(cfgs) if cfgs.is_empty() => return Ok(StageOutcome::Continue), // No forwarded auth configured
             Ok(cfgs) => cfgs,
             Err(e) => {
                 ctx.events.emit(Event::Log(LogEvent {
@@ -456,15 +456,16 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
                 }));
                 ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         };
 
         for config in &configs {
-            if !self.send_auth_request(ctx, config).await? {
-                return Ok(false);
+            match self.send_auth_request(ctx, config).await? {
+                StageOutcome::Continue => {}
+                StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
         }
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }

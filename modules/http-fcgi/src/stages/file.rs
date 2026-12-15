@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::HttpFileContext;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
@@ -29,9 +29,9 @@ impl FcgiFileStage {
         &self,
         ctx: &mut HttpFileContext,
         config: FcgiConfiguration,
-    ) -> Result<bool, PipelineError> {
+    ) -> Result<StageOutcome, PipelineError> {
         let extensions = match &config.mode {
-            Mode::Pass => return Ok(true),
+            Mode::Pass => return Ok(StageOutcome::Continue),
             Mode::Scripts { extensions } => extensions,
         };
 
@@ -41,11 +41,11 @@ impl FcgiFileStage {
             .and_then(|e| e.to_str())
             .is_some_and(|e| extensions.contains(&format!(".{}", e.to_lowercase())))
         {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(mut request) = ctx.http.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
@@ -137,16 +137,17 @@ impl Stage<HttpFileContext> for FcgiFileStage {
         config.is_some_and(|b| b.has_directive("fcgi") || b.has_directive("fcgi_php"))
     }
 
-    async fn run(&self, ctx: &mut HttpFileContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
         let configs = FcgiConfiguration::from_http_ctx(&ctx.http);
         if configs.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
         for config in configs {
-            if !self.run_once(ctx, config).await? {
-                return Ok(false);
+            match self.run_once(ctx, config).await? {
+                StageOutcome::Continue => {}
+                StageOutcome::Stop => return Ok(StageOutcome::Stop),
             }
         }
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }

@@ -7,7 +7,7 @@ use std::io;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
@@ -220,15 +220,15 @@ impl Stage<HttpContext> for HttpReplaceStage {
         c.has_directive("replace")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(config) = ReplaceConfig::from_http_context(ctx) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {

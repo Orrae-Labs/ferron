@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpFileContext, HttpResponse};
@@ -59,17 +59,17 @@ impl Stage<HttpFileContext> for CgiStage {
         config.is_some_and(|b| b.has_directive("cgi"))
     }
 
-    async fn run(&self, ctx: &mut HttpFileContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
         let Some(config) = CgiConfiguration::from_http_ctx(&ctx.http) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         if !is_cgi_target(ctx, &config) {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(mut request) = ctx.http.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
@@ -128,7 +128,7 @@ impl Stage<HttpFileContext> for CgiStage {
                     ferron_http::trace_context::current_event_trace_context(&ctx.http);
                 emit_stderr_events(&ctx.http.events, &stderr_string, trace_context);
                 respond_with_failed_exit(ctx, exit_code_str);
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         }
 
@@ -149,7 +149,7 @@ impl Stage<HttpFileContext> for CgiStage {
 
         record_success(ctx, status_code, process_duration, exit_code_option);
 
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 

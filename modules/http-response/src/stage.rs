@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, RuleName, StatusRule};
 use bytes::Bytes;
 use dashmap::DashMap;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
@@ -334,10 +334,15 @@ impl Stage<HttpContext> for HttpResponseStage {
             || c.has_directive("status")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        Ok(Self::evaluate_abort(ctx).is_continue()
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let every_rule_continues = Self::evaluate_abort(ctx).is_continue()
             && Self::evaluate_ip_access(ctx).is_continue()
-            && self.evaluate_status_rules(ctx)?.is_continue())
+            && self.evaluate_status_rules(ctx)?.is_continue();
+        Ok(if every_rule_continues {
+            StageOutcome::Continue
+        } else {
+            StageOutcome::Stop
+        })
     }
 }
 
@@ -345,7 +350,7 @@ impl Stage<HttpContext> for HttpResponseStage {
 ///
 /// This stage evaluates the `early_hints` directive and sends a 103 Early Hints
 /// response with the configured `Link` headers before the final response is ready.
-/// The stage never short-circuits the pipeline: it always returns `Ok(true)`.
+/// The stage never short-circuits the pipeline: it always returns `Ok(StageOutcome::Continue)`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -373,10 +378,10 @@ impl Stage<HttpContext> for EarlyHintsStage {
         c.has_directive("early_hints")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let early_hints = EarlyHintsConfig::from_config(&ctx.configuration);
         if early_hints.links.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let mut headers = HeaderMap::new();
@@ -387,7 +392,7 @@ impl Stage<HttpContext> for EarlyHintsStage {
         }
 
         if headers.is_empty() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         // Attempt to send 103 Early Hints. If it fails (e.g., not supported on
@@ -405,7 +410,7 @@ impl Stage<HttpContext> for EarlyHintsStage {
             }));
         }
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 
@@ -498,7 +503,7 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result, "abort should stop the pipeline");
+        assert_eq!(result, StageOutcome::Stop, "abort should stop the pipeline");
         assert!(matches!(ctx.res, Some(HttpResponse::Abort)));
     }
 
@@ -521,7 +526,11 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "non-abort should continue the pipeline");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "non-abort should continue the pipeline"
+        );
         assert!(ctx.res.is_none());
     }
 
@@ -544,7 +553,11 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result, "blocked IP should stop the pipeline");
+        assert_eq!(
+            result,
+            StageOutcome::Stop,
+            "blocked IP should stop the pipeline"
+        );
         assert!(matches!(
             ctx.res,
             Some(HttpResponse::BuiltinError(403, None))
@@ -570,7 +583,11 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "allowed IP should continue the pipeline");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "allowed IP should continue the pipeline"
+        );
         assert!(ctx.res.is_none());
     }
 
@@ -601,7 +618,10 @@ mod tests {
         let mut blocked_ctx = make_test_context_with_request("/");
         blocked_ctx.remote_address = Some("192.168.1.100:12345".parse().unwrap());
         blocked_ctx.configuration = make_config_with_layer(directives.clone());
-        assert!(!stage.run(&mut blocked_ctx).await.unwrap());
+        assert_eq!(
+            stage.run(&mut blocked_ctx).await.unwrap(),
+            StageOutcome::Stop
+        );
         assert!(matches!(
             blocked_ctx.res,
             Some(HttpResponse::BuiltinError(403, None))
@@ -610,7 +630,10 @@ mod tests {
         let mut allowed_ctx = make_test_context_with_request("/");
         allowed_ctx.remote_address = Some("192.168.1.50:12345".parse().unwrap());
         allowed_ctx.configuration = make_config_with_layer(directives);
-        assert!(stage.run(&mut allowed_ctx).await.unwrap());
+        assert_eq!(
+            stage.run(&mut allowed_ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert!(allowed_ctx.res.is_none());
     }
 
@@ -633,7 +656,11 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result, "status rule should stop the pipeline");
+        assert_eq!(
+            result,
+            StageOutcome::Stop,
+            "status rule should stop the pipeline"
+        );
         assert!(matches!(
             ctx.res,
             Some(HttpResponse::BuiltinError(503, None))
@@ -668,7 +695,7 @@ mod tests {
         ctx.configuration = make_config_with_layer(directives);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result);
+        assert_eq!(result, StageOutcome::Stop);
         if let Some(HttpResponse::Custom(response)) = ctx.res {
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         } else {
@@ -703,7 +730,7 @@ mod tests {
         // Should match
         let mut ctx = make_test_context_with_request("/secret");
         ctx.configuration = make_config_with_layer(directives.clone());
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         assert!(matches!(
             ctx.res,
             Some(HttpResponse::BuiltinError(403, None))
@@ -712,7 +739,7 @@ mod tests {
         // Should not match
         let mut ctx2 = make_test_context_with_request("/other");
         ctx2.configuration = make_config_with_layer(directives);
-        assert!(stage.run(&mut ctx2).await.unwrap());
+        assert_eq!(stage.run(&mut ctx2).await.unwrap(), StageOutcome::Continue);
         assert!(ctx2.res.is_none());
     }
 
@@ -745,7 +772,7 @@ mod tests {
         let mut ctx = make_test_context_with_request("/rewritten/path");
         ctx.routing_uri = Some("/canonical/secret".parse().unwrap());
         ctx.configuration = make_config_with_layer(directives);
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
     }
 
     #[tokio::test]
@@ -775,7 +802,7 @@ mod tests {
         // Should match
         let mut ctx = make_test_context_with_request("/api/v2/users");
         ctx.configuration = make_config_with_layer(directives.clone());
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         assert!(matches!(
             ctx.res,
             Some(HttpResponse::BuiltinError(410, None))
@@ -784,7 +811,7 @@ mod tests {
         // Should not match
         let mut ctx2 = make_test_context_with_request("/api/users");
         ctx2.configuration = make_config_with_layer(directives);
-        assert!(stage.run(&mut ctx2).await.unwrap());
+        assert_eq!(stage.run(&mut ctx2).await.unwrap(), StageOutcome::Continue);
         assert!(ctx2.res.is_none());
     }
 

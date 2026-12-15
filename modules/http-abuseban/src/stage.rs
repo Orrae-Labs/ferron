@@ -1,6 +1,6 @@
 //! HTTP request stage for abuse ban checks.
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -28,9 +28,9 @@ impl AbuseProtectionStage {
         Self { registry }
     }
 
-    fn run_abuse_protection(&self, context: &mut HttpContext) -> bool {
+    fn run_abuse_protection(&self, context: &mut HttpContext) -> StageOutcome {
         let Some(parsed) = parse_abuse_protection_config(&context.configuration) else {
-            return true;
+            return StageOutcome::Continue;
         };
 
         let protection: &AbuseProtection = match context.extensions.entry::<AbuseProtection>() {
@@ -46,7 +46,7 @@ impl AbuseProtectionStage {
         // Without a client IP (e.g. Unix socket listeners) we cannot apply
         // IP-based abuse bans; allow the request through.
         let Some(client_ip) = client_ip else {
-            return true;
+            return StageOutcome::Continue;
         };
 
         match protection {
@@ -65,7 +65,7 @@ impl AbuseProtectionStage {
                             remaining.as_secs(),
                             log_rejections,
                         );
-                        return false;
+                        return StageOutcome::Stop;
                     }
                     BanCheck::Expired { reason } => {
                         // Only the first observer of an expiry sees this variant, so
@@ -94,7 +94,7 @@ impl AbuseProtectionStage {
                 CustomAccessLogField::String("skip".into()),
             );
         }
-        true
+        StageOutcome::Continue
     }
 
     /// Records the location's configured `abuse_event` for the client, if any.
@@ -280,12 +280,13 @@ impl Stage<HttpContext> for AbuseProtectionStage {
             .is_some_and(|c| c.has_directive("abuse_protection") || c.has_directive("abuse_event"))
     }
 
-    async fn run(&self, context: &mut HttpContext) -> Result<bool, PipelineError> {
-        let to_continue = self.run_abuse_protection(context);
-        if to_continue {
-            self.record_configured_abuse_event(context);
+    async fn run(&self, context: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        let outcome = self.run_abuse_protection(context);
+        match outcome {
+            StageOutcome::Continue => self.record_configured_abuse_event(context),
+            StageOutcome::Stop => {}
         }
-        Ok(to_continue)
+        Ok(outcome)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
@@ -375,7 +376,11 @@ mod tests {
         let mut ctx = make_context(addr, config);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "non-banned IP should pass through");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "non-banned IP should pass through"
+        );
         assert!(ctx.res.is_none(), "no response should be set");
     }
 
@@ -407,7 +412,7 @@ mod tests {
         let mut ctx = make_context(addr, config);
 
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result, "banned IP should be rejected");
+        assert_eq!(result, StageOutcome::Stop, "banned IP should be rejected");
         let Some(HttpResponse::BuiltinError(status, _)) = &ctx.res else {
             panic!("expected a built-in error response");
         };
@@ -485,11 +490,11 @@ mod tests {
         // Banned IP rejected
         let mut ctx1 = make_context(banned_addr, config.clone());
         let first_result = stage.run(&mut ctx1).await.unwrap();
-        assert!(!first_result);
+        assert_eq!(first_result, StageOutcome::Stop);
 
         let mut ctx2 = make_context(allowed_addr, config);
         let second_result = stage.run(&mut ctx2).await.unwrap();
-        assert!(second_result);
+        assert_eq!(second_result, StageOutcome::Continue);
     }
 
     #[tokio::test]
@@ -657,7 +662,7 @@ mod tests {
         let mut ctx = make_context(addr, make_config_with_abuse());
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
 
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         let Some(HttpResponse::BuiltinError(status, _)) = &ctx.res else {
             panic!("expected a built-in error response");
         };
@@ -678,7 +683,7 @@ mod tests {
         let mut ctx = make_context(addr, make_config_with_log_rejections());
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
 
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         assert_eq!(
             log_summaries(&recorder)
                 .iter()
@@ -700,7 +705,7 @@ mod tests {
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
 
         // Expired bans no longer block the request...
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(ctx.res.is_none());
         // ...and the expiry transition is logged exactly once.
         assert_eq!(
@@ -713,7 +718,7 @@ mod tests {
 
         let mut ctx = make_context(addr, make_config_with_abuse());
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(
             log_summaries(&recorder)
                 .iter()

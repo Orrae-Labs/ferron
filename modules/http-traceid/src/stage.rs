@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
@@ -45,9 +45,9 @@ impl Stage<HttpContext> for HttpTraceIdStage {
         c.has_directive("trace_id_header")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(trace_id_config) = TraceIdConfig::from_layered_config(&ctx.configuration) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         if trace_id_config.reflect_request
@@ -58,12 +58,12 @@ impl Stage<HttpContext> for HttpTraceIdStage {
                     != Some("1")
             })
         {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         ctx.extensions.insert::<TraceIdConfig>(trace_id_config);
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {

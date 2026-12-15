@@ -6,7 +6,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpErrorContext;
 use ferron_http::file_descriptor::ReusedFile;
@@ -43,10 +43,10 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpErrorContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpErrorContext) -> Result<StageOutcome, PipelineError> {
         // Skip if a response has already been set
         if ctx.res.is_some() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let error_code = ctx.error_code;
@@ -86,14 +86,14 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
 
             if placeholders_enabled && let Some(response) = placeholder_response(ctx, path).await {
                 ctx.res = Some(response?);
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
 
             ctx.res = Some(file_response(ctx, file, meta.len())?);
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 

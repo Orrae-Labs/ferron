@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
-use ferron_core::pipeline::Stage as _;
+use ferron_core::pipeline::{Stage as _, StageOutcome};
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::CompositeEventSink;
 use http::StatusCode;
@@ -50,7 +50,10 @@ fn request_through_stage(
     let mut configuration = LayeredConfiguration::new();
     configuration.add_layer(block);
     ctx.configuration = configuration;
-    assert!(block_on(stage.run(&mut ctx)).unwrap());
+    assert_eq!(
+        block_on(stage.run(&mut ctx)).unwrap(),
+        StageOutcome::Continue
+    );
     (stage, ctx)
 }
 

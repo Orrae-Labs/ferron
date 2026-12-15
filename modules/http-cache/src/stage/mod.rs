@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ahash::AHashMap;
 use async_trait::async_trait;
 use dashmap::DashMap;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
 use http::HeaderMap;
@@ -362,7 +362,7 @@ impl Stage<HttpContext> for HttpCacheStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         run_helpers::run_forward(self, ctx).await
     }
 

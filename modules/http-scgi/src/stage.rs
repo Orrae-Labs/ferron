@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -42,13 +42,13 @@ impl Stage<HttpContext> for ScgiStage {
         config.is_some_and(|b| b.has_directive("scgi"))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(config) = ScgiConfiguration::from_http_ctx(ctx) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let Some(mut request) = ctx.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
@@ -108,7 +108,7 @@ impl Stage<HttpContext> for ScgiStage {
             Err(err) if is_service_unavailable(&err) => {
                 respond_service_unavailable(ctx, &err, upstream_address, scgi_to_fixed);
                 // The 503 is the response; later stages must not replace it.
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
             Err(err) => return Err(PipelineError::custom(err.to_string())),
         };
@@ -136,7 +136,7 @@ impl Stage<HttpContext> for ScgiStage {
             scgi_to_fixed,
         );
 
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 

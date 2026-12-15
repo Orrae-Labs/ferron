@@ -17,7 +17,7 @@ use async_compression::tokio::bufread::{BrotliEncoder, DeflateEncoder, GzipEncod
 use async_compression::zstd::CParameter;
 use bytes::Bytes;
 use ferron_compression_dictionary::{DictionaryCoding, HASH_LEN};
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint as CoreStageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::cache_control::CacheControl;
@@ -310,7 +310,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let accept_encoding = ctx
             .req
             .as_ref()
@@ -328,7 +328,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
         let compression_enabled = ctx.configuration.get_flag("dynamic_compressed", true);
 
         if !compression_enabled {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let revalidated = ctx
@@ -359,7 +359,7 @@ impl Stage<HttpContext> for DynamicCompressionStage {
             dictionaries,
         });
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     #[inline]

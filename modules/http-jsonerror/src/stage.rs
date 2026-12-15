@@ -4,7 +4,7 @@
 //! for HTTP 4xx/5xx error responses.
 
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpErrorContext;
 use http::{HeaderValue, Response, header};
@@ -91,13 +91,13 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
         c.has_directive("json_errors")
     }
 
-    async fn run(&self, ctx: &mut HttpErrorContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpErrorContext) -> Result<StageOutcome, PipelineError> {
         if ctx.res.is_some() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(config) = JsonErrorConfig::from_config(&ctx.configuration) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let status = ctx.error_code;
@@ -135,7 +135,7 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
             .map_err(|e| PipelineError::custom(e.to_string()))?;
 
         ctx.res = Some(response);
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 
@@ -362,7 +362,7 @@ mod tests {
             ),
         );
         let (proceed, content_type, body) = run_stage!(&mut ctx);
-        assert!(!proceed);
+        assert_eq!(proceed, StageOutcome::Stop);
         assert_eq!(content_type, "application/problem+json");
         assert_eq!(
             body,
@@ -400,7 +400,7 @@ mod tests {
         // Requirement (json-error.md, "Simple format").
         let mut ctx = error_context(404, json_errors(vec![], vec![("format", string("simple"))]));
         let (proceed, content_type, body) = run_stage!(&mut ctx);
-        assert!(!proceed);
+        assert_eq!(proceed, StageOutcome::Stop);
         assert_eq!(content_type, "application/json");
         assert_eq!(
             body,
@@ -441,7 +441,10 @@ mod tests {
     #[tokio::test]
     async fn disabled_directive_leaves_response_unset() {
         let mut ctx = error_context(404, json_errors(vec![boolean(false)], vec![]));
-        assert!(JsonErrorStage.run(&mut ctx).await.unwrap());
+        assert_eq!(
+            JsonErrorStage.run(&mut ctx).await.unwrap(),
+            StageOutcome::Continue
+        );
         assert!(ctx.res.is_none());
     }
 }

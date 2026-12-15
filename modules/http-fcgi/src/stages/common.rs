@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ferron_core::pipeline::PipelineError;
+use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpRequest, HttpResponse};
@@ -101,7 +101,7 @@ pub(super) fn finish_environment(
 
 /// Sends the request to the `FastCGI` backend and stores its response in `http.res`.
 ///
-/// Returns `Ok(false)` once a response (the backend's, or a 503 when the backend is down) is set.
+/// Returns `Ok(StageOutcome::Stop)` once a response (the backend's, or a 503 when the backend is down) is set.
 ///
 /// # Errors
 ///
@@ -117,7 +117,7 @@ pub(super) async fn execute(
     request: HttpRequest,
     env_builder: cegla_fcgi::client::CgiBuilder,
     backend: Backend<'_>,
-) -> Result<bool, PipelineError> {
+) -> Result<StageOutcome, PipelineError> {
     // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
     let backend_url: Cow<'_, str> = backend
         .url
@@ -143,7 +143,7 @@ pub(super) async fn execute(
     .await?
     else {
         // The backend is down; a 503 is already set.
-        return Ok(false);
+        return Ok(StageOutcome::Stop);
     };
 
     let status_code = response.status().as_u16();
@@ -157,7 +157,7 @@ pub(super) async fn execute(
         backend.script_filename,
     );
 
-    Ok(false)
+    Ok(StageOutcome::Stop)
 }
 
 /// Takes a pooled connection, sends the request on it and wraps the response body so the

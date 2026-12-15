@@ -15,7 +15,7 @@ use std::sync::Arc;
 use ferron_core::config::Variables;
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
@@ -131,7 +131,7 @@ impl Stage<HttpContext> for VariablesStage {
         c.has_directive("set_var") || c.has_directive("log_field")
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let rules = parse_set_var_rules(&ctx.configuration);
         let mappings = config::evaluate_set_var_rules(rules, ctx);
         let set_count = mappings.len();
@@ -142,7 +142,7 @@ impl Stage<HttpContext> for VariablesStage {
             "ferron.variables.set",
             TraceAttributeValue::I64(i64::try_from(set_count).unwrap_or(i64::MAX)),
         );
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
@@ -293,7 +293,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
 
@@ -302,7 +302,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.txt", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
 
@@ -312,7 +312,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "file_type", Some(block));
         let mut ctx = make_test_context("/file.pdf", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(
             ctx.variables.get("file_type"),
             Some(&"document".to_string())
@@ -325,7 +325,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
 
@@ -334,7 +334,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
 
@@ -344,7 +344,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.txt", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("not_pdf"), Some(&"1".to_string()));
     }
 
@@ -354,7 +354,7 @@ mod tests {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("not_pdf"));
     }
 
@@ -364,7 +364,7 @@ mod tests {
         let mut ctx = make_test_context("/any", Some(config));
         ctx.remote_address = Some("192.168.1.100:12345".parse().unwrap());
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_local"), Some(&"1".to_string()));
     }
 
@@ -378,7 +378,7 @@ mod tests {
                 .insert("user-agent", "Mozilla/5.0".parse().unwrap());
         }
         let stage = VariablesStage;
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_browser"), Some(&"1".to_string()));
     }
 

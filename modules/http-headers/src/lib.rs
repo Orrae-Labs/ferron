@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::PipelineError;
+use ferron_core::pipeline::{PipelineError, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -60,10 +60,10 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let config = match config::parse_headers_config(ctx) {
             Ok(Some(cfg)) => cfg,
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(StageOutcome::Continue),
             Err(e) => {
                 ctx.events.emit(Event::Log(LogEvent {
                     level: LogLevel::Error,
@@ -73,7 +73,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                     attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
                 }));
-                return Ok(true);
+                return Ok(StageOutcome::Continue);
             }
         };
 
@@ -104,7 +104,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
                     ),
                     trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
                 }));
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
         }
 
@@ -119,7 +119,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
         };
         ctx.extensions.insert::<HeadersContext>(headers_ctx);
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     #[inline]

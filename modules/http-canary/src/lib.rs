@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
@@ -215,10 +215,10 @@ impl Stage<HttpContext> for CanaryStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let entries = parse_canary_config(&ctx.configuration);
         let Some(config) = entries.into_iter().next_back() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         // Use the layer Arc pointer identities as a cache key. When the
@@ -244,7 +244,7 @@ impl Stage<HttpContext> for CanaryStage {
         let variant_index = compiled.ring.get(resolution.value.as_bytes());
         let Some(variant) = variant_index.and_then(|i| compiled.config.variants.get(i)) else {
             // No variants configured, nothing to branch on.
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let variant_name = variant.name.clone();
@@ -306,7 +306,7 @@ impl Stage<HttpContext> for CanaryStage {
             TraceAttributeValue::I64(i64::from(variant.weight)),
         );
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
@@ -726,7 +726,7 @@ mod tests {
             state: Arc::new(CanaryState::default()),
         };
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
 
         let variant = ctx.variables.get(CANARY_VARIANT_VAR).cloned().unwrap();
         assert!(variant == "stable" || variant == "new");

@@ -14,7 +14,7 @@ use ferron_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationValue,
 };
-use ferron_core::pipeline::Stage as _;
+use ferron_core::pipeline::{Stage as _, StageOutcome};
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{CompositeEventSink, TraceAttributeValue};
 use http::header::{self, HeaderName, HeaderValue};
@@ -160,7 +160,10 @@ impl Fixture {
         response_headers: &[(&str, HeaderValue)],
         length: BodyLength,
     ) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
-        assert!(block_on(self.stage.run(ctx)).unwrap());
+        assert_eq!(
+            block_on(self.stage.run(ctx)).unwrap(),
+            StageOutcome::Continue
+        );
         let mut response = http::Response::new(
             Full::new(Bytes::from_static(PAGE))
                 .map_err(|never| match never {})
@@ -583,9 +586,15 @@ fn the_dictionary_is_served_at_its_url_over_https_only() {
     let mut ctx = fixture.context(&fixture.url(), &[("accept-encoding", "identity")], true);
     // The compression stage passes the request on; the serving stage
     // answers and stops the pipeline.
-    assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
+    assert_eq!(
+        block_on(fixture.stage.run(&mut ctx)).unwrap(),
+        StageOutcome::Continue
+    );
     assert!(ctx.res.is_none());
-    assert!(!block_on(fixture.serving.run(&mut ctx)).unwrap());
+    assert_eq!(
+        block_on(fixture.serving.run(&mut ctx)).unwrap(),
+        StageOutcome::Stop
+    );
     block_on(fixture.stage.run_inverse(&mut ctx)).unwrap();
     let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
         panic!("no dictionary response");
@@ -599,7 +608,10 @@ fn the_dictionary_is_served_at_its_url_over_https_only() {
     assert_eq!(body_bytes(response), TEMPLATE);
 
     let mut plain = fixture.context(&fixture.url(), &[], false);
-    assert!(block_on(fixture.serving.run(&mut plain)).unwrap());
+    assert_eq!(
+        block_on(fixture.serving.run(&mut plain)).unwrap(),
+        StageOutcome::Continue
+    );
     assert!(plain.res.is_none());
 }
 
@@ -607,8 +619,14 @@ fn the_dictionary_is_served_at_its_url_over_https_only() {
 fn the_dictionary_response_itself_gets_plain_compression() {
     let fixture = Fixture::new();
     let mut ctx = fixture.context(&fixture.url(), &[("accept-encoding", "gzip")], true);
-    assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
-    assert!(!block_on(fixture.serving.run(&mut ctx)).unwrap());
+    assert_eq!(
+        block_on(fixture.stage.run(&mut ctx)).unwrap(),
+        StageOutcome::Continue
+    );
+    assert_eq!(
+        block_on(fixture.serving.run(&mut ctx)).unwrap(),
+        StageOutcome::Stop
+    );
     block_on(fixture.stage.run_inverse(&mut ctx)).unwrap();
     let Some(HttpResponse::Custom(response)) = ctx.res.take() else {
         panic!("no dictionary response");
@@ -746,7 +764,11 @@ fn the_dictionary_is_not_served_while_dynamic_compression_is_off() {
         // The serving stage stops the pipeline only when it answers.
         assert_eq!(
             block_on(fixture.serving.run(&mut ctx)).unwrap(),
-            !served,
+            if served {
+                StageOutcome::Stop
+            } else {
+                StageOutcome::Continue
+            },
             "dynamic_compressed {compressed}"
         );
         assert_eq!(ctx.res.is_some(), served, "dynamic_compressed {compressed}");
@@ -761,7 +783,10 @@ fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
     for coding in DictionaryCoding::ALL {
         let sent = format!("W/\"v1-dynamic-{}-{}\"", coding.token(), fixture.hash);
         let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
-        assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
+        assert_eq!(
+            block_on(fixture.stage.run(&mut ctx)).unwrap(),
+            StageOutcome::Continue
+        );
         let request = ctx.req.as_ref().unwrap();
         assert_eq!(
             request.headers()[header::IF_NONE_MATCH],
@@ -778,7 +803,10 @@ fn a_delta_tag_reaches_the_backend_as_the_backend_tag() {
     );
     for sent in [short, upper] {
         let mut ctx = fixture.context("/articles/1", &[("if-none-match", &sent)], true);
-        assert!(block_on(fixture.stage.run(&mut ctx)).unwrap());
+        assert_eq!(
+            block_on(fixture.stage.run(&mut ctx)).unwrap(),
+            StageOutcome::Continue
+        );
         let request = ctx.req.as_ref().unwrap();
         assert_eq!(request.headers()[header::IF_NONE_MATCH], sent.as_str());
     }

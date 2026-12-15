@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::{HttpContext, HttpResponse};
 use http::Response;
@@ -40,16 +40,16 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let Some(req) = ctx.req.as_ref() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let path = req.uri().path().to_string();
 
         // Only handle ACME challenge paths
         if !path.starts_with("/.well-known/acme-challenge/") {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         // Look up the key authorization from the shared ACME state:
@@ -95,10 +95,10 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
                         ))
                     })?,
             ));
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         // No matching token found, let the pipeline continue (could eventually 404)
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }

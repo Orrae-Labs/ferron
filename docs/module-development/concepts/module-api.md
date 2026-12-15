@@ -29,7 +29,7 @@ Stages form the request pipeline. `C` is the context type, for example `HttpCont
 - `name() -> &str`: unique within `C`.
 - `constraints() -> Vec<StageConstraint>`: `Before` and `After` ordering.
 - `is_applicable(config: Option<&ServerConfigurationBlock>) -> bool`: called when building with `StageRegistry::build_with_config`. Return `false` to omit the stage when its directive is absent.
-- `run(&self, ctx: &mut C) -> Result<bool, PipelineError>`: forward pass. `Ok(true)` continues, `Ok(false)` stops gracefully, and `Err` stops with an error.
+- `run(&self, ctx: &mut C) -> Result<StageOutcome, PipelineError>`: forward pass. `Ok(StageOutcome::Continue)` continues, `Ok(StageOutcome::Stop)` stops gracefully, and `Err` stops with an error.
 - `run_inverse(&self, ctx: &mut C) -> Result<(), PipelineError>`: reverse pass for cleanup and response modification.
 
 Per-request state goes into `ctx.extensions` (`TypeMap`). Threads share stages, so do not store request state in `self`.

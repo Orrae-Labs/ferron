@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -89,17 +89,17 @@ impl Stage<HttpContext> for HttpsRedirectStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // Skip if:
         // - no https_port configured (TLS not enabled for this listener)
         // - already encrypted (came in over HTTPS)
         // - X-Forwarded-Proto: https indicates proxy already handled TLS
         // - listener port equals https_port (no separate HTTPS listener)
         let Some(https_port) = ctx.https_port else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
         if ctx.encrypted || ctx.local_address.is_some_and(|a| a.port() == https_port) {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         if let Some(req) = ctx.req.as_ref()
@@ -109,7 +109,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("https"))
         {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         // Check per-host configuration: `https_redirect false` disables the redirect
@@ -120,11 +120,11 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             .unwrap_or(true);
 
         if !redirect_enabled {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(https_url) = build_https_url(ctx) else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let location = HeaderValue::from_str(&https_url)
@@ -159,7 +159,7 @@ impl Stage<HttpContext> for HttpsRedirectStage {
             TraceAttributeValue::String(https_url),
         );
 
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 
@@ -213,7 +213,7 @@ mod tests {
         );
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result, "should stop the pipeline");
+        assert_eq!(result, StageOutcome::Stop, "should stop the pipeline");
         if let Some(HttpResponse::Custom(resp)) = ctx.res {
             assert_eq!(resp.status(), 308);
             assert_eq!(
@@ -230,7 +230,7 @@ mod tests {
         let mut ctx = make_test_context(Some("example.com"), true, Some(443), None);
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "should continue pipeline");
+        assert_eq!(result, StageOutcome::Continue, "should continue pipeline");
         assert!(ctx.res.is_none());
     }
 
@@ -239,7 +239,7 @@ mod tests {
         let mut ctx = make_test_context(Some("example.com"), false, None, None);
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "should continue pipeline");
+        assert_eq!(result, StageOutcome::Continue, "should continue pipeline");
         assert!(ctx.res.is_none());
     }
 
@@ -262,7 +262,11 @@ mod tests {
         }
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "should continue pipeline due to X-Forwarded-Proto");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "should continue pipeline due to X-Forwarded-Proto"
+        );
         assert!(ctx.res.is_none());
     }
 
@@ -276,7 +280,7 @@ mod tests {
         );
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(!result);
+        assert_eq!(result, StageOutcome::Stop);
         if let Some(HttpResponse::Custom(resp)) = ctx.res {
             assert_eq!(
                 resp.headers()[http::header::LOCATION],
@@ -309,7 +313,11 @@ mod tests {
 
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result, "should continue when redirect is disabled");
+        assert_eq!(
+            result,
+            StageOutcome::Continue,
+            "should continue when redirect is disabled"
+        );
         assert!(ctx.res.is_none());
     }
 
@@ -321,8 +329,9 @@ mod tests {
                 make_test_context(Some(hostname), false, Some(443), Some(hostname.to_string()));
             let stage = HttpsRedirectStage;
             let result = stage.run(&mut ctx).await.unwrap();
-            assert!(
-                !result,
+            assert_eq!(
+                result,
+                StageOutcome::Stop,
                 "should redirect localhost hostname to HTTPS: {hostname}"
             );
             if let Some(HttpResponse::Custom(resp)) = ctx.res {
@@ -341,8 +350,9 @@ mod tests {
         ctx.local_address = Some("0.0.0.0:8080".parse().unwrap());
         let stage = HttpsRedirectStage;
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(
+        assert_eq!(
             result,
+            StageOutcome::Continue,
             "should continue when listener port equals https_port"
         );
         assert!(ctx.res.is_none());

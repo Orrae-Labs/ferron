@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ferron_core::config::ServerConfigurationValue;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
@@ -227,19 +227,19 @@ impl Stage<HttpFileContext> for StaticFileStage {
     }
 
     #[inline]
-    async fn run(&self, ctx: &mut HttpFileContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
         // Skip if root is not configured
         if ctx.http.configuration.get_value("root", false).is_none() {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let Some(request) = ctx.http.req.take() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let Some(file) = ctx.file.take() else {
             ctx.http.req = Some(request);
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
         let metadata = file
             .metadata()
@@ -249,7 +249,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
         if ctx.path_info.is_some() || !metadata.is_file() {
             ctx.http.req = Some(request);
             ctx.file = Some(file);
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         record_file_path(ctx);
@@ -263,7 +263,7 @@ impl Stage<HttpFileContext> for StaticFileStage {
         )
         .await?;
         respond(ctx, request, reply);
-        Ok(false)
+        Ok(StageOutcome::Stop)
     }
 }
 

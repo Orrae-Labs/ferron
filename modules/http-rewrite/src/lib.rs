@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use ferron_core::loader::ModuleLoader;
-use ferron_core::pipeline::{PipelineError, Stage};
+use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpContext;
@@ -197,7 +197,7 @@ impl Stage<HttpContext> for RewriteStage {
         config.is_some_and(|c| c.has_directive("rewrite"))
     }
 
-    async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let rules = parse_rewrite_config(&ctx.configuration, &self.engine);
         if rules.is_empty() {
             ctx.get_span_attributes()
@@ -208,7 +208,7 @@ impl Stage<HttpContext> for RewriteStage {
                 "ferron.rewrite.applied".into(),
                 CustomAccessLogField::Bool(false),
             );
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         }
 
         let root = ctx
@@ -217,7 +217,7 @@ impl Stage<HttpContext> for RewriteStage {
             .and_then(|v| v.as_string_with_interpolations(ctx));
 
         let Some(req) = ctx.req.as_mut() else {
-            return Ok(true);
+            return Ok(StageOutcome::Continue);
         };
 
         let original_url = format!(
@@ -239,12 +239,12 @@ impl Stage<HttpContext> for RewriteStage {
                     "ferron.rewrite.applied".into(),
                     CustomAccessLogField::Bool(false),
                 );
-                return Ok(true);
+                return Ok(StageOutcome::Continue);
             }
             RewriteResult::InvalidRewrite { rule_index } => {
                 ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
                 record_invalid_rewrite(ctx, &rules, rule_index);
-                return Ok(false);
+                return Ok(StageOutcome::Stop);
             }
             RewriteResult::Rewritten { url, steps } => (url, steps),
         };
@@ -260,7 +260,7 @@ impl Stage<HttpContext> for RewriteStage {
             uri.into_parts().path_and_query
         } else {
             ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         };
         uri_parts.path_and_query = new_path_and_query;
 
@@ -268,7 +268,7 @@ impl Stage<HttpContext> for RewriteStage {
             *req.uri_mut() = new_uri;
         } else {
             ctx.res = Some(ferron_http::HttpResponse::BuiltinError(400, None));
-            return Ok(false);
+            return Ok(StageOutcome::Stop);
         }
 
         if should_log {
@@ -277,7 +277,7 @@ impl Stage<HttpContext> for RewriteStage {
         emit_rewrite_metrics(ctx, &rules, &steps);
         record_rewrite_applied(ctx, &rules, &steps);
 
-        Ok(true)
+        Ok(StageOutcome::Continue)
     }
 }
 
@@ -526,7 +526,7 @@ mod tests {
     async fn rewritten_path(config: LayeredConfiguration, url: &str) -> String {
         let mut ctx = make_test_context(url, Some(config));
         let stage = RewriteStage::new(Arc::default());
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(ctx.res.is_none());
         ctx.req.as_ref().unwrap().uri().path().to_string()
     }
@@ -578,7 +578,7 @@ mod tests {
         let mut ctx = make_test_context("/old/path", Some(config));
         let stage = RewriteStage::new(Arc::default());
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert!(ctx.res.is_none());
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/new/path");
     }
@@ -589,7 +589,7 @@ mod tests {
         let mut ctx = make_test_context("/api/users?page=2", Some(config));
         let stage = RewriteStage::new(Arc::default());
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert_eq!(
             ctx.req
                 .as_ref()
@@ -615,7 +615,7 @@ mod tests {
         let mut ctx = make_test_context("/a/test", Some(config));
         let stage = RewriteStage::new(Arc::default());
         let result = stage.run(&mut ctx).await.unwrap();
-        assert!(result);
+        assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/b/test");
     }
 
@@ -624,7 +624,7 @@ mod tests {
         let config = make_rewrite_config(vec![("^/x/(.*)", "/y/$1", None)]);
         let mut ctx = make_test_context("/x/foo", Some(config));
         let stage = RewriteStage::new(Arc::default());
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.original_uri.as_ref().unwrap().path(), "/x/foo");
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/y/foo");
     }
@@ -637,7 +637,7 @@ mod tests {
         ]);
         let mut ctx = make_test_context("/legacy/foo", Some(config));
         let stage = RewriteStage::new(Arc::default());
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/current/foo");
         assert_eq!(
             span_attr(&mut ctx, "ferron.rewrite.rule_index"),
@@ -662,7 +662,7 @@ mod tests {
         ]);
         let mut ctx = make_test_context("/bad/path", Some(config));
         let stage = RewriteStage::new(Arc::default());
-        assert!(!stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
         assert!(matches!(
             ctx.res,
             Some(ferron_http::HttpResponse::BuiltinError(400, None))
@@ -682,7 +682,7 @@ mod tests {
         )]);
         let mut ctx = make_test_context("/old/path", Some(config));
         let stage = RewriteStage::new(Arc::default());
-        assert!(stage.run(&mut ctx).await.unwrap());
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(
             span_attr(&mut ctx, "ferron.rewrite.rule_name"),
             Some(TraceAttributeValue::String("legacy-redirect".to_string()))
