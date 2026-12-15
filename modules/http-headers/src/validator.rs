@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use ferron_core::config::validator::{
-    entry_span, first_entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, first_entry_span,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,

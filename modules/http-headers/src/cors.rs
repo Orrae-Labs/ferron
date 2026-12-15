@@ -82,7 +82,7 @@ pub(crate) fn apply_cors_headers(
                     o.insert(value);
                 }
             }
-        };
+        }
     }
 
     // Access-Control-Allow-Origin
@@ -115,10 +115,10 @@ pub(crate) fn apply_cors_headers(
             headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, header_value);
         }
     }
-    if let Some(max_age) = cors.max_age {
-        if let Ok(header_value) = HeaderValue::from_str(&max_age.to_string()) {
-            headers.insert(ACCESS_CONTROL_MAX_AGE, header_value);
-        }
+    if let Some(max_age) = cors.max_age
+        && let Ok(header_value) = HeaderValue::from_str(&max_age.to_string())
+    {
+        headers.insert(ACCESS_CONTROL_MAX_AGE, header_value);
     }
     if !cors.expose_headers.is_empty() {
         let exposed = cors.expose_headers.join(", ");
