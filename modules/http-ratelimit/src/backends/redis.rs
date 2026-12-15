@@ -114,6 +114,10 @@ redis.call('PEXPIRE', key, ttl_ms)
 return {allowed, retry_after_ms}
 ";
 
+/// The token-bucket script with its SHA-1 computed once for the process.
+static TOKEN_BUCKET_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| redis::Script::new(TOKEN_BUCKET_LUA));
+
 /// Distributed backend backed by Redis or Valkey (RESP-compatible).
 #[derive(Clone)]
 #[expect(
@@ -184,9 +188,8 @@ impl RedisBackend {
                     Ok::<_, RedisBackendError>(tokio::sync::Mutex::new(manager))
                 })
                 .await?;
-            let script = redis::Script::new(TOKEN_BUCKET_LUA);
             let mut guard = mutex.lock().await;
-            let invoke_result: Result<(i32, i64), _> = script
+            let invoke_result: Result<(i32, i64), _> = TOKEN_BUCKET_SCRIPT
                 .key(redis_key)
                 .arg(i64::try_from(capacity).unwrap_or(i64::MAX))
                 .arg(refill_rate)
