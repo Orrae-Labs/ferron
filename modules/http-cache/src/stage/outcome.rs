@@ -1,7 +1,7 @@
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::HttpContext;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context;
-use ferron_http::HttpContext;
 use ferron_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue, MetricEvent, MetricType,
     MetricValue, TraceAttributeValue,

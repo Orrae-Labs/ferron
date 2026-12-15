@@ -37,7 +37,7 @@ use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
 use crate::store::persist::record::{
-    decode_next, encode_delete, encode_put, DecodeError, DecodedRecord, FieldTooLong,
+    DecodeError, DecodedRecord, FieldTooLong, decode_next, encode_delete, encode_put,
 };
 use crate::store::types::StoredEntry;
 
@@ -831,10 +831,10 @@ impl PersistManager {
     fn drain_due(&self) {
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
-            if zone.flush_due() {
-                if let Err(error) = zone.flush() {
-                    zone.on_flush_error(&error);
-                }
+            if zone.flush_due()
+                && let Err(error) = zone.flush()
+            {
+                zone.on_flush_error(&error);
             }
         }
     }

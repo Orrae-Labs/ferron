@@ -40,8 +40,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::StatusCode;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::lscache::ScopedTag;
 use crate::policy::CacheScope;
@@ -636,16 +636,17 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use http::header::{HeaderName, HeaderValue, ACCEPT_ENCODING, CACHE_CONTROL};
     use http::HeaderMap;
+    use http::header::{ACCEPT_ENCODING, CACHE_CONTROL, HeaderName, HeaderValue};
 
     use crate::lscache::ScopedTag;
     use crate::policy::CacheScope;
     use crate::store::types::{StoredEntry, VaryRule};
 
     use super::{
-        decode_next, encode_delete, encode_entry_payload, encode_put, frame, DecodeError,
-        DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY, RECORD_PUT_WITHOUT_AUTHORIZED,
+        DecodeError, DecodedRecord, RECORD_DELETE, RECORD_PUT, RECORD_PUT_LEGACY,
+        RECORD_PUT_WITHOUT_AUTHORIZED, decode_next, encode_delete, encode_entry_payload,
+        encode_put, frame,
     };
 
     fn test_entry() -> StoredEntry {

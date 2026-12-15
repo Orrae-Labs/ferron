@@ -1,16 +1,16 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use ferron_http::trace_context;
 use ferron_http::HttpContext;
+use ferron_http::trace_context;
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::header::HeaderName;
 
+use crate::SECONDARY_RUNTIME;
 use crate::config::{CacheZoneId, PurgePropagationConfig};
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 use crate::store::CacheStore;
-use crate::SECONDARY_RUNTIME;
 use ferron_observability::{MetricAttributeValue, MetricEvent, MetricType, MetricValue};
 
 pub(super) const PURGE_SOURCE_HEADER: HeaderName = HeaderName::from_static("x-purge-source");
@@ -166,18 +166,18 @@ pub(super) fn purge(
             trace_context: trace_context::current_event_trace_context(ctx),
         }));
 
-        if let Some(propagation) = propagation {
-            if let Some(url) = &propagation.control_plane_url {
-                let paths = collect_propagation_paths(operations);
-                if !paths.is_empty() {
-                    spawn_propagation_webhooks(
-                        url.clone(),
-                        propagation.shared_secret.clone(),
-                        propagation.node_id.clone(),
-                        paths,
-                        ctx,
-                    );
-                }
+        if let Some(propagation) = propagation
+            && let Some(url) = &propagation.control_plane_url
+        {
+            let paths = collect_propagation_paths(operations);
+            if !paths.is_empty() {
+                spawn_propagation_webhooks(
+                    url.clone(),
+                    propagation.shared_secret.clone(),
+                    propagation.node_id.clone(),
+                    paths,
+                    ctx,
+                );
             }
         }
     } else {
@@ -330,10 +330,13 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
         }
         cert_result => {
             for cert in cert_result.certs {
-                if let Err(err) = root_store.add(cert) {
-                    ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                } else {
-                    found_any = true;
+                match root_store.add(cert) {
+                    Err(err) => {
+                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
+                    }
+                    _ => {
+                        found_any = true;
+                    }
                 }
             }
         }

@@ -18,8 +18,8 @@ fn begin_fetch_returns_leader_and_follower() {
 
 #[test]
 fn complete_fetch_notifies_waiters() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let store = CacheStore::new(4);
     let key = "https://example.com/notify-test";

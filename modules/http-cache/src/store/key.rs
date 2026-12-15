@@ -48,12 +48,12 @@ pub(super) fn build_entry_key<S: BuildHasher>(
     key.push_str("scope=");
     key.push_str(scope.as_str());
 
-    if scope == CacheScope::Private {
-        if let Some(private_key) = private_key {
-            key.push('\n');
-            key.push_str("private=");
-            key.push_str(private_key);
-        }
+    if scope == CacheScope::Private
+        && let Some(private_key) = private_key
+    {
+        key.push('\n');
+        key.push_str("private=");
+        key.push_str(private_key);
     }
 
     for name in &vary.header_names {
@@ -177,12 +177,12 @@ fn header_values(headers: &HeaderMap, name: &HeaderName) -> String {
 
 #[cfg(test)]
 mod tests {
-    use http::header::{HeaderName, ACCEPT_LANGUAGE};
     use http::HeaderMap;
+    use http::header::{ACCEPT_LANGUAGE, HeaderName};
 
     use crate::policy::CacheScope;
 
-    use super::{build_entry_key, normalize_key_value, resolve_vary_value, VaryRule};
+    use super::{VaryRule, build_entry_key, normalize_key_value, resolve_vary_value};
 
     fn vary_on(headers: &[HeaderName]) -> VaryRule {
         VaryRule {

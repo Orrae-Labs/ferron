@@ -9,8 +9,8 @@ mod served;
 mod tests;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ahash::AHashMap;
 use async_trait::async_trait;
@@ -23,11 +23,11 @@ use rustc_hash::FxHashMap;
 use typemap_rev::TypeMapKey;
 
 use crate::config::{
-    parse_cache_config, parse_max_entries, resolve_persist_config, CacheConfig, CacheZoneId,
+    CacheConfig, CacheZoneId, parse_cache_config, parse_max_entries, resolve_persist_config,
 };
 use crate::policy::{CacheScope, RequestCachePolicy};
 use crate::store::persist::writer::{
-    restore_zone, sanitize_zone_label, PersistManager, RestoreStop,
+    PersistManager, RestoreStop, restore_zone, sanitize_zone_label,
 };
 use crate::store::{CacheStore, LookupEntry, StoreStats};
 

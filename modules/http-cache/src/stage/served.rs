@@ -8,11 +8,11 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 
 use crate::lscache::LS_CACHE;
-use crate::store::{remove_hop_by_hop_headers, LookupEntry};
+use crate::store::{LookupEntry, remove_hop_by_hop_headers};
 
 use super::response_helpers::{
-    annotate_response_headers, append_lsc_cookies_as_set_cookie, CacheHeaderState,
-    CACHE_STATUS_HEADER,
+    CACHE_STATUS_HEADER, CacheHeaderState, annotate_response_headers,
+    append_lsc_cookies_as_set_cookie,
 };
 
 /// The state in which a cached entry is served to the client.
@@ -82,12 +82,13 @@ pub(super) fn serve(
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
 
-    if head_only && !headers.contains_key(header::CONTENT_LENGTH) {
-        if let Some(body_len) = body_len {
-            let value = HeaderValue::from_str(&body_len.to_string())
-                .map_err(|error| PipelineError::custom(error.to_string()))?;
-            headers.insert(header::CONTENT_LENGTH, value);
-        }
+    if head_only
+        && !headers.contains_key(header::CONTENT_LENGTH)
+        && let Some(body_len) = body_len
+    {
+        let value = HeaderValue::from_str(&body_len.to_string())
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
+        headers.insert(header::CONTENT_LENGTH, value);
     }
 
     *response.headers_mut() = headers;

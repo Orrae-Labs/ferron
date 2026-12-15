@@ -8,21 +8,21 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::CACHE_CONTROL;
 use http::HeaderMap;
 use http::HeaderValue;
+use http::header::CACHE_CONTROL;
 use tokio::sync::Notify;
 
 use crate::policy::CacheScope;
-use crate::store::persist::record::{decode_next, encode_put, DecodedRecord, RECORD_PUT_LEGACY};
+use crate::store::persist::record::{DecodedRecord, RECORD_PUT_LEGACY, decode_next, encode_put};
 use crate::store::persist::writer::{
-    restore_zone, sanitize_zone_label, PersistManager, RestoreStop, ZonePersistState, JOURNAL_FILE,
-    SNAPSHOT_FILE,
+    JOURNAL_FILE, PersistManager, RestoreStop, SNAPSHOT_FILE, ZonePersistState, restore_zone,
+    sanitize_zone_label,
 };
 use crate::store::types::StoredEntry;
 
@@ -753,9 +753,11 @@ fn sanitize_zone_label_replaces_unsafe_characters() {
     assert_eq!(sanitize_zone_label("example.com"), "example.com");
     assert_eq!(sanitize_zone_label("zone one!@#"), "zone_one___");
     assert_eq!(sanitize_zone_label("a/b\\c:d*e?\"f"), "a_b_c_d_e__f");
-    assert!(sanitize_zone_label("ünïcodé")
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
+    assert!(
+        sanitize_zone_label("ünïcodé")
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    );
 }
 
 #[test]

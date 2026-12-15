@@ -2,9 +2,9 @@ use std::net::IpAddr;
 
 use cidr::IpCidr;
 use ferron_http::entity_tag::{EntityTag, EntityTagCondition};
-use http::{header, HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method, header};
 
-use crate::config::{has_host_max_entries, CacheConfig, CacheZoneId};
+use crate::config::{CacheConfig, CacheZoneId, has_host_max_entries};
 
 use super::purge::PURGE_SECRET_HEADER;
 

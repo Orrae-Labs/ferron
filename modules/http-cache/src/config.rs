@@ -4,9 +4,9 @@ use std::time::Duration;
 use cidr::IpCidr;
 use http::header::HeaderName;
 
+use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::parse_duration;
-use ferron_core::config::ServerConfigurationBlock;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -204,10 +204,10 @@ pub(crate) fn parse_max_entries(configuration: &LayeredConfiguration) -> usize {
 )]
 pub(crate) fn has_host_max_entries(configuration: &LayeredConfiguration) -> bool {
     for entry in configuration.get_host_chain_entries("cache") {
-        if let Some(children) = &entry.children {
-            if children.directives.contains_key("max_entries") {
-                return true;
-            }
+        if let Some(children) = &entry.children
+            && children.directives.contains_key("max_entries")
+        {
+            return true;
         }
     }
     false
@@ -299,12 +299,11 @@ fn collect_header_names(configuration: &LayeredConfiguration, directive: &str) -
         if let Some(entries) = block.directives.get(directive) {
             for entry in entries {
                 for arg in &entry.args {
-                    if let Some(value) = arg.as_str() {
-                        if let Ok(name) = HeaderName::from_bytes(value.trim().as_bytes()) {
-                            if !names.contains(&name) {
-                                names.push(name);
-                            }
-                        }
+                    if let Some(value) = arg.as_str()
+                        && let Ok(name) = HeaderName::from_bytes(value.trim().as_bytes())
+                        && !names.contains(&name)
+                    {
+                        names.push(name);
                     }
                 }
             }
@@ -338,10 +337,10 @@ fn collect_purge_allowed_ips(configuration: &LayeredConfiguration) -> Vec<IpCidr
         if let Some(entries) = block.directives.get("purge_allowed_ips") {
             for entry in entries {
                 for arg in &entry.args {
-                    if let Some(value) = arg.as_str() {
-                        if let Ok(cidr) = value.parse::<IpCidr>() {
-                            ips.push(cidr);
-                        }
+                    if let Some(value) = arg.as_str()
+                        && let Ok(cidr) = value.parse::<IpCidr>()
+                    {
+                        ips.push(cidr);
                     }
                 }
             }
@@ -408,12 +407,11 @@ fn parse_purge_propagation(configuration: &LayeredConfiguration) -> PurgePropaga
 /// or `None` if no explicit zone directive exists.
 fn parse_zone_name(configuration: &LayeredConfiguration) -> Option<CacheZoneId> {
     for block in cache_blocks(configuration) {
-        if let Some(entries) = block.directives.get("zone") {
-            if let Some(entry) = entries.first() {
-                if let Some(value) = entry.args.first().and_then(|v| v.as_str()) {
-                    return Some(CacheZoneId::Named(value.to_string()));
-                }
-            }
+        if let Some(entries) = block.directives.get("zone")
+            && let Some(entry) = entries.first()
+            && let Some(value) = entry.args.first().and_then(|v| v.as_str())
+        {
+            return Some(CacheZoneId::Named(value.to_string()));
         }
     }
     None
@@ -433,29 +431,22 @@ pub(crate) fn parse_global_zone_max_entries(
     zone_name: &str,
 ) -> Option<usize> {
     for entry in configuration.get_entries("cache", true) {
-        if let Some(children) = &entry.children {
-            if let Some(zone_entries) = children.directives.get("zone") {
-                for zone_entry in zone_entries {
-                    if zone_entry
-                        .args
-                        .first()
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|name| name == zone_name)
-                    {
-                        if let Some(zone_block) = &zone_entry.children {
-                            if let Some(max_entries_entries) =
-                                zone_block.directives.get("max_entries")
-                            {
-                                if let Some(entry) = max_entries_entries.first() {
-                                    if let Some(value) = entry.args.first() {
-                                        if let Some(n) = value.as_number() {
-                                            return Some(non_negative_usize(n));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+        if let Some(children) = &entry.children
+            && let Some(zone_entries) = children.directives.get("zone")
+        {
+            for zone_entry in zone_entries {
+                if zone_entry
+                    .args
+                    .first()
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|name| name == zone_name)
+                    && let Some(zone_block) = &zone_entry.children
+                    && let Some(max_entries_entries) = zone_block.directives.get("max_entries")
+                    && let Some(entry) = max_entries_entries.first()
+                    && let Some(value) = entry.args.first()
+                    && let Some(n) = value.as_number()
+                {
+                    return Some(non_negative_usize(n));
                 }
             }
         }

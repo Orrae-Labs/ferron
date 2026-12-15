@@ -13,17 +13,17 @@ use ferron_http::{HttpContext, HttpResponse};
 
 use crate::config::{CacheConfig, CacheZoneId};
 use crate::lscache::{
-    collect_lsc_cookies, parse_litespeed_cache_control, parse_litespeed_purge,
-    parse_litespeed_tags, parse_litespeed_vary, LiteSpeedCacheControl, PurgeOperation,
-    PurgeSelector, ScopedTag,
+    LiteSpeedCacheControl, PurgeOperation, PurgeSelector, ScopedTag, collect_lsc_cookies,
+    parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
+    parse_litespeed_vary,
 };
 use crate::policy::{
-    evaluate_response_policy, parse_request_policy, satisfies_freshness_constraints, CacheScope,
-    RequestCachePolicy, ResponseCacheDecision,
+    CacheScope, RequestCachePolicy, ResponseCacheDecision, evaluate_response_policy,
+    parse_request_policy, satisfies_freshness_constraints,
 };
 use crate::store::{
-    merge_revalidation_headers, CacheStore, LookupEntry, LookupHit, LookupOutcome, StoreStats,
-    StoredEntry, VaryRule,
+    CacheStore, LookupEntry, LookupHit, LookupOutcome, StoreStats, StoredEntry, VaryRule,
+    merge_revalidation_headers,
 };
 
 use super::helpers::{
@@ -32,16 +32,16 @@ use super::helpers::{
 };
 use super::key::{build_base_key, build_private_cache_key, build_vary_rule, parse_cookies};
 use super::outcome::{
-    emit_eviction_metrics, emit_request_metric, emit_singleflight_metrics, emit_store_metric,
-    report, CacheOutcome,
+    CacheOutcome, emit_eviction_metrics, emit_request_metric, emit_singleflight_metrics,
+    emit_store_metric, report,
 };
-use super::purge::{purge, PURGE_SOURCE_HEADER};
+use super::purge::{PURGE_SOURCE_HEADER, purge};
 use super::response_helpers::{
-    annotate_response_headers, append_lsc_cookies_as_set_cookie, collect_body_with_limit,
-    response_from_parts, response_from_streaming_parts, strip_internal_headers, CacheHeaderState,
-    CollectBodyOutcome, CACHE_STATUS_HEADER,
+    CACHE_STATUS_HEADER, CacheHeaderState, CollectBodyOutcome, annotate_response_headers,
+    append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
+    response_from_streaming_parts, strip_internal_headers,
 };
-use super::served::{serve, serve_not_modified, ServedState};
+use super::served::{ServedState, serve, serve_not_modified};
 use super::{HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey};
 
 const LOG_TARGET: &str = "ferron-http-cache";

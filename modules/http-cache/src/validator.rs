@@ -1,7 +1,7 @@
 use cidr::IpCidr;
 use ferron_core::config::parse_duration;
 use ferron_core::config::validator::{
-    entry_span, ConfigurationValidationError, ConfigurationValidator,
+    ConfigurationValidationError, ConfigurationValidator, entry_span,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -117,13 +117,13 @@ impl ConfigurationValidator for HttpCacheConfigurationValidator {
                         )
                         .with_span(entry_span(entry)));
                     }
-                    if let Some(value) = entry.args.first() {
-                        if value.as_boolean().is_none() {
-                            return Err(ConfigurationValidationError::from(
-                                "Invalid `cache` - expected a boolean value",
-                            )
-                            .with_span(entry_span(entry)));
-                        }
+                    if let Some(value) = entry.args.first()
+                        && value.as_boolean().is_none()
+                    {
+                        return Err(ConfigurationValidationError::from(
+                            "Invalid `cache` - expected a boolean value",
+                        )
+                        .with_span(entry_span(entry)));
                     }
                 }
             }
@@ -387,13 +387,14 @@ fn validate_purge_propagation_block(
 
     if let Some(entries) = block.directives.get("control_plane_url") {
         for entry in entries {
-            if let Some(url) = entry.args.first().and_then(|v| v.as_str()) {
-                if !url.starts_with("http://") && !url.starts_with("https://") {
-                    ctx.add_best_practice_violation(
-                        "`control_plane_url` should use HTTPS in production environments",
-                        entry_span(entry),
-                    );
-                }
+            if let Some(url) = entry.args.first().and_then(|v| v.as_str())
+                && !url.starts_with("http://")
+                && !url.starts_with("https://")
+            {
+                ctx.add_best_practice_violation(
+                    "`control_plane_url` should use HTTPS in production environments",
+                    entry_span(entry),
+                );
             }
         }
     }
@@ -420,13 +421,13 @@ fn validate_boolean_entry(
         ))
         .with_span(entry_span(entry)));
     }
-    if let Some(value) = entry.args.first() {
-        if value.as_boolean().is_none() {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `{name}` - expected a boolean value"
-            ))
-            .with_span(entry_span(entry)));
-        }
+    if let Some(value) = entry.args.first()
+        && value.as_boolean().is_none()
+    {
+        return Err(ConfigurationValidationError::from(format!(
+            "Invalid `{name}` - expected a boolean value"
+        ))
+        .with_span(entry_span(entry)));
     }
     Ok(())
 }

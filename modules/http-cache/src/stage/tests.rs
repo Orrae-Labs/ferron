@@ -1,12 +1,12 @@
 use super::helpers::{
     client_conditionals_indicate_not_modified, propagation_secret_verified, purge_allowed,
 };
-use super::outcome::{report, CacheOutcome};
+use super::outcome::{CacheOutcome, report};
 use super::*;
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_observability::CompositeEventSink;
-use http::header;
 use http::Request;
+use http::header;
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
 
@@ -341,7 +341,7 @@ fn report_attaches_reason_to_request_metric_for_miss_and_bypass_only() {
 
 #[test]
 fn report_surfaces_detail_and_bypass_reason_in_access_log_fields() {
-    use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+    use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 
     let zone = CacheZoneId::Host("example.com".to_string());
     let mut ctx = test_context("/reason");
@@ -683,8 +683,8 @@ fn purge_allowed_rejects_ip_outside_allowlist() {
 
 #[test]
 fn propagation_secret_must_match_configured_secret() {
-    use http::header::HeaderValue;
     use http::HeaderMap;
+    use http::header::HeaderValue;
 
     let mut headers = HeaderMap::new();
 
@@ -711,8 +711,8 @@ fn propagation_secret_must_match_configured_secret() {
 
 #[test]
 fn get_or_build_retries_failed_builds() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let attempts = AtomicUsize::new(0);
     let cell: OnceLock<i32> = OnceLock::new();

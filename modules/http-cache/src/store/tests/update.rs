@@ -254,26 +254,30 @@ fn purge_all_scoped_to_requesting_host() {
     let (stats, len) = store.purge(&operations, None, Some("b.example.com"));
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 1);
-    assert!(store
-        .lookup(
-            "https://b.example.com/page",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_none());
-    assert!(store
-        .lookup(
-            "https://a.example.com/page",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_some());
+    assert!(
+        store
+            .lookup(
+                "https://b.example.com/page",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_none()
+    );
+    assert!(
+        store
+            .lookup(
+                "https://a.example.com/page",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_some()
+    );
 
     // A host-ambiguous purge (no requesting host) is zone-wide.
     let (stats, len) = store.purge(&operations, None, None);
@@ -322,26 +326,30 @@ fn tag_purge_scoped_to_requesting_host() {
     let (stats, len) = store.purge(&operations, None, Some("a.example.com"));
     assert_eq!(stats.purged, 1);
     assert_eq!(len, 1);
-    assert!(store
-        .lookup(
-            "https://a.example.com/a",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_none());
-    assert!(store
-        .lookup(
-            "https://b.example.com/b",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_some());
+    assert!(
+        store
+            .lookup(
+                "https://a.example.com/a",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_none()
+    );
+    assert!(
+        store
+            .lookup(
+                "https://b.example.com/b",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_some()
+    );
 }
 
 #[test]
@@ -358,9 +366,11 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
     );
     store.insert_with_request(entry, None, &headers, &cookies, &FxHashMap::default());
 
-    assert!(store
-        .variants_by_base
-        .contains_key("https://example.com/page"));
+    assert!(
+        store
+            .variants_by_base
+            .contains_key("https://example.com/page")
+    );
 
     let operations = vec![PurgeOperation {
         scope: CacheScope::Public,
@@ -369,9 +379,11 @@ fn variants_by_base_cleaned_up_after_purge_removes_all_entries() {
     }];
     store.purge(&operations, None, None);
 
-    assert!(!store
-        .variants_by_base
-        .contains_key("https://example.com/page"));
+    assert!(
+        !store
+            .variants_by_base
+            .contains_key("https://example.com/page")
+    );
 }
 
 #[test]
@@ -438,29 +450,35 @@ fn variants_by_base_kept_when_other_variant_survives_eviction() {
 
     // The en variant is evicted, but the fr variant still references the base
     assert_eq!(stats.size_evictions, 1);
-    assert!(store
-        .variants_by_base
-        .contains_key("https://example.com/page"));
-    assert!(store
-        .lookup(
-            "https://example.com/page",
-            &fr_headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_some());
-    assert!(store
-        .lookup(
-            "https://example.com/page",
-            &en_headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_none());
+    assert!(
+        store
+            .variants_by_base
+            .contains_key("https://example.com/page")
+    );
+    assert!(
+        store
+            .lookup(
+                "https://example.com/page",
+                &fr_headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_some()
+    );
+    assert!(
+        store
+            .lookup(
+                "https://example.com/page",
+                &en_headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_none()
+    );
 }
 
 #[test]
@@ -491,14 +509,16 @@ fn expired_entry_not_served_while_cleanup_throttled() {
             .checked_sub(Duration::from_secs(120))
             .unwrap();
         expired_entry.ttl = Duration::from_secs(1);
-        assert!(store
-            .entries
-            .replace(
-                "https://example.com/page\nscope=public".to_string(),
-                expired_entry,
-                false,
-            )
-            .is_ok());
+        assert!(
+            store
+                .entries
+                .replace(
+                    "https://example.com/page\nscope=public".to_string(),
+                    expired_entry,
+                    false,
+                )
+                .is_ok()
+        );
     }
 
     // Lookup happens inside the throttle window: the expired entry is still
@@ -512,10 +532,12 @@ fn expired_entry_not_served_while_cleanup_throttled() {
     );
     //assert_eq!(outcome.stats.expired_evictions, 0);
     assert!(outcome.entry.is_none());
-    assert!(store
-        .entries
-        .get("https://example.com/page\nscope=public")
-        .is_some());
+    assert!(
+        store
+            .entries
+            .get("https://example.com/page\nscope=public")
+            .is_some()
+    );
 }
 
 #[test]
@@ -628,16 +650,18 @@ fn vary_value_partitions_stored_variants() {
         &mobile_vars,
     );
     // A request without the variable misses the mobile variant.
-    assert!(store
-        .lookup(
-            "https://example.com/page",
-            &headers,
-            &cookies,
-            None,
-            &desktop_vars
-        )
-        .entry
-        .is_none());
+    assert!(
+        store
+            .lookup(
+                "https://example.com/page",
+                &headers,
+                &cookies,
+                None,
+                &desktop_vars
+            )
+            .entry
+            .is_none()
+    );
 
     store.insert_with_request(
         stored_entry(

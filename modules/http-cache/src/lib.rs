@@ -14,8 +14,8 @@ mod validator;
 #[doc(hidden)]
 pub mod fuzz {
     pub use crate::lscache::{
-        parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
-        parse_litespeed_vary, PurgeSelector, LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY,
+        LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY, PurgeSelector, parse_litespeed_cache_control,
+        parse_litespeed_purge, parse_litespeed_tags, parse_litespeed_vary,
     };
     pub use crate::policy::CacheScope;
 }

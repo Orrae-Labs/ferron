@@ -19,10 +19,10 @@ use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tokio::sync::Notify;
 
-use crate::lscache::PurgeOperation;
-use crate::policy::{recalculate_freshness, CacheScope};
-use crate::store::persist::writer::ZonePersistState;
 use crate::SECONDARY_RUNTIME;
+use crate::lscache::PurgeOperation;
+use crate::policy::{CacheScope, recalculate_freshness};
+use crate::store::persist::writer::ZonePersistState;
 
 use self::key::build_entry_key;
 #[expect(
@@ -264,13 +264,13 @@ impl CacheStore {
     fn remove(&self, key: &str) -> Option<(String, StoredEntry)> {
         let res = self.entries.remove(key)?;
         let (ref orig_key, ref entry) = res;
-        if !self.entries.contains_key(orig_key) {
-            if let Some(mut e) = self.base_key_entries.get_mut(&entry.base_key) {
-                e.remove(orig_key.as_str());
-                if e.is_empty() {
-                    drop(e);
-                    self.base_key_entries.remove(&entry.base_key);
-                }
+        if !self.entries.contains_key(orig_key)
+            && let Some(mut e) = self.base_key_entries.get_mut(&entry.base_key)
+        {
+            e.remove(orig_key.as_str());
+            if e.is_empty() {
+                drop(e);
+                self.base_key_entries.remove(&entry.base_key);
             }
         }
         self.sync_cached_len();

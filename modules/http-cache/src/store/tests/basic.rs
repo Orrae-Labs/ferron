@@ -160,36 +160,42 @@ fn insert_evicts_least_recently_used_entry_at_capacity() {
     assert_eq!(stats.size_evictions, 1);
     assert_eq!(len, 2);
 
-    assert!(store
-        .lookup(
-            "https://example.com/b",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_none());
-    assert!(store
-        .lookup(
-            "https://example.com/a",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_some());
-    assert!(store
-        .lookup(
-            "https://example.com/c",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_some());
+    assert!(
+        store
+            .lookup(
+                "https://example.com/b",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_none()
+    );
+    assert!(
+        store
+            .lookup(
+                "https://example.com/a",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_some()
+    );
+    assert!(
+        store
+            .lookup(
+                "https://example.com/c",
+                &headers,
+                &cookies,
+                None,
+                &FxHashMap::default()
+            )
+            .entry
+            .is_some()
+    );
 }
 
 #[test]
@@ -322,61 +328,74 @@ fn set_max_entries_trims_entries_to_capacity() {
     );
 }
 
+/// Inserts an entry tagged `tag` and purgeable by `purge_url`, owned by
+/// `private_key` when the scope is private.
+fn insert_tagged(
+    store: &CacheStore,
+    url: &str,
+    scope: CacheScope,
+    body: &'static str,
+    tag: &str,
+    purge_url: &str,
+    private_key: Option<&str>,
+) {
+    let mut entry = stored_entry(url, scope, body, VaryRule::default());
+    entry.tags = vec![ScopedTag {
+        scope,
+        name: tag.to_string(),
+    }];
+    entry.purge_url = purge_url.to_string();
+    store.insert_with_request(
+        entry,
+        private_key,
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+}
+
+fn lookup_body(store: &CacheStore, url: &str, private_key: Option<&str>) -> Option<Bytes> {
+    store
+        .lookup(
+            url,
+            &HeaderMap::new(),
+            &AHashMap::default(),
+            private_key,
+            &FxHashMap::default(),
+        )
+        .entry
+        .and_then(|entry| entry.0.body)
+}
+
 #[test]
 fn purge_respects_scope_selectors_and_private_key() {
     let store = CacheStore::new(8);
-    let headers = HeaderMap::new();
-    let cookies = AHashMap::default();
-
-    let mut public = stored_entry(
+    insert_tagged(
+        &store,
         "https://example.com/listing",
         CacheScope::Public,
         "public",
-        VaryRule::default(),
+        "listing",
+        "/listing",
+        None,
     );
-    public.tags = vec![ScopedTag {
-        scope: CacheScope::Public,
-        name: "listing".to_string(),
-    }];
-    public.purge_url = "/listing".to_string();
-    store.insert_with_request(public, None, &headers, &cookies, &FxHashMap::default());
-
-    let mut private_user_1 = stored_entry(
+    insert_tagged(
+        &store,
         "https://example.com/account",
         CacheScope::Private,
         "user-1",
-        VaryRule::default(),
-    );
-    private_user_1.tags = vec![ScopedTag {
-        scope: CacheScope::Private,
-        name: "account".to_string(),
-    }];
-    private_user_1.purge_url = "/account".to_string();
-    store.insert_with_request(
-        private_user_1,
+        "account",
+        "/account",
         Some("user=1"),
-        &headers,
-        &cookies,
-        &FxHashMap::default(),
     );
-
-    let mut private_user_2 = stored_entry(
+    insert_tagged(
+        &store,
         "https://example.com/account-2",
         CacheScope::Private,
         "user-2",
-        VaryRule::default(),
-    );
-    private_user_2.tags = vec![ScopedTag {
-        scope: CacheScope::Private,
-        name: "account".to_string(),
-    }];
-    private_user_2.purge_url = "/account".to_string();
-    store.insert_with_request(
-        private_user_2,
+        "account",
+        "/account",
         Some("user=2"),
-        &headers,
-        &cookies,
-        &FxHashMap::default(),
     );
 
     let operations = vec![
@@ -395,37 +414,19 @@ fn purge_respects_scope_selectors_and_private_key() {
     let (stats, len) = store.purge(&operations, Some("user=1"), None);
     assert_eq!(stats.purged, 2);
     assert_eq!(len, 1);
-    assert!(store
-        .lookup(
-            "https://example.com/listing",
-            &headers,
-            &cookies,
-            None,
-            &FxHashMap::default()
-        )
-        .entry
-        .is_none());
-    assert!(store
-        .lookup(
-            "https://example.com/account",
-            &headers,
-            &cookies,
-            Some("user=1"),
-            &FxHashMap::default(),
-        )
-        .entry
-        .is_none());
-    let remaining = store
-        .lookup(
-            "https://example.com/account-2",
-            &headers,
-            &cookies,
-            Some("user=2"),
-            &FxHashMap::default(),
-        )
-        .entry
-        .expect("expected unmatched private entry to remain");
-    assert_eq!(remaining.0.body, Some(Bytes::from_static(b"user-2")));
+    assert_eq!(
+        lookup_body(&store, "https://example.com/listing", None),
+        None
+    );
+    assert_eq!(
+        lookup_body(&store, "https://example.com/account", Some("user=1")),
+        None
+    );
+    // The other user's private entry under the same tag is not theirs to purge.
+    assert_eq!(
+        lookup_body(&store, "https://example.com/account-2", Some("user=2")),
+        Some(Bytes::from_static(b"user-2"))
+    );
 }
 
 #[test]

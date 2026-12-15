@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ferron_http::cache_control;
-use http::{header, HeaderMap, StatusCode};
+use http::{HeaderMap, StatusCode, header};
 
 use crate::lscache::LiteSpeedCacheControl;
 
@@ -198,10 +198,10 @@ pub(crate) fn satisfies_freshness_constraints(
     age: Duration,
     ttl: Duration,
 ) -> bool {
-    if let Some(max_age) = policy.max_age {
-        if age > max_age {
-            return false;
-        }
+    if let Some(max_age) = policy.max_age
+        && age > max_age
+    {
+        return false;
     }
     if let Some(min_fresh) = policy.min_fresh {
         let remaining = ttl.saturating_sub(age);
@@ -435,10 +435,10 @@ fn choose_ttl(
     // `None` signals that no freshness lifetime can be derived (not storable).
     if litespeed_overrides_response_policy {
         // LiteSpeed headers fully replace standard Cache-Control.
-        if scope == CacheScope::Public {
-            if let Some(ttl) = ls_control.and_then(|control| control.s_maxage) {
-                return Some(ttl);
-            }
+        if scope == CacheScope::Public
+            && let Some(ttl) = ls_control.and_then(|control| control.s_maxage)
+        {
+            return Some(ttl);
         }
 
         if let Some(ttl) = ls_control.and_then(|control| control.max_age) {
@@ -448,10 +448,10 @@ fn choose_ttl(
 
     // Standard Cache-Control is the authority. LiteSpeed headers act only as
     // a fallback when they override the policy; otherwise they never drive TTL.
-    if scope == CacheScope::Public {
-        if let Some(ttl) = standard.s_maxage {
-            return Some(ttl);
-        }
+    if scope == CacheScope::Public
+        && let Some(ttl) = standard.s_maxage
+    {
+        return Some(ttl);
     }
 
     if let Some(ttl) = standard.max_age {

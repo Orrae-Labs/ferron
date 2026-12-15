@@ -1,4 +1,4 @@
-use http::{header, HeaderMap};
+use http::{HeaderMap, header};
 
 use crate::lscache::{PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
@@ -19,10 +19,10 @@ pub(super) fn entry_matches_purge(
     // vhost, or the zone's default host for host-ambiguous requests), it only
     // touches entries stored for that same host. Without a host (a shared
     // named/global zone with no Host header) the purge remains zone-wide.
-    if let Some(host) = requesting_host {
-        if entry.purge_host != host {
-            return false;
-        }
+    if let Some(host) = requesting_host
+        && entry.purge_host != host
+    {
+        return false;
     }
 
     if operation.scope == CacheScope::Private
