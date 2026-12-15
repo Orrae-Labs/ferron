@@ -734,53 +734,69 @@ pub(crate) async fn fetch_tls_cert_loop(
 
     let hyper_client = https_client(tls_config);
 
-    let mut is_first = true;
     loop {
-        if is_first {
-            is_first = false;
-        } else {
-            tokio::time::sleep(config.refresh_interval).await;
-        }
-
-        let Ok(certified_key_to_write) = request_certified_key(
+        poll_cert_once(
             &hyper_client,
-            config.url.clone(),
+            &config,
+            &certified_key,
+            &error_message,
+            &host,
             &event_sink,
-            Some(&error_message),
         )
-        .await
-        else {
-            continue;
-        };
+        .await;
+        tokio::time::sleep(config.refresh_interval).await;
+    }
+}
 
-        let key_changed = leaf_changed(
-            certified_key.read().as_ref().map(AsRef::as_ref),
-            &certified_key_to_write,
-        );
+/// Fetches the certificate once and installs it when its leaf changed.
+/// A failed fetch is logged by `request_certified_key` and skips the
+/// `next_refresh_seconds` metric.
+async fn poll_cert_once(
+    hyper_client: &TlsHttpClient,
+    config: &CertEndpoint,
+    certified_key: &CertifiedKeyLock,
+    error_message: &ErrorMessageLock,
+    host: &str,
+    event_sink: &Arc<ferron_observability::CompositeEventSink>,
+) {
+    let Ok(certified_key_to_write) = request_certified_key(
+        hyper_client,
+        config.url.clone(),
+        event_sink,
+        Some(error_message),
+    )
+    .await
+    else {
+        return;
+    };
 
-        if key_changed {
-            if let Some(first_cert) = certified_key_to_write.cert.first() {
-                observability::emit_certificate_not_after(&event_sink, "http", &host, first_cert);
-            }
+    let key_changed = leaf_changed(
+        certified_key.read().as_ref().map(AsRef::as_ref),
+        &certified_key_to_write,
+    );
 
-            *certified_key.write() = Some(certified_key_to_write);
-            emit_log_and_record_error(
-                &event_sink,
-                LogLevel::Info,
-                "TLS-HTTP certificate refreshed",
-                "TLS certificate refreshed successfully from HTTP endpoint",
-                "ferron-tls-http",
-                vec![(
-                    "ferron.tls_http.host",
-                    LogAttributeValue::String(host.clone()),
-                )],
-                &error_message,
-            );
-            emit_refreshed_metric(&event_sink);
+    if key_changed {
+        if let Some(first_cert) = certified_key_to_write.cert.first() {
+            observability::emit_certificate_not_after(event_sink, "http", host, first_cert);
         }
 
-        emit_next_refresh_metric(&event_sink, config.refresh_interval);
+        *certified_key.write() = Some(certified_key_to_write);
+        emit_log_and_record_error(
+            event_sink,
+            LogLevel::Info,
+            "TLS-HTTP certificate refreshed",
+            "TLS certificate refreshed successfully from HTTP endpoint",
+            "ferron-tls-http",
+            vec![(
+                "ferron.tls_http.host",
+                LogAttributeValue::String(host.to_string()),
+            )],
+            error_message,
+        );
+        emit_refreshed_metric(event_sink);
     }
+
+    emit_next_refresh_metric(event_sink, config.refresh_interval);
 }
 
 #[derive(Debug)]
