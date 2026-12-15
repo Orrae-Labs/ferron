@@ -375,13 +375,13 @@ pub(crate) struct OnDemandRequest {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct TlsHttpOnDemandResolver {
+pub(crate) struct OnDemandCertResolver {
     sni_cert_lock: SniCertLock,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     port: u16,
 }
 
-impl TlsHttpOnDemandResolver {
+impl OnDemandCertResolver {
     pub(crate) const fn new(
         sni_cert_lock: SniCertLock,
         on_demand_tx: async_channel::Sender<OnDemandRequest>,
@@ -395,7 +395,7 @@ impl TlsHttpOnDemandResolver {
     }
 }
 
-impl ResolvesServerCert for TlsHttpOnDemandResolver {
+impl ResolvesServerCert for OnDemandCertResolver {
     fn resolve(
         &self,
         client_hello: rustls::server::ClientHello<'_>,
@@ -788,17 +788,17 @@ pub(crate) async fn fetch_tls_cert_loop(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct TlsHttpResolver {
+pub(crate) struct PolledCertResolver {
     certified_key: CertifiedKeyLock,
 }
 
-impl TlsHttpResolver {
+impl PolledCertResolver {
     pub(crate) const fn new(certified_key: CertifiedKeyLock) -> Self {
         Self { certified_key }
     }
 }
 
-impl ResolvesServerCert for TlsHttpResolver {
+impl ResolvesServerCert for PolledCertResolver {
     fn resolve(
         &self,
         _client_hello: rustls::server::ClientHello<'_>,

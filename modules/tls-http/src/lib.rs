@@ -38,14 +38,14 @@ struct PollJob {
 
 /// On-demand mode state, shared by every on-demand config block and the
 /// background listener.
-struct TlsHttpTaskState {
+struct OnDemandState {
     on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     sni_cert_lock: SniCertLock,
 }
 
-impl TlsHttpTaskState {
+impl OnDemandState {
     fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         Self {
@@ -110,7 +110,7 @@ impl TlsHttpResolver {
 
 struct TlsHttpProvider {
     tx: async_channel::Sender<PollJob>,
-    on_demand: Arc<TlsHttpTaskState>,
+    on_demand: Arc<OnDemandState>,
 }
 
 impl Provider<TlsContext> for TlsHttpProvider {
@@ -146,7 +146,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     .blocking_write()
                     .push(on_demand_data);
 
-                let on_demand_resolver = crate::fetch::TlsHttpOnDemandResolver::new(
+                let on_demand_resolver = crate::fetch::OnDemandCertResolver::new(
                     task_state.sni_cert_lock.clone(),
                     task_state.on_demand_tx.clone(),
                     port,
@@ -169,7 +169,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     .or_else(|| ctx.domain.ip.map(|i| i.to_canonical().to_string()))
                     .unwrap_or_default();
                 let certified_key = Arc::new(parking_lot::RwLock::new(None));
-                let resolver = crate::fetch::TlsHttpResolver::new(certified_key.clone());
+                let resolver = crate::fetch::PolledCertResolver::new(certified_key.clone());
 
                 ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
                     config_builder,
@@ -198,7 +198,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
 
 struct TlsHttpModule {
     rx: async_channel::Receiver<PollJob>,
-    on_demand: Arc<TlsHttpTaskState>,
+    on_demand: Arc<OnDemandState>,
     event_sink: Arc<CompositeEventSink>,
 }
 
@@ -257,7 +257,7 @@ impl ferron_core::Module for TlsHttpModule {
 pub struct TlsHttpModuleLoader {
     tx: async_channel::Sender<PollJob>,
     rx: async_channel::Receiver<PollJob>,
-    on_demand: Arc<TlsHttpTaskState>,
+    on_demand: Arc<OnDemandState>,
     loaded_module: Option<Arc<dyn ferron_core::Module>>,
 }
 
@@ -267,7 +267,7 @@ impl Default for TlsHttpModuleLoader {
         Self {
             tx,
             rx,
-            on_demand: Arc::new(TlsHttpTaskState::new()),
+            on_demand: Arc::new(OnDemandState::new()),
             loaded_module: None,
         }
     }
