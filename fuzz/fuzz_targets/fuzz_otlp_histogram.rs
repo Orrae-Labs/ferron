@@ -1,5 +1,6 @@
 #![no_main]
 
+use ferron_core::cast::u64_to_f64;
 use ferron_observability_otlp::fuzz::{EXPO_MAX_SCALE, EXPO_MIN_SCALE, ExpoHistogram};
 use libfuzzer_sys::fuzz_target;
 
@@ -30,8 +31,13 @@ fn next_value(state: &mut u64) -> f64 {
         0 => f64::from_bits(raw),
         // Huge integer scale.
         1 => (raw as i64) as f64,
-        // Fractional magnitudes: exponent range [-32, 32].
-        2 => splitmix64(state) as f64 / 2f64.powi(((raw >> 8) & 0x3F) as i32 - 32),
+        // A mantissa in [0, 1) scaled by 2^e with e in [-32, 32].
+        2 => {
+            let mantissa = u64_to_f64(splitmix64(state) >> 11) / 2f64.powi(53);
+            let [_, exponent_byte, ..] = raw.to_le_bytes();
+            let exponent = i32::from(exponent_byte % 65) - 32;
+            mantissa * 2f64.powi(exponent)
+        }
         // Signed huge values from two draws.
         _ => (raw as i64 as f64) * (splitmix64(state) as i64 as f64),
     }
