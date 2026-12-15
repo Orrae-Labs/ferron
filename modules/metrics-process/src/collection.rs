@@ -17,6 +17,8 @@ cfg_select! {
     }
 }
 
+const COLLECTION_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Signed difference `current - previous` of two gauge readings, saturating at
 /// the `i64` bounds instead of wrapping.
 fn signed_delta(current: u64, previous: u64) -> i64 {
@@ -27,7 +29,6 @@ fn signed_delta(current: u64, previous: u64) -> i64 {
     }
 }
 
-/// Tracks the previous state of process metrics for delta calculations.
 struct ProcessState {
     instant: Instant,
     previous_cpu_user_time: f64,
@@ -50,7 +51,6 @@ impl Default for ProcessState {
     }
 }
 
-/// A point-in-time snapshot of process metrics.
 struct ProcessStateSnapshot {
     cpu_user_time: f64,
     cpu_system_time: f64,
@@ -60,9 +60,6 @@ struct ProcessStateSnapshot {
     fds_open: Option<usize>,
 }
 
-/// Runs the background process metrics collection loop.
-///
-/// Collects metrics every 1 second and emits them through the composite event sink.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(super)` is the narrowest scope that reaches the caller in the crate root; `pub` would trip `unreachable_pub`"
@@ -78,7 +75,7 @@ pub(super) async fn collect_process_metrics(
     loop {
         tokio::select! {
             () = cancel_token.cancelled() => break,
-            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            () = tokio::time::sleep(COLLECTION_INTERVAL) => {}
         }
 
         let Some(snapshot) = read_process_state() else {
@@ -106,7 +103,6 @@ pub(super) async fn collect_process_metrics(
         let elapsed = state.instant.elapsed().as_secs_f64();
         state.instant = Instant::now();
 
-        // Avoid division by zero (shouldn't happen with 1s interval, but be safe)
         if elapsed <= 0.0 {
             continue;
         }

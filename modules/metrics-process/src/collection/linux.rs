@@ -1,19 +1,12 @@
-//! Linux process metrics collection using procfs.
-//!
-//! Collects CPU time, CPU utilization, memory usage, and virtual memory
-//! metrics for the current process by reading `/proc/self/stat`.
-
 use ferron_core::cast::u64_to_f64;
 use procfs::WithCurrentSystemInfo;
 
 use super::ProcessStateSnapshot;
 
-/// Reads the current process state from `/proc/self/stat`.
 pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     let process = match procfs::process::Process::myself() {
         Ok(s) => s,
         Err(e) => {
-            // Log at debug level; this is expected to fail occasionally during startup
             ferron_core::log_debug!("Failed to read process stats: {}", e);
             return None;
         }
@@ -21,7 +14,6 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     let stat = match process.stat() {
         Ok(s) => s,
         Err(e) => {
-            // Log at debug level; this is expected to fail occasionally during startup
             ferron_core::log_debug!("Failed to read process stats: {}", e);
             return None;
         }

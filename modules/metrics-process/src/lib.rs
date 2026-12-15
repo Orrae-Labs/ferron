@@ -26,8 +26,6 @@ impl ModuleLoader for ProcessMetricsModuleLoader {
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Build the composite sink from all observability providers using the
-        // actual global observability configuration
         let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
 
         if self.cache.is_none() {
@@ -40,7 +38,6 @@ impl ModuleLoader for ProcessMetricsModuleLoader {
     }
 }
 
-/// The process metrics module that spawns the background collection task.
 pub struct ProcessMetricsModule {
     event_sink: Arc<ferron_observability::CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
@@ -93,7 +90,7 @@ async fn run_metrics_collection(
     collection::collect_process_metrics(event_sink, cancel_token).await;
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let _ = event_sink; // Suppress unused variable warning
+        let _unused_on_this_platform = event_sink;
         cancel_token.cancelled().await;
     }
 }
