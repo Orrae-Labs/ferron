@@ -140,6 +140,13 @@ impl AsyncWrite for ConnectedSocket {
     }
 }
 
+/// Lets a `!Send` response body satisfy the `Send` bound of `HttpResponse::Custom`.
+///
+/// # Panics
+///
+/// Polling or dropping the body on a thread other than the one that created it panics
+/// (`send_wrapper` checks the thread). The caller must keep the response on the zincio
+/// worker thread that ran the SCGI stage.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
