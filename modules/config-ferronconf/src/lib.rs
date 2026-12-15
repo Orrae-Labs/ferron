@@ -5,10 +5,10 @@ use std::hash::Hasher;
 use std::time::SystemTime;
 
 use anyhow::anyhow;
+use ferron_core::config::ServerConfiguration;
 use ferron_core::config::adapter::{
     ConfigurationAdapter, ConfigurationAdapterError, ConfigurationMetadata,
 };
-use ferron_core::config::ServerConfiguration;
 use ferron_core::loader::ModuleLoader;
 
 mod translation;
@@ -56,12 +56,11 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
         for file_path in &loaded_files {
             let content = std::fs::read_to_string(file_path)?;
             hasher.update(content.as_bytes());
-            if let Ok(metadata) = std::fs::metadata(file_path) {
-                if let Ok(mtime) = metadata.modified() {
-                    if mtime > latest_mtime {
-                        latest_mtime = mtime;
-                    }
-                }
+            if let Ok(metadata) = std::fs::metadata(file_path)
+                && let Ok(mtime) = metadata.modified()
+                && mtime > latest_mtime
+            {
+                latest_mtime = mtime;
             }
         }
         let config_hash = format!("{:016x}", hasher.finish());

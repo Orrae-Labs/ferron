@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use notify::RecursiveMode;
-use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult};
+use notify_debouncer_full::{DebounceEventResult, new_debouncer_opt};
 use tokio::sync::mpsc;
 
 #[expect(
