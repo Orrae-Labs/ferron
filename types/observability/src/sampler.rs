@@ -431,11 +431,11 @@ pub fn validate_trace_sampling_directive(
     match mode {
         Some("always_on" | "always_off" | "parentbased_always_on") => {}
         Some("traceidratio" | "parentbased_traceidratio") => {
-            if let Some(children) = &entry.children {
-                if let Some(ratio_entries) = children.directives.get("ratio") {
-                    for ratio_entry in ratio_entries {
-                        check_ratio_entry(ratio_entry)?;
-                    }
+            if let Some(children) = &entry.children
+                && let Some(ratio_entries) = children.directives.get("ratio")
+            {
+                for ratio_entry in ratio_entries {
+                    check_ratio_entry(ratio_entry)?;
                 }
             }
         }
@@ -456,15 +456,15 @@ pub fn validate_trace_sampling_directive(
                 }
             }
 
-            if let Some(children) = &entry.children {
-                if let Some(rules_entries) = children.directives.get("rules") {
-                    for rules_entry in rules_entries {
-                        if let Some(rules_block) = &rules_entry.children {
-                            if let Some(rule_entries) = rules_block.directives.get("rule") {
-                                for rule_entry in rule_entries {
-                                    check_rule_entry(rule_entry)?;
-                                }
-                            }
+            if let Some(children) = &entry.children
+                && let Some(rules_entries) = children.directives.get("rules")
+            {
+                for rules_entry in rules_entries {
+                    if let Some(rules_block) = &rules_entry.children
+                        && let Some(rule_entries) = rules_block.directives.get("rule")
+                    {
+                        for rule_entry in rule_entries {
+                            check_rule_entry(rule_entry)?;
                         }
                     }
                 }

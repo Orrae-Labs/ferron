@@ -89,15 +89,14 @@ impl ControlPlaneConfig {
 
         let mut metadata = BTreeMap::new();
         for (key, entries) in metadata_children.directives.iter() {
-            if let Some(entry) = entries.first() {
-                if let Some(value) = entry
+            if let Some(entry) = entries.first()
+                && let Some(value) = entry
                     .args
                     .first()
                     .and_then(|v| v.as_str())
                     .map(std::string::ToString::to_string)
-                {
-                    metadata.insert(key.clone(), value);
-                }
+            {
+                metadata.insert(key.clone(), value);
             }
         }
 
@@ -142,21 +141,19 @@ impl ControlPlaneConfig {
             let sampled = children.get_flag("sampled");
 
             let mut attributes = BTreeMap::new();
-            if let Some(attrs_entries) = children.directives.get("attributes") {
-                if let Some(attrs_entry) = attrs_entries.first() {
-                    if let Some(attrs_children) = attrs_entry.children.as_ref() {
-                        for (key, key_entries) in attrs_children.directives.iter() {
-                            if let Some(key_entry) = key_entries.first() {
-                                if let Some(value) = key_entry
-                                    .args
-                                    .first()
-                                    .and_then(|v| v.as_str())
-                                    .map(std::string::ToString::to_string)
-                                {
-                                    attributes.insert(key.clone(), value);
-                                }
-                            }
-                        }
+            if let Some(attrs_entries) = children.directives.get("attributes")
+                && let Some(attrs_entry) = attrs_entries.first()
+                && let Some(attrs_children) = attrs_entry.children.as_ref()
+            {
+                for (key, key_entries) in attrs_children.directives.iter() {
+                    if let Some(key_entry) = key_entries.first()
+                        && let Some(value) = key_entry
+                            .args
+                            .first()
+                            .and_then(|v| v.as_str())
+                            .map(std::string::ToString::to_string)
+                    {
+                        attributes.insert(key.clone(), value);
                     }
                 }
             }

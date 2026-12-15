@@ -283,9 +283,11 @@ mod tests {
         assert!(SignalSet::ALL.contains(SignalSet::LOGS));
         assert!(SignalSet::ALL.contains(SignalSet::METRICS));
         assert!(!SignalSet::TRACES.contains(SignalSet::LOGS));
-        assert!(SignalSet::TRACES
-            .insert(SignalSet::LOGS)
-            .contains(SignalSet::LOGS));
+        assert!(
+            SignalSet::TRACES
+                .insert(SignalSet::LOGS)
+                .contains(SignalSet::LOGS)
+        );
     }
 
     #[test]

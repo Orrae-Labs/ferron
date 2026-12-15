@@ -98,12 +98,11 @@ pub fn config_uses_provider(
 
     if let Ok(blocks) =
         ObservabilityConfigExtractor::new(&config.global_config).extract_observability_blocks()
-    {
-        if blocks.iter().any(|block| {
+        && blocks.iter().any(|block| {
             block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name)
-        }) {
-            return true;
-        }
+        })
+    {
+        return true;
     }
 
     for ports in config.ports.values() {
@@ -111,12 +110,11 @@ pub fn config_uses_provider(
             for (_, host_block) in &port.hosts {
                 if let Ok(blocks) =
                     ObservabilityConfigExtractor::new(host_block).extract_observability_blocks()
-                {
-                    if blocks.iter().any(|block| {
+                    && blocks.iter().any(|block| {
                         block.get_value("provider").and_then(|v| v.as_str()) == Some(provider_name)
-                    }) {
-                        return true;
-                    }
+                    })
+                {
+                    return true;
                 }
             }
         }

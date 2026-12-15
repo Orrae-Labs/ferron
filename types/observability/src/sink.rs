@@ -156,28 +156,28 @@ impl CompositeEventSink {
     )]
     pub fn emit(&self, event: Event) -> bool {
         // Apply trace sampling before dispatching
-        if let Event::Trace(ref trace_event) = event {
-            if let Some(sampler) = &self.trace_sampler {
-                let should_sample = match trace_event {
-                    TraceEvent::StartSpan {
-                        trace_context,
-                        parent,
-                        builder_attributes,
-                        ..
-                    } => {
-                        let trace_id = trace_context.as_ref().map(|tc| &tc.trace_id);
-                        let parent_ref = parent.as_ref();
-                        let attrs: Vec<(&str, &crate::TraceAttributeValue)> = builder_attributes
-                            .iter()
-                            .map(|(k, v)| (k.as_ref(), v))
-                            .collect();
-                        sampler.should_sample(parent_ref, trace_id, &attrs)
-                    }
-                    TraceEvent::EndSpan { .. } => true, // Observability backends would discard it if StartSpan isn't sent...
-                };
-                if !should_sample {
-                    return false;
+        if let Event::Trace(ref trace_event) = event
+            && let Some(sampler) = &self.trace_sampler
+        {
+            let should_sample = match trace_event {
+                TraceEvent::StartSpan {
+                    trace_context,
+                    parent,
+                    builder_attributes,
+                    ..
+                } => {
+                    let trace_id = trace_context.as_ref().map(|tc| &tc.trace_id);
+                    let parent_ref = parent.as_ref();
+                    let attrs: Vec<(&str, &crate::TraceAttributeValue)> = builder_attributes
+                        .iter()
+                        .map(|(k, v)| (k.as_ref(), v))
+                        .collect();
+                    sampler.should_sample(parent_ref, trace_id, &attrs)
                 }
+                TraceEvent::EndSpan { .. } => true, // Observability backends would discard it if StartSpan isn't sent...
+            };
+            if !should_sample {
+                return false;
             }
         }
 

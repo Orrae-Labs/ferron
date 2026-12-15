@@ -56,10 +56,10 @@ pub fn build_composite_sink(
                 sink: None,
                 control_plane_metadata: control_plane_metadata.clone(),
             };
-            if provider.execute(&mut ctx).is_ok() {
-                if let Some(sink) = ctx.sink {
-                    sinks.push(sink);
-                }
+            if provider.execute(&mut ctx).is_ok()
+                && let Some(sink) = ctx.sink
+            {
+                sinks.push(sink);
             }
         }
     }
