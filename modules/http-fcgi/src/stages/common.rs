@@ -130,10 +130,7 @@ pub(super) async fn execute(
         });
     let backend_url: &str = &backend_url;
 
-    if let Some(limit) = backend.local_limit {
-        client.set_local_limit(backend_url, limit).await;
-    }
-    let local_limit_id = client.local_limit_id(backend_url).await;
+    let local_limit_id = client.local_limit_id(backend_url, backend.local_limit);
 
     let request_start = Instant::now();
 

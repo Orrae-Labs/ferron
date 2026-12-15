@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use cegla_fcgi::client::SendRequest;
 use http_body_util::combinators::UnsyncBoxBody;
-use tokio::sync::RwLock;
+use parking_lot::RwLock;
 
 use crate::util::ConnectedSocket;
 use crate::{ConnpoolItem, ProxyBody};
@@ -203,19 +203,19 @@ impl FcgiClient {
         self.global_limit = new_limit;
     }
 
-    /// Set local connection limit for a specific upstream.
-    pub(crate) async fn set_local_limit(&self, url: &str, limit: usize) {
-        let mut local_limit_ids = self.local_limit_ids.write().await;
-        if let std::collections::hash_map::Entry::Vacant(e) = local_limit_ids.entry(url.to_string())
-        {
-            e.insert(LocalLimitId(self.pool.set_local_limit(limit)));
-        }
-    }
-
-    /// Get local connection limit for a specific upstream.
-    pub(crate) async fn local_limit_id(&self, url: &str) -> Option<LocalLimitId> {
-        let local_limit_ids = self.local_limit_ids.read().await;
-        local_limit_ids.get(url).copied()
+    /// Returns the pool's limit id for `url`. The first `Some(limit)` given for a URL registers
+    /// that limit; later limits for the same URL are ignored. `None` only looks the id up.
+    pub(crate) fn local_limit_id(&self, url: &str, limit: Option<usize>) -> Option<LocalLimitId> {
+        let Some(limit) = limit else {
+            return self.local_limit_ids.read().get(url).copied();
+        };
+        Some(
+            *self
+                .local_limit_ids
+                .write()
+                .entry(url.to_string())
+                .or_insert_with(|| LocalLimitId(self.pool.set_local_limit(limit))),
+        )
     }
 }
 
@@ -231,7 +231,18 @@ impl Clone for FcgiClient {
 
 #[cfg(test)]
 mod tests {
-    use super::ClientError;
+    use super::{ClientError, FcgiClient};
+
+    #[test]
+    fn first_limit_for_a_url_wins_and_none_only_looks_up() {
+        let client = FcgiClient::new(16);
+        assert_eq!(client.local_limit_id("tcp://a:1/", None), None);
+        let first = client.local_limit_id("tcp://a:1/", Some(2));
+        assert!(first.is_some());
+        assert_eq!(client.local_limit_id("tcp://a:1/", Some(5)), first);
+        assert_eq!(client.local_limit_id("tcp://a:1/", None), first);
+        assert_ne!(client.local_limit_id("tcp://b:1/", Some(2)), first);
+    }
 
     #[test]
     fn url_errors_keep_their_messages() {
