@@ -400,13 +400,10 @@ mod tests {
 
         let result = stage.run(&mut ctx).await.unwrap();
         assert!(!result, "banned IP should be rejected");
-        assert!(ctx.res.is_some(), "response should be set");
-
-        if let Some(ferron_http::HttpResponse::BuiltinError(status, _)) = &ctx.res {
-            assert_eq!(*status, 403, "should return 403");
-        } else {
-            panic!("expected BuiltinError(403, _)");
-        }
+        let Some(HttpResponse::BuiltinError(status, _)) = &ctx.res else {
+            panic!("expected a built-in error response");
+        };
+        assert_eq!(*status, 403);
     }
 
     #[tokio::test]
@@ -439,17 +436,15 @@ mod tests {
 
         stage.run(&mut ctx).await.unwrap();
 
-        if let Some(ferron_http::HttpResponse::BuiltinError(_, headers)) = &ctx.res {
-            assert!(headers.is_some(), "should have headers");
-            let headers = headers.as_ref().unwrap();
-            let retry_after = headers.get(http::header::RETRY_AFTER);
-            assert!(retry_after.is_some(), "should have Retry-After header");
-            let value = retry_after.unwrap().to_str().unwrap();
-            let secs: u64 = value.parse().unwrap();
-            assert!(secs > 0, "Retry-After should be positive");
-        } else {
-            panic!("expected BuiltinError with headers");
-        }
+        let Some(HttpResponse::BuiltinError(status, Some(headers))) = &ctx.res else {
+            panic!("expected a built-in error response with headers");
+        };
+        assert_eq!(*status, 403);
+        let retry_after = headers
+            .get(http::header::RETRY_AFTER)
+            .expect("should have Retry-After header");
+        let secs: u64 = retry_after.to_str().unwrap().parse().unwrap();
+        assert!(secs > 0, "Retry-After should be positive");
     }
 
     #[tokio::test]
@@ -644,10 +639,10 @@ mod tests {
         ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
 
         assert!(!stage.run(&mut ctx).await.unwrap());
-        assert!(matches!(
-            ctx.res,
-            Some(ferron_http::HttpResponse::BuiltinError(403, _))
-        ));
+        let Some(HttpResponse::BuiltinError(status, _)) = &ctx.res else {
+            panic!("expected a built-in error response");
+        };
+        assert_eq!(*status, 403);
         assert!(
             !log_summaries(&recorder).contains(&"Ban rejection".to_string()),
             "per-request ban rejection must not be logged by default"

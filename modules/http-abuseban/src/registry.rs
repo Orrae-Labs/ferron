@@ -446,7 +446,6 @@ impl AbuseRegistry {
 }
 
 impl AbuseRecorder for AbuseRegistry {
-    #[inline]
     fn record_event(&self, event: &AbuseEvent, ctx: &HttpContext) -> EventResult {
         let result = ctx
             .extensions
