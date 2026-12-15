@@ -8,12 +8,12 @@ use ferron_observability::{
 };
 use ferron_tls::observability;
 use http_body_util::{BodyExt, Empty};
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client as HyperClient;
+use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use parking_lot::RwLock;
-use rustls::server::ResolvesServerCert;
 use rustls::ClientConfig;
+use rustls::server::ResolvesServerCert;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use tokio::sync::RwLock as TokioRwLock;
@@ -399,10 +399,10 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
         let sni = client_hello.server_name()?;
 
-        if let Ok(map) = self.sni_cert_lock.try_read() {
-            if let Some(cert) = map.get(sni) {
-                return Some(cert.clone());
-            }
+        if let Ok(map) = self.sni_cert_lock.try_read()
+            && let Some(cert) = map.get(sni)
+        {
+            return Some(cert.clone());
         }
 
         // The channel is unbounded, so the send fails only when the background
@@ -913,10 +913,13 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn std::error::
         }
         cert_result => {
             for cert in cert_result.certs {
-                if let Err(err) = root_store.add(cert) {
-                    ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                } else {
-                    found_any = true;
+                match root_store.add(cert) {
+                    Err(err) => {
+                        ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
+                    }
+                    _ => {
+                        found_any = true;
+                    }
                 }
             }
         }

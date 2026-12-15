@@ -70,13 +70,13 @@ fn add_http_tls_best_practice_diagnostics(
     config: &ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) {
-    if let Some(ServerConfigurationValue::String(url, span)) = config.get_value("url") {
-        if url.starts_with("http://") {
-            ctx.add_best_practice_violation(
+    if let Some(ServerConfigurationValue::String(url, span)) = config.get_value("url")
+        && url.starts_with("http://")
+    {
+        ctx.add_best_practice_violation(
                 "`url` uses plain HTTP for a certificate endpoint that returns private keys; use HTTPS with authentication in production",
                 span.clone(),
             );
-        }
     }
 
     if flag_enabled(config, "no_verification") {

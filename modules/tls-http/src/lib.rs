@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ferron_core::config_validator_scoped_key;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
-use ferron_observability::{build_composite_sink, CompositeEventSink};
+use ferron_observability::{CompositeEventSink, build_composite_sink};
 use ferron_tls::builder::build_server_config_builder;
 use ferron_tls::config::TlsServerConfig;
 use ferron_tls::{TlsContext, TlsResolver};
@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{TlsHttpConfig, TlsHttpOnDemandConfigData};
 use crate::fetch::{
-    fetch_tls_cert_loop, run_tls_http_background_task, CertifiedKeyLock, ErrorMessageLock,
-    SniCertLock,
+    CertifiedKeyLock, ErrorMessageLock, SniCertLock, fetch_tls_cert_loop,
+    run_tls_http_background_task,
 };
 
 mod config;
