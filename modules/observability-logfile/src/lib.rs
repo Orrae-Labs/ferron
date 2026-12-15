@@ -40,7 +40,7 @@ struct LogFileEventSink {
 impl EventSink for LogFileEventSink {
     #[inline]
     fn emit(&self, event: Event) {
-        if matches!(event, Event::Access(_) | Event::Log(_)) {
+        if is_file_loggable(&event) {
             try_send_event(
                 &self.inner,
                 Arc::new(event),
@@ -53,7 +53,7 @@ impl EventSink for LogFileEventSink {
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
-        if matches!(&*event, Event::Access(_) | Event::Log(_)) {
+        if is_file_loggable(&event) {
             try_send_event(
                 &self.inner,
                 event,
@@ -67,6 +67,13 @@ impl EventSink for LogFileEventSink {
     #[inline]
     fn processes_access(&self) -> bool {
         true
+    }
+}
+
+const fn is_file_loggable(event: &Event) -> bool {
+    match event {
+        Event::Access(_) | Event::Log(_) => true,
+        Event::Metric(_) | Event::Trace(_) => false,
     }
 }
 
