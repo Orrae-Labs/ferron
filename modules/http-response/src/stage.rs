@@ -704,11 +704,16 @@ mod tests {
         let mut ctx = make_test_context_with_request("/secret");
         ctx.configuration = make_config_with_layer(directives.clone());
         assert!(!stage.run(&mut ctx).await.unwrap());
+        assert!(matches!(
+            ctx.res,
+            Some(HttpResponse::BuiltinError(403, None))
+        ));
 
         // Should not match
         let mut ctx2 = make_test_context_with_request("/other");
         ctx2.configuration = make_config_with_layer(directives);
         assert!(stage.run(&mut ctx2).await.unwrap());
+        assert!(ctx2.res.is_none());
     }
 
     #[tokio::test]
@@ -771,11 +776,16 @@ mod tests {
         let mut ctx = make_test_context_with_request("/api/v2/users");
         ctx.configuration = make_config_with_layer(directives.clone());
         assert!(!stage.run(&mut ctx).await.unwrap());
+        assert!(matches!(
+            ctx.res,
+            Some(HttpResponse::BuiltinError(410, None))
+        ));
 
         // Should not match
         let mut ctx2 = make_test_context_with_request("/api/users");
         ctx2.configuration = make_config_with_layer(directives);
         assert!(stage.run(&mut ctx2).await.unwrap());
+        assert!(ctx2.res.is_none());
     }
 
     #[test]
@@ -789,7 +799,10 @@ mod tests {
             body: None,
         };
         // Should match any path
-        assert!(HttpResponseStage::rule_matches(&rule, "/anything").is_some());
+        assert_eq!(
+            HttpResponseStage::rule_matches(&rule, "/anything"),
+            Some("/anything")
+        );
     }
 
     #[test]
@@ -802,8 +815,28 @@ mod tests {
             location: None,
             body: None,
         };
-        assert!(HttpResponseStage::rule_matches(&rule, "/missing").is_some());
+        assert_eq!(
+            HttpResponseStage::rule_matches(&rule, "/missing"),
+            Some("/missing")
+        );
         assert!(HttpResponseStage::rule_matches(&rule, "/other").is_none());
+    }
+
+    #[test]
+    fn rule_matches_regex_returns_matched_text() {
+        let rule = StatusRule {
+            status_code: StatusCode::GONE,
+            name: None,
+            url: None,
+            regex: Some(Arc::new(regex::Regex::new("^/api/v[0-9]+").unwrap())),
+            location: None,
+            body: None,
+        };
+        assert_eq!(
+            HttpResponseStage::rule_matches(&rule, "/api/v2/users"),
+            Some("/api/v2")
+        );
+        assert_eq!(HttpResponseStage::rule_matches(&rule, "/api/users"), None);
     }
 
     #[test]
