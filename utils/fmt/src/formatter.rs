@@ -359,20 +359,15 @@ impl<'a> Formatter<'a> {
     }
 }
 
-/// Checks if two configs produce the same formatted output (idempotency test helper).
 #[cfg(test)]
-fn format_is_idempotent(input: &str, config_fmt: &FormatConfig) -> bool {
+fn assert_idempotent(input: &str, config_fmt: &FormatConfig) {
     let analysis = crate::source_analysis::analyze_input(input);
-    let Ok(config1) = Config::from_str(input) else {
-        return false;
-    };
+    let config1 = Config::from_str(input).unwrap();
     let formatted1 = format_config_with_analysis(&config1, config_fmt, Some(&analysis));
     let analysis2 = crate::source_analysis::analyze_input(&formatted1);
-    let Ok(config2) = Config::from_str(&formatted1) else {
-        return false;
-    };
+    let config2 = Config::from_str(&formatted1).unwrap();
     let formatted2 = format_config_with_analysis(&config2, config_fmt, Some(&analysis2));
-    formatted1 == formatted2
+    assert_eq!(formatted1, formatted2);
 }
 
 /// Finds the argument gaps of a directive that had a line continuation (`\`
@@ -737,19 +732,19 @@ mod tests {
     fn test_format_idempotent() {
         let input =
             "example.com {\n    root /var/www\n    tls {\n        provider acme\n    }\n}\n";
-        assert!(format_is_idempotent(input, &default_config()));
+        assert_idempotent(input, &default_config());
     }
 
     #[test]
     fn test_format_idempotent_with_comments() {
         let input = "# Global\nexample.com {\n    # Root\n    root /var/www\n}\n";
-        assert!(format_is_idempotent(input, &default_config()));
+        assert_idempotent(input, &default_config());
     }
 
     #[test]
     fn test_format_idempotent_with_trailing_comments() {
         let input = "root /var/www # main site\n";
-        assert!(format_is_idempotent(input, &default_config()));
+        assert_idempotent(input, &default_config());
     }
 
     #[test]
@@ -809,13 +804,10 @@ example.com:443 {
 "#;
         let config = Config::from_str(input).unwrap();
         let output = format_config(&config, &default_config());
-        // Verify structure
-        assert!(output.contains("# Global settings"));
-        assert!(output.contains("snippet tls_acme"));
-        assert!(output.contains("example.com:443"));
-        assert!(output.contains("proxy http://localhost:3000"));
-        // Verify it round-trips (format the output again should be same)
-        assert!(format_is_idempotent(&output, &default_config()));
+        // Requirement: layout, comments and blank lines are kept; quotes
+        // around a value that can be bare are dropped.
+        assert_eq!(output, input.replace("\"acme\"", "acme"));
+        assert_idempotent(&output, &default_config());
     }
 
     #[test]
@@ -831,7 +823,7 @@ example.com:443 {
     #[test]
     fn test_format_raw_string_idempotent() {
         let input = "match test {\n    request.uri.path ~ r\"^/api/v1$\"\n}\n";
-        assert!(format_is_idempotent(input, &default_config()));
+        assert_idempotent(input, &default_config());
     }
 
     #[test]
@@ -852,8 +844,12 @@ example.com:443 {
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert!(output.contains("\\\n"));
-        assert!(output.contains("http://localhost:3000 \\"));
+        // Requirement: the continuation is kept.
+        // FIXME: the continued line loses its indentation.
+        assert_eq!(
+            output,
+            "proxy http://localhost:3000 \\\nhttp://localhost:3001\n"
+        );
     }
 
     #[test]
@@ -930,6 +926,6 @@ example.com:443 {
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert!(output.contains("r\"^/api\""));
+        assert_eq!(output, input);
     }
 }

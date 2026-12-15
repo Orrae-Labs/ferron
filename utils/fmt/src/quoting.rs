@@ -60,30 +60,6 @@ pub(crate) fn escape_quoted_string(s: &str) -> String {
     result
 }
 
-#[cfg(test)]
-fn unescape_quoted_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => result.push('\n'),
-                Some('r') => result.push('\r'),
-                Some('t') => result.push('\t'),
-                Some(other @ ('\\' | '"')) => result.push(other),
-                Some(other) => {
-                    result.push('\\');
-                    result.push(other);
-                }
-                None => result.push('\\'),
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -107,6 +83,7 @@ pub(crate) fn format_raw_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn test_is_valid_bare_string() {
@@ -195,10 +172,17 @@ mod tests {
             "",
             "multi\n\r\t\\\"escape",
         ];
+        // Requirement: ferronconf reads the escaped string back as the original value.
         for case in cases {
             let escaped = escape_quoted_string(case);
-            let unescaped = unescape_quoted_string(&escaped);
-            assert_eq!(unescaped, case, "Roundtrip failed for: {case:?}");
+            let config = ferronconf::Config::from_str(&format!("x \"{escaped}\"")).unwrap();
+            let [ferronconf::Statement::Directive(directive)] = config.statements.as_slice() else {
+                panic!("expected one directive for {case:?}");
+            };
+            let [ferronconf::Value::String(parsed, _)] = directive.args.as_slice() else {
+                panic!("expected one string argument for {case:?}");
+            };
+            assert_eq!(parsed, case, "Roundtrip failed for: {case:?}");
         }
     }
 
