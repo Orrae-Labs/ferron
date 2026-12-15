@@ -1,5 +1,5 @@
-use ferron_core::config::validator::{entry_span, ConfigurationValidationError};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 
 #[expect(
     clippy::redundant_pub_crate,

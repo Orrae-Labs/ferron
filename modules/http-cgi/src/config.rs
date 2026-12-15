@@ -77,13 +77,12 @@ impl CgiConfiguration {
         if let Some(entries) = cgi_children.directives.get("environment") {
             for entry in entries {
                 let mut args_iter = entry.args.iter();
-                if let Some(name) = args_iter.next().and_then(|v| v.as_str()) {
-                    if let Some(value) = args_iter
+                if let Some(name) = args_iter.next().and_then(|v| v.as_str())
+                    && let Some(value) = args_iter
                         .next()
                         .and_then(|v| v.as_string_with_interpolations(ctx))
-                    {
-                        environment.insert(name.to_string(), value);
-                    }
+                {
+                    environment.insert(name.to_string(), value);
                 }
             }
         }

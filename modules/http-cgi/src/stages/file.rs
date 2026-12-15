@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use ferron_core::pipeline::{PipelineError, Stage};
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpFileContext, HttpResponse};
 use ferron_observability::{
@@ -17,7 +17,7 @@ use tokio::io::AsyncReadExt;
 use zincio_cegla::ZincioCgiRuntime;
 
 use crate::config::CgiConfiguration;
-use crate::util::{get_executable, SendWrapBody};
+use crate::util::{SendWrapBody, get_executable};
 
 static DEFAULT_CGI_INTERPRETERS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
     let mut cgi_interpreters = HashMap::new();
