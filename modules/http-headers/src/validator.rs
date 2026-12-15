@@ -9,6 +9,8 @@ use ferron_core::config::{
 };
 use http::header::HeaderName;
 
+use crate::config::{HeaderOperation, split_header_target};
+
 /// Configuration validator for the HTTP headers module.
 pub struct HttpHeadersConfigurationValidator;
 
@@ -32,12 +34,11 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
                     ConfigurationValidationError::from("Invalid `header` — name must be a string")
                         .with_span(entry_span(e))
                 })?;
-                // `+Name` appends and `-Name` removes; a bare `Name` replaces.
-                let (name, needs_value) = first
-                    .strip_prefix('+')
-                    .map(|name| (name, true))
-                    .or_else(|| first.strip_prefix('-').map(|name| (name, false)))
-                    .unwrap_or((first, true));
+                let (operation, name) = split_header_target(first);
+                let needs_value = match operation {
+                    HeaderOperation::Append | HeaderOperation::Replace => true,
+                    HeaderOperation::Remove => false,
+                };
                 HeaderName::from_str(name).map_err(|err| {
                     ConfigurationValidationError::from(format!(
                         "Invalid `header` — invalid header name '{name}': {err}"

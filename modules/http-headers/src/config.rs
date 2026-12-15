@@ -1,11 +1,12 @@
 //! Configuration parsing for the HTTP headers module.
 
 use std::error::Error;
+use std::fmt;
 use std::str::FromStr;
 
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 use ferron_http::HttpContext;
-use http::header::HeaderName;
+use http::header::{HeaderName, InvalidHeaderName};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -73,46 +74,111 @@ pub(crate) struct HeadersConfig {
     pub cors: Option<CorsConfig>,
 }
 
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HeaderOperation {
+    Append,
+    Replace,
+    Remove,
+}
+
+/// Splits the first `header` argument into its operation and header name: `+Name` appends,
+/// `-Name` removes, and a bare `Name` replaces.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn split_header_target(arg: &str) -> (HeaderOperation, &str) {
+    arg.strip_prefix('+')
+        .map(|name| (HeaderOperation::Append, name))
+        .or_else(|| {
+            arg.strip_prefix('-')
+                .map(|name| (HeaderOperation::Remove, name))
+        })
+        .unwrap_or((HeaderOperation::Replace, arg))
+}
+
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HeaderEntryError {
+    MissingArgument,
+    NameNotString,
+    MissingAppendValue,
+    MissingReplaceValue,
+    InvalidName {
+        name: String,
+        source: InvalidHeaderName,
+    },
+}
+
+impl fmt::Display for HeaderEntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingArgument => f.write_str("header requires at least one argument"),
+            Self::NameNotString => f.write_str("header name must be a string"),
+            Self::MissingAppendValue => f.write_str("header +Name requires a value"),
+            Self::MissingReplaceValue => f.write_str("header Name requires a value"),
+            Self::InvalidName { name, source } => {
+                write!(f, "Invalid header name '{name}': {source}")
+            }
+        }
+    }
+}
+
+impl Error for HeaderEntryError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::MissingArgument
+            | Self::NameNotString
+            | Self::MissingAppendValue
+            | Self::MissingReplaceValue => None,
+            // Display already prints `source`, so the chain continues below it.
+            Self::InvalidName { source, .. } => source.source(),
+        }
+    }
+}
+
 fn parse_header_entry(
     entry: &ServerConfigurationDirectiveEntry,
-    cfg: &mut HeadersConfig,
     ctx: &HttpContext,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+) -> Result<HeaderAction, HeaderEntryError> {
     let first_arg = entry
         .args
         .first()
-        .ok_or("header requires at least one argument")?
+        .ok_or(HeaderEntryError::MissingArgument)?
         .as_str()
-        .ok_or("header name must be a string")?;
-
-    if let Some(name) = first_arg.strip_prefix('+') {
-        let value = entry
+        .ok_or(HeaderEntryError::NameNotString)?;
+    let value = || {
+        entry
             .args
             .get(1)
             .and_then(|v| v.as_string_with_interpolations(ctx))
-            .ok_or("header +Name requires a value")?;
-        let header_name =
-            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-        cfg.header_actions
-            .push(HeaderAction::Append(header_name, value));
-    } else if let Some(name) = first_arg.strip_prefix('-') {
-        let header_name =
-            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-        cfg.header_actions.push(HeaderAction::Remove(header_name));
-    } else {
-        let name = first_arg;
-        let value = entry
-            .args
-            .get(1)
-            .and_then(|v| v.as_string_with_interpolations(ctx))
-            .ok_or("header Name requires a value")?;
-        let header_name =
-            HeaderName::from_str(name).map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-        cfg.header_actions
-            .push(HeaderAction::Replace(header_name, value));
-    }
+    };
+    let (operation, name) = split_header_target(first_arg);
+    let header_name = || {
+        HeaderName::from_str(name).map_err(|source| HeaderEntryError::InvalidName {
+            name: name.to_string(),
+            source,
+        })
+    };
 
-    Ok(())
+    Ok(match operation {
+        HeaderOperation::Append => {
+            let value = value().ok_or(HeaderEntryError::MissingAppendValue)?;
+            HeaderAction::Append(header_name()?, value)
+        }
+        HeaderOperation::Replace => {
+            let value = value().ok_or(HeaderEntryError::MissingReplaceValue)?;
+            HeaderAction::Replace(header_name()?, value)
+        }
+        HeaderOperation::Remove => HeaderAction::Remove(header_name()?),
+    })
 }
 
 fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx: &HttpContext) {
@@ -184,7 +250,7 @@ fn parse_cors_block(block: &ServerConfigurationBlock, cors: &mut CorsConfig, ctx
 )]
 pub(crate) fn parse_headers_config(
     ctx: &ferron_http::HttpContext,
-) -> Result<Option<HeadersConfig>, Box<dyn Error + Send + Sync>> {
+) -> Result<Option<HeadersConfig>, HeaderEntryError> {
     let header_entries = ctx.configuration.get_entries("header", false);
     let cors_entries = ctx.configuration.get_entries("cors", false);
 
@@ -195,7 +261,7 @@ pub(crate) fn parse_headers_config(
     let mut cfg = HeadersConfig::default();
 
     for entry in &header_entries {
-        parse_header_entry(entry, &mut cfg, ctx)?;
+        cfg.header_actions.push(parse_header_entry(entry, ctx)?);
     }
 
     for entry in &cors_entries {
@@ -207,4 +273,39 @@ pub(crate) fn parse_headers_config(
     }
 
     Ok(Some(cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_target_prefix_selects_operation() {
+        assert!(matches!(
+            split_header_target("+X-A"),
+            (HeaderOperation::Append, "X-A")
+        ));
+        assert!(matches!(
+            split_header_target("-X-A"),
+            (HeaderOperation::Remove, "X-A")
+        ));
+        assert!(matches!(
+            split_header_target("X-A"),
+            (HeaderOperation::Replace, "X-A")
+        ));
+    }
+
+    #[test]
+    fn invalid_name_error_prints_its_cause_once() {
+        let source = HeaderName::from_str("bad name").unwrap_err();
+        let error = HeaderEntryError::InvalidName {
+            name: "bad name".to_string(),
+            source,
+        };
+        assert_eq!(
+            error.to_string(),
+            "Invalid header name 'bad name': invalid HTTP header name"
+        );
+        assert!(error.source().is_none());
+    }
 }
