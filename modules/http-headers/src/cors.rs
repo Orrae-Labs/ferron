@@ -97,15 +97,30 @@ pub(crate) fn apply_cors_headers(headers: &mut HeaderMap, cors: &CorsConfig, ori
             headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, header_value);
         }
     }
-    if let Some(max_age) = cors.max_age
-        && let Ok(header_value) = HeaderValue::from_str(&max_age.to_string())
-    {
-        headers.insert(ACCESS_CONTROL_MAX_AGE, header_value);
+    if let Some(max_age) = cors.max_age {
+        headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from(max_age));
     }
     if !cors.expose_headers.is_empty() {
         let exposed = cors.expose_headers.join(", ");
         if let Ok(header_value) = HeaderValue::from_str(&exposed) {
             headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, header_value);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_age_is_written_in_decimal_seconds() {
+        let cors = CorsConfig {
+            origins: vec!["https://example.com".to_string()],
+            max_age: Some(600),
+            ..CorsConfig::default()
+        };
+        let mut headers = HeaderMap::new();
+        apply_cors_headers(&mut headers, &cors, "https://example.com");
+        assert_eq!(headers.get(ACCESS_CONTROL_MAX_AGE).unwrap(), "600");
     }
 }
