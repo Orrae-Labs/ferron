@@ -15,15 +15,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use ferron_core::{log_debug, log_info};
 
-/// Daemonize the current process by forking and creating a new session.
-///
-/// This function performs the following steps:
-/// 1. Fork the process
-/// 2. Exit the parent process
-/// 3. Create a new session with `setsid`
-/// 4. Change working directory to root
-/// 5. Set umask to 0
-/// 6. Close standard file descriptors
+/// Detaches the process from its terminal: fork, `setsid`, then fork again so
+/// the daemon is not a session leader and cannot reacquire a controlling
+/// terminal. The daemon's umask is 0 and its standard streams point at
+/// `/dev/null`.
 ///
 /// Returns which of the three processes the caller now is. Only
 /// [`ForkRole::Daemon`] should go on to run the server; the other two should
@@ -36,10 +31,8 @@ pub(crate) fn daemonize() -> Result<ForkRole> {
     use nix::sys::stat::Mode;
     use nix::unistd;
 
-    // First fork
     match fork_process()? {
         unistd::ForkResult::Parent { child } => {
-            // Parent process: wait for child and exit
             log_debug!(
                 "Parent process (PID {}) forking daemon, child PID: {}",
                 unistd::getpid(),
@@ -47,18 +40,14 @@ pub(crate) fn daemonize() -> Result<ForkRole> {
             );
             return Ok(ForkRole::Parent);
         }
-        unistd::ForkResult::Child => {
-            // Child process: continue to daemonize
-        }
+        unistd::ForkResult::Child => {}
     }
 
     unistd::setsid().context("Failed to create new session")?;
     log_debug!("Created new session, SID: {}", unistd::getsid(None)?);
 
-    // Second fork to ensure we can never acquire a controlling terminal
     match fork_process()? {
         unistd::ForkResult::Parent { child } => {
-            // First child exits
             log_debug!(
                 "First child (PID {}) exiting, daemon PID: {}",
                 unistd::getpid(),
@@ -66,17 +55,12 @@ pub(crate) fn daemonize() -> Result<ForkRole> {
             );
             return Ok(ForkRole::SessionLeader);
         }
-        unistd::ForkResult::Child => {
-            // Grandchild: the actual daemon
-        }
+        unistd::ForkResult::Child => {}
     }
 
-    // Set umask to 0 to have full control over file permissions
     nix::sys::stat::umask(Mode::from_bits_truncate(0));
 
-    // Close standard file descriptors (stdin, stdout, stderr)
-    // They will be redirected to /dev/null
-    close_standard_fds()?;
+    redirect_standard_fds_to_dev_null()?;
 
     log_info!("Daemon process started, PID: {}", unistd::getpid());
 
@@ -97,7 +81,6 @@ pub(crate) enum ForkRole {
     Daemon,
 }
 
-/// Fork the current process.
 fn fork_process() -> Result<nix::unistd::ForkResult> {
     // SAFETY: `daemonize` runs before the server runtimes and the signal-handler
     // thread start, so the child does not inherit locks held by those threads.
@@ -109,17 +92,14 @@ fn fork_process() -> Result<nix::unistd::ForkResult> {
     Ok(result?)
 }
 
-/// Close standard file descriptors and redirect them to /dev/null
-fn close_standard_fds() -> Result<()> {
+fn redirect_standard_fds_to_dev_null() -> Result<()> {
     use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
     use nix::unistd::{dup2_stderr, dup2_stdin, dup2_stdout};
 
-    // Open /dev/null
     let devnull =
         open("/dev/null", OFlag::O_RDWR, Mode::empty()).context("Failed to open /dev/null")?;
 
-    // Redirect stdin, stdout, stderr to /dev/null
     dup2_stdin(&devnull).context("Failed to redirect stdin")?;
     dup2_stdout(&devnull).context("Failed to redirect stdout")?;
     dup2_stderr(&devnull).context("Failed to redirect stderr")?;
@@ -135,7 +115,6 @@ fn close_standard_fds() -> Result<()> {
     Ok(())
 }
 
-/// Write the current process ID to a PID file
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -163,7 +142,6 @@ pub(crate) fn write_pid_file(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Remove the PID file
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

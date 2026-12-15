@@ -14,17 +14,14 @@ use windows_service::{
     service_dispatcher,
 };
 
-/// Service name for Windows service registration
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) const SERVICE_NAME: &str = "Ferron";
 
-/// Service display name
 const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
 
-/// Service description
 const SERVICE_DESCRIPTION: &str =
     "Ferron is a fast, modern web server built for production debugging.";
 
@@ -43,7 +40,6 @@ static PARAMS: OnceLock<ServiceParams> = OnceLock::new();
 static MODULE_LOADERS: parking_lot::Mutex<Option<Vec<Box<dyn ModuleLoader>>>> =
     parking_lot::Mutex::new(None);
 
-/// Entry point for the Windows service
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -71,8 +67,6 @@ pub(crate) fn run_service(
     Ok(())
 }
 
-/// Main service function called by the service dispatcher
-/// Receives arguments from the service control manager
 fn service_main(_arguments: Vec<std::ffi::OsString>) {
     if let Err(e) = run_service_impl() {
         eprintln!("Service failed: {e}");
@@ -82,7 +76,6 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
 fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::ServiceState;
 
-    // Register service control handler
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop => {
@@ -127,7 +120,6 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
 
     ferron_core::log_info!("{} service started", SERVICE_NAME,);
 
-    // Tell the service we're running
     let mut status = ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: ServiceState::Running,
@@ -143,7 +135,6 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         return Err(anyhow::anyhow!("Windows service module loaders not set").into());
     };
 
-    // Change the current working directory to the program path
     if let Ok(mut program_dir) = std::env::current_exe() {
         program_dir.pop();
         if let Err(e) = std::env::set_current_dir(&program_dir) {
@@ -175,7 +166,6 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Install the service on Windows with optional command-line arguments
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -223,7 +213,6 @@ pub(crate) fn install_service(args: Vec<String>) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// Uninstall the service on Windows
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -238,14 +227,12 @@ pub(crate) fn uninstall_service() -> Result<(), Box<dyn std::error::Error>> {
     let service_access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
     let service = service_manager.open_service(SERVICE_NAME, service_access)?;
 
-    // Stop the service if running
     if let Ok(status) = service.query_status()
         && status.current_state != windows_service::service::ServiceState::Stopped
     {
         println!("Stopping service...");
         service.stop()?;
 
-        // Wait for service to stop
         let timeout = Duration::from_secs(30);
         let start = std::time::Instant::now();
         while start.elapsed() < timeout {

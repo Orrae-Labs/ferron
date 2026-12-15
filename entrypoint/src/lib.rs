@@ -65,7 +65,6 @@ type LoadedConfiguration = (
     ferron_core::config::adapter::ConfigurationMetadata,
 );
 
-/// Wrap the scoped validator map in the `Arc` that validator contexts expect.
 #[expect(
     clippy::arc_with_non_send_sync,
     reason = "`ConfigurationValidatorContext::scoped_validators` is an `Arc` in ferron-core; the map is only used on this thread"
@@ -142,7 +141,7 @@ pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
     ]
 }
 
-/// Initializes the application (before loading the web server) by installing the panic hook.
+/// Installs the crash-reporting panic hook. Debug builds keep the default hook.
 pub fn init() {
     install_panic_hook();
 }
@@ -295,7 +294,6 @@ fn run_daemon(
     use ferron_core::log_info;
     use ferron_core::logging::LogLevel;
 
-    // Initialize stdio logger for validation phase (before daemonizing)
     let log_level = if verbose {
         LogLevel::Debug
     } else {
@@ -306,7 +304,6 @@ fn run_daemon(
         ferron_core::logging::init_stdio_logger(log_level)?;
     }
 
-    // First, validate the configuration before daemonizing
     log_info!("Validating configuration before daemonizing...");
     let loaders = validate(
         config_path.clone(),
@@ -319,14 +316,12 @@ fn run_daemon(
     )?;
     log_info!("Configuration validation successful");
 
-    // Check if an existing daemon is already running (if PID file is specified)
     if let Some(pid_path) = pid_file
         && daemon::check_pid_file(pid_path)?
     {
         return Err(format!("Daemon is already running (PID file exists: {pid_path})").into());
     }
 
-    // Daemonize the process
     log_info!("Daemonizing process...");
     match daemon::daemonize()? {
         daemon::ForkRole::Parent => {
@@ -337,9 +332,6 @@ fn run_daemon(
         daemon::ForkRole::Daemon => {}
     }
 
-    // This is the daemon process
-
-    // Write PID file if specified
     if let Some(pid_path) = pid_file {
         daemon::write_pid_file(pid_path)?;
 
@@ -361,7 +353,6 @@ fn run_daemon(
     daemon::setup_signal_handlers()?;
     log_info!("Signal handlers installed (SIGINT, SIGTERM -> shutdown, SIGHUP -> reload)");
 
-    // Now run the server with the same configuration
     log_info!("Starting web server as daemon...");
     run(
         config_path,
@@ -415,14 +406,12 @@ fn winservice(subcommand: WinServiceCommands) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Helper struct to hold configuration loading results
 struct ConfigLoadResult {
     loaders: Vec<Box<dyn ModuleLoader>>,
     config_adapter: Box<dyn ConfigurationAdapter>,
     config_adapter_params: HashMap<String, String>,
 }
 
-/// Load configuration adapters from loaders and resolve the appropriate adapter
 fn load_config_adapters(
     config_path: Option<String>,
     config_params: Option<String>,
@@ -439,7 +428,6 @@ fn load_config_adapters(
 
     let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
-    // Determine configuration adapter based on file extension if not specified
     if adapter_name.is_none()
         && let Some(ext) = std::path::Path::new(&path)
             .extension()
@@ -502,7 +490,6 @@ fn push_unused_directive_diagnostics(
     }
 }
 
-/// Run global and per-protocol configuration validators
 fn run_configuration_validators(
     loaders: &mut [Box<dyn ModuleLoader>],
     config: &ferron_core::config::ServerConfiguration,
@@ -514,8 +501,6 @@ fn run_configuration_validators(
         && config.global_config.directives.is_empty()
         && config.global_config.matchers.is_empty()
     {
-        // Configuration is empty overall!
-        // Ah, the Zeta autocomplete gave me this... *sweaty smile*
         return ConfigurationValidationResult {
             valid: false,
             diagnostics: vec![ConfigurationValidatorDiagnostic {
@@ -605,7 +590,6 @@ fn print_validation_result(
     let all_good = validation_result.diagnostics.is_empty() && validation_result.valid;
 
     for diagnostic in validation_result.diagnostics {
-        // Log warnings for configuration diagnostics (e.g., unknown directives)
         log_warn!("{diagnostic}");
     }
 
@@ -645,16 +629,13 @@ pub(crate) fn run(
 
     #[cfg(windows)]
     {
-        // Check if running as a Windows service
         if service {
-            // Initialize service logger (Event Log)
             ferron_core::logging::init_service_logger(service::SERVICE_NAME, log_level)?;
             ferron_core::log_info!(
                 "Starting {} in Windows service mode",
                 env!("CARGO_PKG_NAME")
             );
 
-            // Run as Windows service (config is passed via service arguments)
             return service::run_service(
                 config_path,
                 config_params,
@@ -696,7 +677,6 @@ pub(crate) fn run(
 
     let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
 
-    // Determine configuration adapter based on file extension if not specified
     if config_adapter_name.is_none()
         && let Some(ext) = std::path::Path::new(&path)
             .extension()
@@ -883,10 +863,8 @@ fn record_successful_load(
         reload_metrics.active_generation = reload_metrics.active_generation.saturating_add(1);
     }
 
-    // Store config metadata for drift detection
     *metrics.config_hash.write() = metadata.config_hash;
     *metrics.config_mtime.write() = metadata.config_mtime;
-    // Store drift metadata and clear drift flag after successful reload
     *metrics.config_drift_metadata.write() = Some(ferron_core::admin::ConfigurationDriftMetadata {
         config_files: metadata.config_files,
         config_mtime: metadata.config_mtime,
@@ -911,7 +889,6 @@ fn load_modules(
         .set(registry.clone())
         .ok();
 
-    // Read drift_hints setting from config adapter params (default: true)
     let drift_hints_enabled = config_adapter_params
         .get("drift_hints")
         .is_none_or(|v| v != "false" && v != "0");
@@ -968,7 +945,6 @@ fn load_modules(
             },
         };
 
-        // Run the runtime (check for shutdown/reload signal)
         let watcher = watcher.clone();
         let shutdown = runtime.block_on(async move {
             let shutdown_token = SHUTDOWN_TOKEN.load();
@@ -1052,7 +1028,6 @@ fn load_modules_config(
 
     let mut modules = Vec::new();
 
-    // Configuration validation
     let mut validation_result = run_configuration_validators(
         loaders,
         &config,

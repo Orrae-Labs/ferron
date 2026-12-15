@@ -36,7 +36,7 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     );
 }
 
-/// Installs a panic hook
+/// Does nothing in debug builds, which keep the default panic hook.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
