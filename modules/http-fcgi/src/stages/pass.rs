@@ -25,7 +25,6 @@ impl FcgiPassStage {
         Self { client }
     }
 
-    #[inline]
     #[expect(
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
