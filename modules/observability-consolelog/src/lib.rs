@@ -25,10 +25,18 @@ struct ConsoleEventSink {
     control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
 
+#[inline]
+const fn is_console_event(event: &Event) -> bool {
+    match event {
+        Event::Access(_) | Event::Log(_) => true,
+        Event::Metric(_) | Event::Trace(_) => false,
+    }
+}
+
 impl EventSink for ConsoleEventSink {
     #[inline]
     fn emit(&self, event: Event) {
-        if matches!(event, Event::Access(_) | Event::Log(_)) {
+        if is_console_event(&event) {
             try_send_event(
                 &self.inner,
                 Arc::new(event),
@@ -41,7 +49,7 @@ impl EventSink for ConsoleEventSink {
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
-        if matches!(&*event, Event::Access(_) | Event::Log(_)) {
+        if is_console_event(&event) {
             try_send_event(
                 &self.inner,
                 event,
