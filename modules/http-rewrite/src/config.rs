@@ -137,6 +137,8 @@ fn parse_rewrite_entry(
     };
 
     let regex_str = regex_str.as_str()?;
+    // FIXME: the validator accepts an interpolated replacement, but `as_str`
+    // returns None for it, so such a rule is silently dropped here.
     let replacement = replacement.as_str()?.to_string();
 
     let regex = if let Some(cached) = engine.compiled_regexes.get(regex_str) {
@@ -281,6 +283,8 @@ pub(crate) async fn apply_rewrite_rules(
     let mut steps = Vec::new();
 
     for (rule_index, rule) in rules.iter().enumerate() {
+        // FIXME: this also collapses `//` in the query string, so
+        // `?u=http://x` reaches the backend as `?u=http:/x`.
         if !rule.options.allow_double_slashes {
             while rewritten.contains("//") {
                 rewritten = rewritten.replace("//", "/");
@@ -307,6 +311,8 @@ pub(crate) async fn apply_rewrite_rules(
             .replace(&rewritten, &rule.replacement)
             .to_string();
 
+        // FIXME: a request target that is not origin-form (`*` in `OPTIONS *`)
+        // fails this check even when no rule matched, so it gets a 400.
         if !rewritten.starts_with('/') {
             return RewriteResult::InvalidRewrite { rule_index };
         }

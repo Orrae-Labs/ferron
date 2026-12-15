@@ -501,6 +501,36 @@ mod tests {
         config
     }
 
+    fn with_root(mut config: LayeredConfiguration, root: &str) -> LayeredConfiguration {
+        let mut directives = StdHashMap::default();
+        directives.insert(
+            "root".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(root.to_string(), None)],
+                children: None,
+                span: None,
+            }],
+        );
+        config.add_layer(Arc::new(ServerConfigurationBlock {
+            directives: Arc::new(directives),
+            matchers: StdHashMap::default(),
+            span: None,
+        }));
+        config
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "pipeline stages are `?Send`: they run on one thread-per-core runtime"
+    )]
+    async fn rewritten_path(config: LayeredConfiguration, url: &str) -> String {
+        let mut ctx = make_test_context(url, Some(config));
+        let stage = RewriteStage::new(Arc::default());
+        assert!(stage.run(&mut ctx).await.unwrap());
+        assert!(ctx.res.is_none());
+        ctx.req.as_ref().unwrap().uri().path().to_string()
+    }
+
     fn make_options_block(options: &[(&str, bool)]) -> ServerConfigurationBlock {
         let mut directives = StdHashMap::default();
         for (name, value) in options {
@@ -594,9 +624,9 @@ mod tests {
         let config = make_rewrite_config(vec![("^/x/(.*)", "/y/$1", None)]);
         let mut ctx = make_test_context("/x/foo", Some(config));
         let stage = RewriteStage::new(Arc::default());
-        let _ = stage.run(&mut ctx).await.unwrap();
-        assert!(ctx.original_uri.is_some());
+        assert!(stage.run(&mut ctx).await.unwrap());
         assert_eq!(ctx.original_uri.as_ref().unwrap().path(), "/x/foo");
+        assert_eq!(ctx.req.as_ref().unwrap().uri().path(), "/y/foo");
     }
 
     #[tokio::test]
@@ -687,5 +717,72 @@ mod tests {
         let rules = crate::config::parse_rewrite_config(&config, &engine);
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].name.as_deref(), Some("legacy-redirect"));
+    }
+
+    // Requirement (docs/configuration/routing/rewrite.md): `file false` and
+    // `directory false` skip the rule when the URL maps to a real file or
+    // directory under `root`; other URLs are still rewritten.
+    #[tokio::test]
+    async fn file_and_directory_guards_skip_existing_paths_under_root() {
+        let guarded = || {
+            with_root(
+                make_rewrite_config(vec![(
+                    "^/(.*)",
+                    "/app/$1",
+                    Some(make_options_block(&[("file", false), ("directory", false)])),
+                )]),
+                env!("CARGO_MANIFEST_DIR"),
+            )
+        };
+        assert_eq!(
+            rewritten_path(guarded(), "/Cargo.toml").await,
+            "/Cargo.toml"
+        );
+        assert_eq!(rewritten_path(guarded(), "/src").await, "/src");
+        assert_eq!(
+            rewritten_path(guarded(), "/no-such-route").await,
+            "/app/no-such-route"
+        );
+    }
+
+    // Requirement: `file` and `directory` default to true, so a rule that
+    // sets only `file false` still rewrites a directory, and the reverse.
+    #[tokio::test]
+    async fn one_guard_leaves_the_other_path_kind_rewritten() {
+        let only = |option| {
+            with_root(
+                make_rewrite_config(vec![(
+                    "^/(.*)",
+                    "/app/$1",
+                    Some(make_options_block(&[(option, false)])),
+                )]),
+                env!("CARGO_MANIFEST_DIR"),
+            )
+        };
+        assert_eq!(
+            rewritten_path(only("file"), "/Cargo.toml").await,
+            "/Cargo.toml"
+        );
+        assert_eq!(rewritten_path(only("file"), "/src").await, "/app/src");
+        assert_eq!(rewritten_path(only("directory"), "/src").await, "/src");
+        assert_eq!(
+            rewritten_path(only("directory"), "/Cargo.toml").await,
+            "/app/Cargo.toml"
+        );
+    }
+
+    // Requirement: double slashes in the path are collapsed unless the rule
+    // sets `allow_double_slashes`.
+    #[tokio::test]
+    async fn double_slashes_collapse_unless_allowed() {
+        let collapsing = make_rewrite_config(vec![("^/a/(.*)", "/c/$1", None)]);
+        assert_eq!(rewritten_path(collapsing, "/a//b").await, "/c/b");
+
+        let preserving = make_rewrite_config(vec![(
+            "^/a/(.*)",
+            "/c/$1",
+            Some(make_options_block(&[("allow_double_slashes", true)])),
+        )]);
+        assert_eq!(rewritten_path(preserving, "/a//b").await, "/c//b");
     }
 }
