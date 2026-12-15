@@ -469,7 +469,7 @@ mod tests {
         ferron_core::config::validator::ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
-            scoped_validators: Arc::default(),
+            scoped_validators: std::rc::Rc::default(),
             diagnostics: Vec::new(),
             scope: None,
         }

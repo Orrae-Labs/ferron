@@ -126,7 +126,7 @@ pub struct ConfigurationValidatorContext {
     pub is_global: bool,
     /// Scoped validators registered by modules, keyed by
     /// [`ConfigurationValidatorScopedKey`].
-    pub scoped_validators: std::sync::Arc<
+    pub scoped_validators: std::rc::Rc<
         std::collections::HashMap<
             ConfigurationValidatorScopedKey,
             Box<dyn crate::config::validator::ConfigurationValidator>,

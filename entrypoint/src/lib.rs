@@ -54,8 +54,9 @@ type ConfigValidator = Box<dyn ferron_core::config::validator::ConfigurationVali
 type PerProtocolValidators = HashMap<&'static str, Vec<ConfigValidator>>;
 
 /// Validators registered per scope, shared with each validator context.
-type ScopedValidators =
-    Arc<HashMap<ferron_core::config::validator::ConfigurationValidatorScopedKey, ConfigValidator>>;
+type ScopedValidators = std::rc::Rc<
+    HashMap<ferron_core::config::validator::ConfigurationValidatorScopedKey, ConfigValidator>,
+>;
 
 /// What [`load_modules_config`] produces for one configuration load.
 type LoadedConfiguration = (
@@ -64,19 +65,6 @@ type LoadedConfiguration = (
     Vec<Arc<dyn ferron_core::Module>>,
     ferron_core::config::adapter::ConfigurationMetadata,
 );
-
-#[expect(
-    clippy::arc_with_non_send_sync,
-    reason = "`ConfigurationValidatorContext::scoped_validators` is an `Arc` in ferron-core; the map is only used on this thread"
-)]
-fn share_scoped_validators(
-    validators: HashMap<
-        ferron_core::config::validator::ConfigurationValidatorScopedKey,
-        ConfigValidator,
-    >,
-) -> ScopedValidators {
-    Arc::new(validators)
-}
 
 #[cfg(windows)]
 #[global_allocator]
@@ -701,7 +689,7 @@ pub(crate) fn run(
         &config_adapter_params,
         &global_validator_registry,
         &per_protocol_validator_registry,
-        &share_scoped_validators(scoped_validator_registry),
+        &std::rc::Rc::new(scoped_validator_registry),
     )?;
 
     Ok(())
@@ -809,7 +797,7 @@ fn validate(
         &config,
         &global_validator_registry,
         &per_protocol_validator_registry,
-        &share_scoped_validators(scoped_validator_registry),
+        &std::rc::Rc::new(scoped_validator_registry),
     );
 
     match check {

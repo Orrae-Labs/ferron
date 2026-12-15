@@ -307,7 +307,7 @@ mod tests {
         let mut ctx = ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: true,
-            scoped_validators: Arc::default(),
+            scoped_validators: std::rc::Rc::default(),
             diagnostics: Vec::new(),
             scope: None,
         };
