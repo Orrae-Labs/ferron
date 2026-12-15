@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Local;
-use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::{config_validator_scoped_key, validate_directive};
@@ -14,8 +14,7 @@ use ferron_observability::{
 };
 
 // Default Enhanced Combined Log Format pattern
-const DEFAULT_ECLF_PATTERN: &str =
-    "%client_ip - %auth_user [%t] \"%method %path_and_query %version\" %status %content_length \"%{Referer}i\" \"%{User-Agent}i\" \"%{Host}i\" \"%trace_id\"";
+const DEFAULT_ECLF_PATTERN: &str = "%client_ip - %auth_user [%t] \"%method %path_and_query %version\" %status %content_length \"%{Referer}i\" \"%{User-Agent}i\" \"%{Host}i\" \"%trace_id\"";
 
 /// Represents a parsed format token
 #[derive(Debug, Clone, PartialEq)]
@@ -574,11 +573,13 @@ mod tests {
 
         assert_eq!(visitor.fields.get("method").unwrap(), "POST");
         assert_eq!(visitor.fields.get("status").unwrap(), "201");
-        assert!(visitor
-            .fields
-            .get("duration_secs")
-            .unwrap()
-            .starts_with("0.123"));
+        assert!(
+            visitor
+                .fields
+                .get("duration_secs")
+                .unwrap()
+                .starts_with("0.123")
+        );
         assert_eq!(visitor.fields.get("is_secure").unwrap(), "true");
     }
 
