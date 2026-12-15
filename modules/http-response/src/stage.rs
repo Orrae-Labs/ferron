@@ -56,12 +56,6 @@ impl ResponseEngine {
     }
 }
 
-impl Default for ResponseEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Pipeline stage that enforces abort, IP access control, and custom status codes.
 #[expect(
     clippy::redundant_pub_crate,

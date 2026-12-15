@@ -151,7 +151,6 @@ fn validate_status_children(
 }
 
 /// Validator for http-response related directives.
-#[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

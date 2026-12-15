@@ -51,12 +51,6 @@ pub(crate) struct IpAccessConfig {
     pub allow_list: Vec<IpCidr>,
 }
 
-impl Default for IpAccessConfig {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl IpAccessConfig {
     const fn new() -> Self {
         Self {
@@ -88,18 +82,6 @@ impl IpAccessConfig {
 pub(crate) struct EarlyHintsConfig {
     /// Raw `Link` header values to send in a 103 Early Hints response.
     pub links: Vec<String>,
-}
-
-impl Default for EarlyHintsConfig {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EarlyHintsConfig {
-    const fn new() -> Self {
-        Self { links: Vec::new() }
-    }
 }
 
 impl AbortConfig {
