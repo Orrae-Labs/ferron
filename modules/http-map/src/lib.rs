@@ -22,7 +22,6 @@ use ferron_observability::TraceAttributeValue;
 use crate::config::evaluate_map_directives;
 use crate::validator::MapValidator;
 
-/// Module loader for the HTTP map module.
 #[derive(Default)]
 pub struct HttpMapModuleLoader;
 

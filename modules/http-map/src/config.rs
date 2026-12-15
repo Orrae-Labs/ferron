@@ -11,7 +11,6 @@ use regex::{Regex, RegexBuilder};
 /// A compiled mapping rule from configuration.
 #[derive(Debug, Clone)]
 struct MapRule {
-    /// The source string.
     pub source: SourceString,
     /// The destination variable name (e.g., `category`).
     pub destination: String,
@@ -32,7 +31,6 @@ enum MapEntry {
     Regex { regex: Regex, value: String },
 }
 
-/// A source string
 #[derive(Debug, Clone)]
 enum SourceString {
     // A variable name (e.g., `request.uri.path`)
@@ -42,7 +40,6 @@ enum SourceString {
 }
 
 impl SourceString {
-    /// Obtains the source string from a configuration value
     #[inline]
     fn from_value(value: ferron_core::config::ServerConfigurationValue) -> Option<Self> {
         match value {
@@ -58,7 +55,6 @@ impl SourceString {
         }
     }
 
-    /// Resolves the source string
     #[inline]
     fn resolve(&self, variables: &impl Variables) -> String {
         match self {
@@ -70,10 +66,6 @@ impl SourceString {
     }
 }
 
-/// Parse all `map` directives from the layered configuration and evaluate them
-/// against the given context, populating destination variables.
-///
-/// Returns `true` if at least one map was evaluated, `false` otherwise.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -179,7 +171,6 @@ fn resolve_captures(value: &str, captures: &regex::Captures) -> String {
     result
 }
 
-/// Parse all `map` directives from the layered configuration.
 fn parse_map_config(config: &LayeredConfiguration, ctx: &impl Variables) -> Vec<MapRule> {
     let mut rules = Vec::new();
     let entries = config.get_entries("map", true);
@@ -193,7 +184,6 @@ fn parse_map_config(config: &LayeredConfiguration, ctx: &impl Variables) -> Vec<
     rules
 }
 
-/// Parse a single `map` directive entry into a `MapRule`.
 fn parse_map_entry(
     entry: &ServerConfigurationDirectiveEntry,
     ctx: &impl Variables,
@@ -216,7 +206,6 @@ fn parse_map_entry(
     })
 }
 
-/// Parse the contents of a `map { ... }` block.
 fn parse_map_block(
     block: &ServerConfigurationBlock,
     ctx: &impl Variables,
