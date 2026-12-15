@@ -40,13 +40,12 @@ use rustls::sign::CertifiedKey;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-// Type alias for the OCSP cache to reduce type complexity
 type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<Vec<u8>>>>>;
 
 /// Maps certificate leaf bytes to hostname for per-host OCSP metrics.
 pub type OcspHostMap = Arc<RwLock<HashMap<Vec<u8>, String>>>;
 
-/// Error returned when `init_ocsp_service` is called more than once.
+/// Error returned when `take_ocsp_startup_state` is called more than once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlreadyInitialized;
 
@@ -58,9 +57,9 @@ impl std::fmt::Display for AlreadyInitialized {
 
 impl std::error::Error for AlreadyInitialized {}
 
-/// Eagerly-created global state. The channel is created on first access so
-/// certs can be queued via the sender even before `init_ocsp_service` spawns
-/// the background task.
+/// The channel is created on first access, so certs can be queued via the
+/// sender before `take_ocsp_startup_state` hands the receiver to the
+/// background task.
 struct GlobalState {
     sender: mpsc::UnboundedSender<Vec<CertificateDer<'static>>>,
     receiver: parking_lot::Mutex<Option<mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>>>,
@@ -86,7 +85,8 @@ fn get_or_init_global() -> &'static GlobalState {
     })
 }
 
-/// Set the event sink for the OCSP service. Call before `init_ocsp_service`.
+/// Set the event sink for the OCSP service. Call before
+/// `take_ocsp_startup_state`, which reads the sink once.
 ///
 /// This allows the OCSP background task to emit log events through the
 /// observability system instead of using `log_*` macros directly.
@@ -133,8 +133,8 @@ pub fn take_ocsp_startup_state() -> Result<OcspStartupState, AlreadyInitialized>
 /// Get the global `OcspServiceHandle`.
 ///
 /// The channel and cache are created on first access. Certs can be queued
-/// via the returned handle even before `init_ocsp_service` spawns the
-/// background task.
+/// via the returned handle before `take_ocsp_startup_state` hands the
+/// receiver to the background task.
 #[must_use]
 pub fn get_service_handle() -> OcspServiceHandle {
     let state = get_or_init_global();
