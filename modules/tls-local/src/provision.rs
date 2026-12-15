@@ -5,15 +5,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use ferron_observability::CompositeEventSink;
-use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, KeyPair, SanType,
-};
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use time::{Duration, OffsetDateTime};
 
 use crate::cache::LocalTlsCache;
+use crate::mldsa::{is_ml_dsa_leaf, MlDsaSigningKey, CA_LEVEL, LEAF_LEVEL};
 use ferron_core::config::ServerConfigurationHostFilters;
 
 const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
@@ -94,13 +93,9 @@ pub fn provision_local_cert(
         cache.get_leaf_key(&san_hash),
     ) {
         if let Ok(certified_key) = parse_certified_key(&cert_pem, &key_pem) {
-            // Check if certificate is still valid
-            if certified_key
-                .cert
-                .first()
-                .and_then(|c| check_certificate_validity(c).ok())
-                .unwrap_or(false)
-            {
+            if certified_key.cert.first().is_some_and(|c| {
+                is_ml_dsa_leaf(c) && check_certificate_validity(c).unwrap_or(false)
+            }) {
                 emit_cert_metric(event_sink, &host, &certified_key);
                 return Ok(Arc::new(certified_key));
             }
@@ -108,7 +103,7 @@ pub fn provision_local_cert(
     }
 
     // Need to generate/load CA
-    let (ca_params, ca_key_pair) = get_or_generate_ca(cache)
+    let (ca_params, ca_key) = get_or_generate_ca(cache)
         .map_err(|e| anyhow::anyhow!("CA certificate generation failed: {e}"))?;
     ferron_core::log_info!(
         "Local CA certificate can be found in \"{}\". Import the CA certificate into your \
@@ -117,13 +112,7 @@ pub fn provision_local_cert(
     );
 
     Ok(generate_leaf_cert(
-        cache,
-        &ca_params,
-        ca_key_pair,
-        san_set,
-        &san_hash,
-        event_sink,
-        &host,
+        cache, &ca_params, ca_key, san_set, &san_hash, event_sink, &host,
     )
     .map_err(|e| anyhow::anyhow!("Leaf certificate generation failed: {e}"))?)
 }
@@ -131,7 +120,7 @@ pub fn provision_local_cert(
 fn generate_leaf_cert(
     cache: &LocalTlsCache,
     ca_params: &CertificateParams,
-    ca_key_pair: KeyPair,
+    ca_key: MlDsaSigningKey,
     san_set: BTreeSet<String>,
     san_hash: &str,
     event_sink: Option<&Arc<CompositeEventSink>>,
@@ -157,8 +146,8 @@ fn generate_leaf_cert(
     }
     leaf_cert_params.is_ca = IsCa::NoCa;
 
-    let leaf_key_pair = KeyPair::generate()?;
-    let issuer = rcgen::Issuer::from_params(ca_params, ca_key_pair);
+    let leaf_key_pair = LEAF_LEVEL.generate()?;
+    let issuer = rcgen::Issuer::from_params(ca_params, ca_key);
     let leaf_cert = leaf_cert_params.signed_by(&leaf_key_pair, &issuer)?;
     let cert_pem = leaf_cert.pem();
     let key_pem = leaf_key_pair.serialize_pem();
@@ -176,7 +165,7 @@ fn generate_leaf_cert(
     Ok(Arc::new(certified_key))
 }
 
-fn normalize_san_set(filters: &ServerConfigurationHostFilters) -> BTreeSet<String> {
+pub(crate) fn normalize_san_set(filters: &ServerConfigurationHostFilters) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     if let Some(ref host) = filters.host {
         set.insert(host.clone());
@@ -195,7 +184,7 @@ fn normalize_san_set(filters: &ServerConfigurationHostFilters) -> BTreeSet<Strin
     set
 }
 
-fn compute_san_hash(set: &BTreeSet<String>) -> String {
+pub(crate) fn compute_san_hash(set: &BTreeSet<String>) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for san in set {
         san.hash(&mut hasher);
@@ -203,34 +192,40 @@ fn compute_san_hash(set: &BTreeSet<String>) -> String {
     format!("{:x}", hasher.finish())
 }
 
-fn get_or_generate_ca(
-    cache: &LocalTlsCache,
-) -> Result<(CertificateParams, KeyPair), Box<dyn std::error::Error>> {
-    if let (Some(_cert_pem), Some(key_pem)) = (cache.get_ca_cert(), cache.get_ca_key()) {
-        let key_pair = KeyPair::from_pem(&key_pem)?;
-        let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        params.distinguished_name = DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "Ferron Local Root CA");
-        params.key_identifier_method = KeyIdMethod::Sha256;
-        return Ok((params, key_pair));
-    }
-
-    // Generate new CA
+/// Leaves take their issuer name and authority key identifier from these, so
+/// a CA loaded from the cache needs no validity period.
+fn ca_params() -> CertificateParams {
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "Ferron Local Root CA");
+    params.key_identifier_method = KeyIdMethod::Sha256;
+    params
+}
+
+fn get_or_generate_ca(
+    cache: &LocalTlsCache,
+) -> Result<(CertificateParams, MlDsaSigningKey), Box<dyn std::error::Error>> {
+    if let (Some(_cert_pem), Some(key_pem)) = (cache.get_ca_cert(), cache.get_ca_key()) {
+        match MlDsaSigningKey::from_pem(&CA_LEVEL, &key_pem) {
+            Ok(key) => return Ok((ca_params(), key)),
+            Err(e) => ferron_core::log_warn!(
+                "Replacing the cached local CA in \"{}\" with an ML-DSA CA ({e}). Remove the \
+                old CA from your system trust store and import the new one.",
+                cache.ca_path().display()
+            ),
+        }
+    }
+
+    // Generate new CA
+    let mut params = ca_params();
     params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
     params.not_after = OffsetDateTime::now_utc().saturating_add(Duration::days(3650)); // 10 years
-    params.key_identifier_method = KeyIdMethod::Sha256;
 
-    let key_pair = KeyPair::generate()?;
-    let ca_cert = params.clone().self_signed(&key_pair)?;
+    let key_pair = CA_LEVEL.generate()?;
+    let ca_cert = params.self_signed(&key_pair)?;
     let cert_pem = ca_cert.pem();
     let key_pem = key_pair.serialize_pem();
 
@@ -241,7 +236,8 @@ fn get_or_generate_ca(
         );
     }
 
-    Ok((params, key_pair))
+    let key = MlDsaSigningKey::from_pkcs8_der(&CA_LEVEL, key_pair.serialized_der())?;
+    Ok((params, key))
 }
 
 fn parse_certified_key(

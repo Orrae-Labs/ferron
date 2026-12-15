@@ -47,7 +47,23 @@ Ferron generates a local root CA on first use and caches the CA certificate in t
 
 Ferron generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferron regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferron detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
 
-Ferron regenerates the CA certificate only when the cached files are missing or corrupted. The certificate issuer is `Ferron Local Root CA`.
+Ferron regenerates the CA certificate when the cached files are missing or corrupted, or when the cached CA key is not ML-DSA-87. The certificate issuer is `Ferron Local Root CA`.
+
+## ML-DSA certificates
+
+The local provider issues post-quantum certificates signed with ML-DSA (FIPS 204):
+
+| Certificate | Algorithm  | NIST security category |
+| ----------- | ---------- | ---------------------- |
+| Root CA     | ML-DSA-87  | 5                      |
+| Leaf        | ML-DSA-65  | 3                      |
+
+Together with the [post-quantum key exchange](/docs/configuration/security/tls), both the key exchange and the certificate signatures on local connections are post-quantum.
+
+A client must support ML-DSA certificate verification to connect. Clients built on rustls 0.23.49 or later with the aws-lc-rs provider verify them, and so do Ferron's own outbound connections. At the time of writing, browsers do not support ML-DSA certificates, so a browser fails the handshake even after you import the CA. Use a client that supports ML-DSA, or configure [manual certificates](/docs/use-cases/https/manual-tls) for browser testing.
+
+> [!note]
+> Earlier releases cached an ECDSA P-256 CA. On first use, Ferron replaces it and every cached leaf certificate with ML-DSA ones, and logs a warning. Remove the old `Ferron Local Root CA` from your trust store and import the new CA certificate.
 
 ## Cache location
 

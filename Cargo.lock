@@ -2136,6 +2136,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "chrono",
  "dirs",
  "ferron-core",

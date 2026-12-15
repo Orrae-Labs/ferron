@@ -17,6 +17,11 @@ use rustls::sign::CertifiedKey;
 use rustls::ServerConfig;
 
 pub mod cache;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches `provision` and the tests; `pub` would trip `unreachable_pub`"
+)]
+mod mldsa;
 pub mod provision;
 #[cfg(test)]
 mod tests;

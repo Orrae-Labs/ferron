@@ -31,6 +31,10 @@
 - **Classical TLS settings are configuration errors**: `ecdh_curve x25519`, `ecdh_curve secp256r1`, `ecdh_curve secp384r1`, TLS 1.2 `cipher_suite` values and `TLSv1.2` now fail configuration validation. Previously, unknown `ecdh_curve` and `cipher_suite` values were ignored without a message.
 - **`secp384r1mlkem1024` key exchange group**: the P-384 + ML-KEM-1024 hybrid is available, along with standalone `mlkem1024` and `secp256r1mlkem768`.
 
+#### Local TLS
+
+- **ML-DSA certificates**: the `local` provider now signs its root CA with ML-DSA-87 and its leaf certificates with ML-DSA-65 (FIPS 204) instead of ECDSA P-256. A cached ECDSA CA and its leaf certificates are replaced on first use, with a warning; import the new CA into your trust store. Browsers cannot yet verify ML-DSA certificates, so browser connections to a host with a `local` certificate fail.
+
 #### Configuration migration
 
 - **Classical TLS settings are dropped with a warning**: `ferron-kdl2ferron` no longer copies a Ferron 2 `tls_ecdh_curve`, `tls_cipher_suite`, `tls_min_version` or `tls_max_version` value that Ferron 3 rejects. It reports each dropped value as a warning.
