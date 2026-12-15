@@ -146,7 +146,7 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
         name: "ferron.admin.runtime.primary_threads",
         attributes: vec![],
         ty: MetricType::Gauge,
-        value: MetricValue::U64(runtime_metrics.primary_threads as u64),
+        value: MetricValue::U64(u64::try_from(runtime_metrics.primary_threads).unwrap_or(u64::MAX)),
         unit: Some("{thread}"),
         description: Some("Number of primary threads."),
         trace_context: None,
