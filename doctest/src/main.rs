@@ -53,8 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Finds "ferron" code blocks in the parsed Markdown.
-/// Returns a vector of the code block values.
+/// Only direct children of the root are searched, so a code block nested in a
+/// list item or a block quote is not found.
 fn find_ferron_code_blocks(
     parsed: &markdown::mdast::Node,
 ) -> Vec<(String, Option<markdown::unist::Position>)> {
