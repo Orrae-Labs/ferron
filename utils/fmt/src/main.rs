@@ -5,6 +5,7 @@ mod formatter;
 mod quoting;
 mod source_analysis;
 
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -90,8 +91,8 @@ fn main() {
 
     let input = match read_input(cli.file.as_deref()) {
         Ok(input) => input,
-        Err(message) => {
-            eprintln!("{message}");
+        Err(error) => {
+            eprintln!("{error}");
             process::exit(1);
         }
     };
@@ -135,20 +136,62 @@ fn main() {
     }
 }
 
+enum ReadError {
+    File { path: PathBuf, source: io::Error },
+    Stdin(io::Error),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { path, source } => {
+                write!(f, "Error reading {}: {}", path.display(), source)
+            }
+            Self::Stdin(source) => write!(f, "Error reading stdin: {source}"),
+        }
+    }
+}
+
 /// Reads the configuration text from `file`, or from stdin when no file is given.
 ///
 /// # Errors
 ///
-/// Returns an error message naming the source when the file or stdin cannot
-/// be read as UTF-8 text.
-fn read_input(file: Option<&Path>) -> Result<String, String> {
+/// Returns [`ReadError`] naming the source when the file or stdin cannot be
+/// read as UTF-8 text.
+fn read_input(file: Option<&Path>) -> Result<String, ReadError> {
     if let Some(path) = file {
-        return std::fs::read_to_string(path)
-            .map_err(|e| format!("Error reading {}: {}", path.display(), e));
+        return std::fs::read_to_string(path).map_err(|source| ReadError::File {
+            path: path.to_path_buf(),
+            source,
+        });
     }
     let mut buf = String::new();
     io::stdin()
         .read_to_string(&mut buf)
-        .map_err(|e| format!("Error reading stdin: {e}"))?;
+        .map_err(ReadError::Stdin)?;
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_error_messages_name_the_source() {
+        // A path below a regular file can never exist.
+        let missing = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/Cargo.toml/ferron.conf"
+        ));
+        let Err(error) = read_input(Some(missing)) else {
+            panic!("reading a missing file succeeded");
+        };
+        let io_error = std::fs::read_to_string(missing).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Error reading {}: {io_error}", missing.display())
+        );
+        let stdin_error = ReadError::Stdin(io::Error::other("closed"));
+        assert_eq!(stdin_error.to_string(), "Error reading stdin: closed");
+    }
 }
