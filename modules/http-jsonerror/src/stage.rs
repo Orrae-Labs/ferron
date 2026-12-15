@@ -7,7 +7,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
 use ferron_http::HttpErrorContext;
-use http::{header, HeaderValue, Response};
+use http::{HeaderValue, Response, header};
 use http_body_util::{BodyExt, Full};
 
 use crate::config::{JsonErrorConfig, JsonErrorFormat};
