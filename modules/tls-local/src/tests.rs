@@ -190,3 +190,27 @@ where
         to.process_new_packets().unwrap();
     }
 }
+
+#[test]
+fn test_local_tls_rejects_non_ia5_host() {
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let filters = ServerConfigurationHostFilters {
+        host: Some("bücher.test".to_string()),
+        ip: None,
+    };
+
+    let error = provision_local_cert(&cache, &filters, None).unwrap_err();
+
+    // Requirement: a SAN that is not IA5 fails leaf generation with this text.
+    assert_eq!(
+        error.to_string(),
+        "Leaf certificate generation failed: Invalid SAN entry"
+    );
+    std::assert_matches!(
+        error,
+        crate::provision::ProvisionError::LeafGeneration(
+            crate::provision::LeafGenerationError::InvalidSan { ref san }
+        ) if san == "bücher.test"
+    );
+}

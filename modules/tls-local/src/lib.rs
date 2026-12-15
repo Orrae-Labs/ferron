@@ -21,6 +21,7 @@ pub mod cache;
     reason = "`pub(crate)` is the narrowest scope that reaches `provision` and the tests; `pub` would trip `unreachable_pub`"
 )]
 mod mldsa;
+pub use mldsa::KeyLoadError;
 pub mod provision;
 #[cfg(test)]
 mod tests;

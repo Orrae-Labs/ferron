@@ -12,7 +12,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use time::{Duration, OffsetDateTime};
 
 use crate::cache::LocalTlsCache;
-use crate::mldsa::{CA_LEVEL, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
+use crate::mldsa::{CA_LEVEL, KeyLoadError, LEAF_LEVEL, MlDsaSigningKey, is_ml_dsa_leaf};
 use ferron_core::config::ServerConfigurationHostFilters;
 
 const RENEWAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(24);
@@ -25,7 +25,7 @@ const CA_LIFETIME: Duration = Duration::days(3650);
 /// Returns an error when the certificate does not decode as X.509.
 pub fn check_certificate_validity(
     certificate: &CertificateDer,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<bool, rasn::error::DecodeError> {
     let x509_certificate = rasn::der::decode::<rasn_pkix::Certificate>(certificate)?;
     let validity = &x509_certificate.tbs_certificate.validity;
     let time_to_expiration_delta = match &validity.not_after {
@@ -78,7 +78,7 @@ pub fn provision_local_cert(
     cache: &LocalTlsCache,
     filters: &ServerConfigurationHostFilters,
     event_sink: Option<&Arc<CompositeEventSink>>,
-) -> Result<Arc<CertifiedKey>, Box<dyn std::error::Error>> {
+) -> Result<Arc<CertifiedKey>, ProvisionError> {
     let host = filters
         .host
         .clone()
@@ -101,18 +101,17 @@ pub fn provision_local_cert(
         return Ok(Arc::new(certified_key));
     }
 
-    let (ca_params, ca_key) = get_or_generate_ca(cache)
-        .map_err(|e| anyhow::anyhow!("CA certificate generation failed: {e}"))?;
+    let (ca_params, ca_key) = get_or_generate_ca(cache).map_err(ProvisionError::CaGeneration)?;
     ferron_core::log_info!(
         "Local CA certificate can be found in \"{}\". Import the CA certificate into your \
     system trust store to trust the generated certificates.",
         cache.ca_path().display()
     );
 
-    Ok(generate_leaf_cert(
+    generate_leaf_cert(
         cache, &ca_params, ca_key, san_set, &san_hash, event_sink, &host,
     )
-    .map_err(|e| anyhow::anyhow!("Leaf certificate generation failed: {e}"))?)
+    .map_err(ProvisionError::LeafGeneration)
 }
 
 fn generate_leaf_cert(
@@ -123,7 +122,7 @@ fn generate_leaf_cert(
     san_hash: &str,
     event_sink: Option<&Arc<CompositeEventSink>>,
     host: &str,
-) -> Result<Arc<CertifiedKey>, Box<dyn std::error::Error>> {
+) -> Result<Arc<CertifiedKey>, LeafGenerationError> {
     let mut leaf_cert_params = CertificateParams::default();
     leaf_cert_params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
     leaf_cert_params.not_after = OffsetDateTime::now_utc().saturating_add(Duration::days(365));
@@ -138,14 +137,22 @@ fn generate_leaf_cert(
             .push(if let Ok(ip) = san.parse::<IpAddr>() {
                 SanType::IpAddress(ip)
             } else {
-                SanType::DnsName(san.try_into().map_err(|_| "Invalid SAN entry")?)
+                SanType::DnsName(
+                    san.as_str()
+                        .try_into()
+                        .map_err(|_| LeafGenerationError::InvalidSan { san })?,
+                )
             });
     }
     leaf_cert_params.is_ca = IsCa::NoCa;
 
-    let leaf_key_pair = LEAF_LEVEL.generate()?;
+    let leaf_key_pair = LEAF_LEVEL
+        .generate()
+        .map_err(LeafGenerationError::KeyGeneration)?;
     let issuer = rcgen::Issuer::from_params(ca_params, ca_key);
-    let leaf_cert = leaf_cert_params.signed_by(&leaf_key_pair, &issuer)?;
+    let leaf_cert = leaf_cert_params
+        .signed_by(&leaf_key_pair, &issuer)
+        .map_err(LeafGenerationError::Signing)?;
     let cert_pem = leaf_cert.pem();
     let key_pem = leaf_key_pair.serialize_pem();
 
@@ -156,7 +163,8 @@ fn generate_leaf_cert(
         );
     }
 
-    let certified_key = parse_certified_key(&cert_pem, &key_pem)?;
+    let certified_key =
+        parse_certified_key(&cert_pem, &key_pem).map_err(LeafGenerationError::CertifiedKey)?;
     emit_cert_metric(event_sink, host, &certified_key);
     Ok(Arc::new(certified_key))
 }
@@ -202,7 +210,7 @@ fn ca_params() -> CertificateParams {
 
 fn get_or_generate_ca(
     cache: &LocalTlsCache,
-) -> Result<(CertificateParams, MlDsaSigningKey), Box<dyn std::error::Error>> {
+) -> Result<(CertificateParams, MlDsaSigningKey), CaGenerationError> {
     if let (Some(_cert_pem), Some(key_pem)) = (cache.get_ca_cert(), cache.get_ca_key()) {
         match MlDsaSigningKey::from_pem(&CA_LEVEL, &key_pem) {
             Ok(key) => return Ok((ca_params(), key)),
@@ -218,8 +226,12 @@ fn get_or_generate_ca(
     params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
     params.not_after = OffsetDateTime::now_utc().saturating_add(CA_LIFETIME);
 
-    let key_pair = CA_LEVEL.generate()?;
-    let ca_cert = params.self_signed(&key_pair)?;
+    let key_pair = CA_LEVEL
+        .generate()
+        .map_err(CaGenerationError::KeyGeneration)?;
+    let ca_cert = params
+        .self_signed(&key_pair)
+        .map_err(CaGenerationError::Signing)?;
     let cert_pem = ca_cert.pem();
     let key_pem = key_pair.serialize_pem();
 
@@ -230,18 +242,126 @@ fn get_or_generate_ca(
         );
     }
 
-    let key = MlDsaSigningKey::from_pkcs8_der(&CA_LEVEL, key_pair.serialized_der())?;
+    let key = MlDsaSigningKey::from_pkcs8_der(&CA_LEVEL, key_pair.serialized_der())
+        .map_err(CaGenerationError::KeyLoad)?;
     Ok((params, key))
 }
 
-fn parse_certified_key(
-    cert_pem: &str,
-    key_pem: &str,
-) -> Result<CertifiedKey, Box<dyn std::error::Error>> {
-    let cert_chain =
-        CertificateDer::pem_reader_iter(&mut cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-    let private_key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
+fn parse_certified_key(cert_pem: &str, key_pem: &str) -> Result<CertifiedKey, CertifiedKeyError> {
+    let cert_chain = CertificateDer::pem_reader_iter(&mut cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(CertifiedKeyError::Pem)?;
+    let private_key =
+        PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(CertifiedKeyError::Pem)?;
 
-    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key)?;
+    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key)
+        .map_err(CertifiedKeyError::SigningKey)?;
     Ok(CertifiedKey::new(cert_chain, signing_key))
+}
+
+/// Why [`provision_local_cert`] failed.
+#[derive(Debug)]
+pub enum ProvisionError {
+    CaGeneration(CaGenerationError),
+    LeafGeneration(LeafGenerationError),
+}
+
+impl std::fmt::Display for ProvisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CaGeneration(e) => write!(f, "CA certificate generation failed: {e}"),
+            Self::LeafGeneration(e) => write!(f, "Leaf certificate generation failed: {e}"),
+        }
+    }
+}
+
+// Every Display here already prints the wrapped error, so `source` skips that error and a chain
+// reporter prints each message once.
+impl std::error::Error for ProvisionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CaGeneration(e) => e.source(),
+            Self::LeafGeneration(e) => e.source(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum CaGenerationError {
+    KeyGeneration(rcgen::Error),
+    Signing(rcgen::Error),
+    KeyLoad(KeyLoadError),
+}
+
+impl std::fmt::Display for CaGenerationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeyGeneration(e) | Self::Signing(e) => e.fmt(f),
+            Self::KeyLoad(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CaGenerationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::KeyGeneration(e) | Self::Signing(e) => e.source(),
+            Self::KeyLoad(e) => e.source(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum LeafGenerationError {
+    /// A SAN that is neither an IP address nor a valid IA5 DNS name.
+    InvalidSan {
+        san: String,
+    },
+    KeyGeneration(rcgen::Error),
+    Signing(rcgen::Error),
+    CertifiedKey(CertifiedKeyError),
+}
+
+impl std::fmt::Display for LeafGenerationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSan { .. } => f.write_str("Invalid SAN entry"),
+            Self::KeyGeneration(e) | Self::Signing(e) => e.fmt(f),
+            Self::CertifiedKey(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LeafGenerationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidSan { .. } => None,
+            Self::KeyGeneration(e) | Self::Signing(e) => e.source(),
+            Self::CertifiedKey(e) => e.source(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum CertifiedKeyError {
+    Pem(rustls_pki_types::pem::Error),
+    SigningKey(rustls::Error),
+}
+
+impl std::fmt::Display for CertifiedKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pem(e) => e.fmt(f),
+            Self::SigningKey(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CertifiedKeyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Pem(e) => e.source(),
+            Self::SigningKey(e) => e.source(),
+        }
+    }
 }

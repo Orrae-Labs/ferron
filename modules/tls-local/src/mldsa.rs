@@ -90,7 +90,7 @@ impl rcgen::SigningKey for MlDsaSigningKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyLoadError {
+pub enum KeyLoadError {
     NotPkcs8,
     NotMlDsa,
 }
