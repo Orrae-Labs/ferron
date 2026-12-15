@@ -17,9 +17,9 @@ use rustls::{ConfigBuilder, ServerConfig};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{TlsHttpConfig, TlsHttpOnDemandConfigData};
+use crate::config::{CertEndpoint, Mode, TlsHttpConfig, TlsHttpOnDemandConfigData};
 use crate::fetch::{
-    CertifiedKeyLock, ErrorMessageLock, SniCertLock, fetch_tls_cert_loop,
+    CertifiedKeyLock, ErrorMessageLock, OnDemandRequest, SniCertLock, fetch_tls_cert_loop,
     run_tls_http_background_task,
 };
 
@@ -27,20 +27,21 @@ mod config;
 mod fetch;
 mod validator;
 
-type TlsHttpTaskData = (
-    TlsHttpConfig,
-    CertifiedKeyLock,
-    ErrorMessageLock,
-    String,
-    Arc<CancellationToken>,
-);
+/// A certificate endpoint to poll for `host`, until `cancel` fires.
+struct PollJob {
+    endpoint: CertEndpoint,
+    certified_key: CertifiedKeyLock,
+    error_message: ErrorMessageLock,
+    host: String,
+    cancel: Arc<CancellationToken>,
+}
 
 /// Global state for on-demand TLS HTTP mode, shared across all on-demand
 /// config blocks and the background listener.
 struct TlsHttpTaskState {
     on_demand_configs: Arc<RwLock<Vec<TlsHttpOnDemandConfigData>>>,
-    on_demand_tx: async_channel::Sender<(String, u16)>,
-    on_demand_rx: async_channel::Receiver<(String, u16)>,
+    on_demand_tx: async_channel::Sender<OnDemandRequest>,
+    on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     sni_cert_lock: SniCertLock,
     event_sink: Arc<parking_lot::RwLock<Option<Arc<CompositeEventSink>>>>,
 }
@@ -143,7 +144,7 @@ impl TlsHttpResolver {
 }
 
 struct TlsHttpProvider {
-    tx: async_channel::Sender<TlsHttpTaskData>,
+    tx: async_channel::Sender<PollJob>,
 }
 
 impl Provider<TlsContext> for TlsHttpProvider {
@@ -162,69 +163,67 @@ impl Provider<TlsContext> for TlsHttpProvider {
         let ticketer = ferron_tls::builder::build_ticketer(&ctx.config);
         let error_message = Arc::new(parking_lot::RwLock::new(None));
 
-        let host = ctx
-            .domain
-            .host
-            .clone()
-            .or_else(|| ctx.domain.ip.map(|i| i.to_canonical().to_string()))
-            .unwrap_or_default();
+        match http_config.mode {
+            Mode::OnDemand { ask } => {
+                let task_state = GLOBAL_TASK_STATE.get_or_init();
 
-        if http_config.on_demand {
-            let task_state = GLOBAL_TASK_STATE.get_or_init();
+                let port = ctx.port;
 
-            let port = ctx.port;
+                let on_demand_data = TlsHttpOnDemandConfigData {
+                    endpoint: http_config.endpoint,
+                    ask,
+                    port,
+                };
 
-            let on_demand_data = TlsHttpOnDemandConfigData {
-                url: http_config.url,
-                no_verification: http_config.no_verification,
-                refresh_interval: http_config.refresh_interval,
-                on_demand_ask: http_config.on_demand_ask,
-                on_demand_ask_auth: http_config.on_demand_ask_auth,
-                on_demand_ask_no_verification: http_config.on_demand_ask_no_verification,
-                port,
-            };
+                task_state
+                    .on_demand_configs
+                    .blocking_write()
+                    .push(on_demand_data);
 
-            task_state
-                .on_demand_configs
-                .blocking_write()
-                .push(on_demand_data);
+                let on_demand_resolver = crate::fetch::TlsHttpOnDemandResolver::new(
+                    task_state.sni_cert_lock.clone(),
+                    task_state.on_demand_tx.clone(),
+                    port,
+                );
 
-            let on_demand_resolver = crate::fetch::TlsHttpOnDemandResolver::new(
-                task_state.sni_cert_lock.clone(),
-                task_state.on_demand_tx.clone(),
-                port,
-            );
+                ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
+                    config_builder,
+                    Arc::new(on_demand_resolver),
+                    ticketer,
+                    ctx.alpn.as_ref(),
+                    tls_config.ocsp.enabled,
+                    error_message,
+                )));
+            }
+            Mode::Polled => {
+                let host = ctx
+                    .domain
+                    .host
+                    .clone()
+                    .or_else(|| ctx.domain.ip.map(|i| i.to_canonical().to_string()))
+                    .unwrap_or_default();
+                let certified_key = Arc::new(parking_lot::RwLock::new(None));
+                let resolver = crate::fetch::TlsHttpResolver::new(certified_key.clone());
 
-            ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
-                config_builder,
-                Arc::new(on_demand_resolver),
-                ticketer,
-                ctx.alpn.as_ref(),
-                tls_config.ocsp.enabled,
-                error_message,
-            )));
-        } else {
-            let certified_key = Arc::new(parking_lot::RwLock::new(None));
-            let resolver = crate::fetch::TlsHttpResolver::new(certified_key.clone());
+                ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
+                    config_builder,
+                    Arc::new(resolver),
+                    ticketer,
+                    ctx.alpn.as_ref(),
+                    tls_config.ocsp.enabled,
+                    error_message.clone(),
+                )));
 
-            ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
-                config_builder,
-                Arc::new(resolver),
-                ticketer,
-                ctx.alpn.as_ref(),
-                tls_config.ocsp.enabled,
-                error_message.clone(),
-            )));
-
-            // The channel is unbounded and the module loader keeps the receiver,
-            // so the send cannot fail while this provider exists.
-            let _receiver_gone = self.tx.try_send((
-                http_config,
-                certified_key,
-                error_message,
-                host,
-                ferron_core::shutdown::RELOAD_TOKEN.load().clone(),
-            ));
+                // The channel is unbounded and the module loader keeps the receiver,
+                // so the send cannot fail while this provider exists.
+                let _receiver_gone = self.tx.try_send(PollJob {
+                    endpoint: http_config.endpoint,
+                    certified_key,
+                    error_message,
+                    host,
+                    cancel: ferron_core::shutdown::RELOAD_TOKEN.load().clone(),
+                });
+            }
         }
 
         Ok(())
@@ -232,7 +231,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
 }
 
 struct TlsHttpModule {
-    rx: async_channel::Receiver<TlsHttpTaskData>,
+    rx: async_channel::Receiver<PollJob>,
     event_sink: Arc<CompositeEventSink>,
 }
 
@@ -252,11 +251,15 @@ impl ferron_core::Module for TlsHttpModule {
         let rx = self.rx.clone();
         let sink = self.event_sink.clone();
         runtime.spawn_secondary_task(async move {
-            while let Ok((config, certified_key, resolver_error, host, cancel_token)) =
-                rx.recv().await
-            {
-                tokio::spawn(cancel_token.deref().clone().run_until_cancelled_owned(
-                    fetch_tls_cert_loop(config, certified_key, resolver_error, host, sink.clone()),
+            while let Ok(job) = rx.recv().await {
+                tokio::spawn(job.cancel.deref().clone().run_until_cancelled_owned(
+                    fetch_tls_cert_loop(
+                        job.endpoint,
+                        job.certified_key,
+                        job.error_message,
+                        job.host,
+                        sink.clone(),
+                    ),
                 ));
             }
         });
@@ -285,8 +288,8 @@ impl ferron_core::Module for TlsHttpModule {
 
 #[derive(Clone)]
 pub struct TlsHttpModuleLoader {
-    tx: async_channel::Sender<TlsHttpTaskData>,
-    rx: async_channel::Receiver<TlsHttpTaskData>,
+    tx: async_channel::Sender<PollJob>,
+    rx: async_channel::Receiver<PollJob>,
     loaded_module: Option<Arc<dyn ferron_core::Module>>,
 }
 

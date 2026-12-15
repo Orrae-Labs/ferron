@@ -18,7 +18,7 @@ use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use tokio::sync::RwLock as TokioRwLock;
 
-use crate::config::{TlsHttpConfig, TlsHttpOnDemandConfigData};
+use crate::config::{AskEndpoint, CertEndpoint, TlsHttpOnDemandConfigData, Verification};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -103,10 +103,10 @@ type TlsHttpClient = HyperClient<hyper_rustls::HttpsConnector<HttpConnector>, Em
 async fn fetch_cert_for_domain(
     url: &hyper::Uri,
     domain: &str,
-    no_verification: bool,
+    verification: Verification,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<Arc<rustls::sign::CertifiedKey>, ()> {
-    let hyper_client = build_hyper_client(no_verification)?;
+    let hyper_client = build_hyper_client(verification)?;
 
     let endpoint_url = append_domain_to_url(url, domain).map_err(|_| ())?;
     request_certified_key(&hyper_client, endpoint_url, event_sink, None).await
@@ -314,10 +314,10 @@ fn leaf_changed(
     }
 }
 
-fn build_hyper_client(no_verification: bool) -> Result<TlsHttpClient, ()> {
+fn build_hyper_client(verification: Verification) -> Result<TlsHttpClient, ()> {
     // FIXME: the client configuration error is dropped here and no caller logs
     // it, so an on-demand fetch that fails at this step leaves no trace.
-    let tls_config = build_rustls_client_config(no_verification).map_err(|_| ())?;
+    let tls_config = build_rustls_client_config(verification).map_err(|_| ())?;
     Ok(https_client(tls_config))
 }
 
@@ -354,6 +354,17 @@ fn append_domain_to_url(
     Ok(hyper::Uri::from_parts(url_parts)?)
 }
 
+/// A TLS handshake for `sni` on `port` that found no certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct OnDemandRequest {
+    sni: String,
+    port: u16,
+}
+
 /// SNI-aware resolver for on-demand mode.
 ///
 /// Resolves certificates from an SNI-indexed map. If no certificate is found
@@ -366,14 +377,14 @@ fn append_domain_to_url(
 )]
 pub(crate) struct TlsHttpOnDemandResolver {
     sni_cert_lock: SniCertLock,
-    on_demand_tx: async_channel::Sender<(String, u16)>,
+    on_demand_tx: async_channel::Sender<OnDemandRequest>,
     port: u16,
 }
 
 impl TlsHttpOnDemandResolver {
     pub(crate) const fn new(
         sni_cert_lock: SniCertLock,
-        on_demand_tx: async_channel::Sender<(String, u16)>,
+        on_demand_tx: async_channel::Sender<OnDemandRequest>,
         port: u16,
     ) -> Self {
         Self {
@@ -399,7 +410,10 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
 
         // The channel is unbounded, so the send fails only when the background
         // task has stopped; then nobody can fetch the certificate anyway.
-        let _request_not_queued = self.on_demand_tx.try_send((sni.to_string(), self.port));
+        let _request_not_queued = self.on_demand_tx.try_send(OnDemandRequest {
+            sni: sni.to_string(),
+            port: self.port,
+        });
 
         None
     }
@@ -407,7 +421,7 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
 
 /// Background listener for on-demand certificate requests.
 ///
-/// Receives `(sni_hostname, port)` requests from the resolver, checks the
+/// Receives requests from the resolver, checks the
 /// approval endpoint (if configured), fetches the certificate, stores it in
 /// the SNI map, and spawns a per-SNI refresh task.
 #[expect(
@@ -415,18 +429,22 @@ impl ResolvesServerCert for TlsHttpOnDemandResolver {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn run_tls_http_background_task(
-    on_demand_rx: async_channel::Receiver<(String, u16)>,
+    on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     on_demand_configs: Arc<TokioRwLock<Vec<TlsHttpOnDemandConfigData>>>,
     sni_cert_lock: SniCertLock,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
-    let mut existing_combinations: std::collections::HashSet<(String, u16)> =
+    let mut existing_combinations: std::collections::HashSet<OnDemandRequest> =
         std::collections::HashSet::new();
 
-    while let Ok((sni_hostname, port)) = on_demand_rx.recv().await {
-        if !existing_combinations.insert((sni_hostname.clone(), port)) {
+    while let Ok(incoming) = on_demand_rx.recv().await {
+        if !existing_combinations.insert(incoming.clone()) {
             continue;
         }
+        let OnDemandRequest {
+            sni: sni_hostname,
+            port,
+        } = incoming;
 
         emit_log(
             &event_sink,
@@ -475,9 +493,9 @@ pub(crate) async fn run_tls_http_background_task(
         }
 
         let Ok(certified_key) = fetch_cert_for_domain(
-            &config.url,
+            &config.endpoint.url,
             &sni_hostname,
-            config.no_verification,
+            config.endpoint.verification,
             &event_sink,
         )
         .await
@@ -528,14 +546,7 @@ async fn is_issuance_allowed(
     config: &TlsHttpOnDemandConfigData,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> bool {
-    match check_ask_endpoint(
-        sni_hostname,
-        config.on_demand_ask.as_deref(),
-        config.on_demand_ask_auth.as_deref(),
-        config.on_demand_ask_no_verification,
-    )
-    .await
-    {
+    match check_ask_endpoint(sni_hostname, config.ask.as_ref()).await {
         Ok(true) => true,
         Ok(false) => {
             emit_log(
@@ -583,15 +594,15 @@ async fn refresh_on_demand_cert_loop(
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
     loop {
-        tokio::time::sleep(refresh_config.refresh_interval).await;
+        tokio::time::sleep(refresh_config.endpoint.refresh_interval).await;
 
         // FIXME: `fetch_cert_for_domain` logs request and response failures,
         // but drops client configuration and URL errors without logging them,
         // so those failures leave no trace here.
         if let Ok(new_cert) = fetch_cert_for_domain(
-            &refresh_config.url,
+            &refresh_config.endpoint.url,
             &sni,
-            refresh_config.no_verification,
+            refresh_config.endpoint.verification,
             &event_sink,
         )
         .await
@@ -626,7 +637,7 @@ async fn refresh_on_demand_cert_loop(
             }
         }
 
-        emit_next_refresh_metric(&event_sink, refresh_config.refresh_interval);
+        emit_next_refresh_metric(&event_sink, refresh_config.endpoint.refresh_interval);
     }
 }
 
@@ -661,24 +672,22 @@ fn emit_next_refresh_metric(
 /// given domain.
 async fn check_ask_endpoint(
     domain: &str,
-    on_demand_ask: Option<&str>,
-    auth: Option<&str>,
-    no_verification: bool,
+    ask: Option<&AskEndpoint>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let Some(on_demand_ask) = on_demand_ask else {
+    let Some(ask) = ask else {
         return Ok(true);
     };
 
-    let base_url = on_demand_ask.parse::<hyper::Uri>()?;
+    let base_url = ask.url.parse::<hyper::Uri>()?;
     let endpoint_url = append_domain_to_url(&base_url, domain)?;
 
-    let client = https_client(build_rustls_client_config(no_verification)?);
+    let client = https_client(build_rustls_client_config(ask.verification)?);
 
     let mut request_builder = hyper::Request::builder()
         .method(hyper::Method::GET)
         .uri(endpoint_url);
 
-    if let Some(auth) = auth {
+    if let Some(auth) = ask.auth.as_deref() {
         request_builder = request_builder.header("Authorization", auth);
     }
 
@@ -693,7 +702,7 @@ async fn check_ask_endpoint(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn fetch_tls_cert_loop(
-    config: TlsHttpConfig,
+    config: CertEndpoint,
     certified_key: CertifiedKeyLock,
     error_message: ErrorMessageLock,
     host: String,
@@ -710,7 +719,7 @@ pub(crate) async fn fetch_tls_cert_loop(
         &error_message,
     );
 
-    let Ok(tls_config) = build_rustls_client_config(config.no_verification) else {
+    let Ok(tls_config) = build_rustls_client_config(config.verification) else {
         emit_log_and_record_error(
             &event_sink,
             LogLevel::Warn,
@@ -799,70 +808,74 @@ impl ResolvesServerCert for TlsHttpResolver {
 }
 
 fn build_rustls_client_config(
-    no_verification: bool,
+    verification: Verification,
 ) -> Result<ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
-    if no_verification {
-        #[derive(Debug)]
-        struct NoVerifier;
+    match verification {
+        Verification::Disabled => {
+            #[derive(Debug)]
+            struct NoVerifier;
 
-        impl rustls::client::danger::ServerCertVerifier for NoVerifier {
-            fn verify_server_cert(
-                &self,
-                _end_entity: &rustls_pki_types::CertificateDer<'_>,
-                _intermediates: &[rustls_pki_types::CertificateDer<'_>],
-                _server_name: &rustls_pki_types::ServerName<'_>,
-                _ocsp_response: &[u8],
-                _now: rustls_pki_types::UnixTime,
-            ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-                Ok(rustls::client::danger::ServerCertVerified::assertion())
+            impl rustls::client::danger::ServerCertVerifier for NoVerifier {
+                fn verify_server_cert(
+                    &self,
+                    _end_entity: &rustls_pki_types::CertificateDer<'_>,
+                    _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+                    _server_name: &rustls_pki_types::ServerName<'_>,
+                    _ocsp_response: &[u8],
+                    _now: rustls_pki_types::UnixTime,
+                ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error>
+                {
+                    Ok(rustls::client::danger::ServerCertVerified::assertion())
+                }
+
+                fn verify_tls12_signature(
+                    &self,
+                    _message: &[u8],
+                    _cert: &rustls_pki_types::CertificateDer<'_>,
+                    _dss: &rustls::DigitallySignedStruct,
+                ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
+                {
+                    Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+                }
+
+                fn verify_tls13_signature(
+                    &self,
+                    _message: &[u8],
+                    _cert: &rustls_pki_types::CertificateDer<'_>,
+                    _dss: &rustls::DigitallySignedStruct,
+                ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
+                {
+                    Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+                }
+
+                fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                    use rustls::SignatureScheme as Scheme;
+                    vec![
+                        Scheme::ECDSA_NISTP384_SHA384,
+                        Scheme::ECDSA_NISTP256_SHA256,
+                        Scheme::ED25519,
+                        Scheme::RSA_PSS_SHA512,
+                        Scheme::RSA_PSS_SHA384,
+                        Scheme::RSA_PSS_SHA256,
+                        Scheme::RSA_PKCS1_SHA512,
+                        Scheme::RSA_PKCS1_SHA384,
+                        Scheme::RSA_PKCS1_SHA256,
+                    ]
+                }
             }
 
-            fn verify_tls12_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn verify_tls13_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls_pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-            {
-                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-            }
-
-            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                use rustls::SignatureScheme as Scheme;
-                vec![
-                    Scheme::ECDSA_NISTP384_SHA384,
-                    Scheme::ECDSA_NISTP256_SHA256,
-                    Scheme::ED25519,
-                    Scheme::RSA_PSS_SHA512,
-                    Scheme::RSA_PSS_SHA384,
-                    Scheme::RSA_PSS_SHA256,
-                    Scheme::RSA_PKCS1_SHA512,
-                    Scheme::RSA_PKCS1_SHA384,
-                    Scheme::RSA_PKCS1_SHA256,
-                ]
-            }
+            Ok(ferron_tls::builder::client_config_builder()?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoVerifier))
+                .with_no_client_auth())
         }
+        Verification::Enabled => {
+            let root_store = build_root_cert_store()?;
 
-        Ok(ferron_tls::builder::client_config_builder()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerifier))
-            .with_no_client_auth())
-    } else {
-        let root_store = build_root_cert_store()?;
-
-        Ok(ferron_tls::builder::client_config_builder()?
-            .with_root_certificates(root_store)
-            .with_no_client_auth())
+            Ok(ferron_tls::builder::client_config_builder()?
+                .with_root_certificates(root_store)
+                .with_no_client_auth())
+        }
     }
 }
 
