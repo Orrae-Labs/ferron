@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::Local;
+use chrono::{DateTime, Local, TimeZone};
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferron_core::loader::ModuleLoader;
@@ -145,7 +145,15 @@ impl FormatPattern {
         }
     }
 
-    fn format(&self, fields: &HashMap<String, String>, timestamp_format: Option<&str>) -> String {
+    fn format<Tz: TimeZone>(
+        &self,
+        fields: &HashMap<String, String>,
+        timestamp_format: Option<&str>,
+        now: impl Fn() -> DateTime<Tz>,
+    ) -> String
+    where
+        Tz::Offset: std::fmt::Display,
+    {
         let mut output = String::with_capacity(256);
 
         for token in &self.tokens {
@@ -159,14 +167,12 @@ impl FormatPattern {
                     output.push_str(value);
                 }
                 FormatToken::Timestamp(Some(format)) => {
-                    let now = Local::now();
-                    output.push_str(&now.format(format).to_string());
+                    output.push_str(&now().format(format).to_string());
                 }
                 FormatToken::Timestamp(None) => {
                     // Use configured timestamp_format or CLF default
                     let fmt = timestamp_format.unwrap_or("%d/%b/%Y:%H:%M:%S %z");
-                    let now = Local::now();
-                    output.push_str(&now.format(fmt).to_string());
+                    output.push_str(&now().format(fmt).to_string());
                 }
                 FormatToken::Literal(text) => {
                     output.push_str(text);
@@ -290,7 +296,7 @@ impl Provider<LogFormatterContext> for TextFormatObservabilityProvider {
         let mut visitor = TextVisitor::new(&enabled_fields);
         ctx.access_event.visit(&mut visitor);
 
-        let output = pattern.format(&visitor.fields, timestamp_format.as_deref());
+        let output = pattern.format(&visitor.fields, timestamp_format.as_deref(), Local::now);
 
         ctx.output = Some(output);
         Ok(())
@@ -435,6 +441,13 @@ impl ConfigurationValidator for TextFormatApplicationLogFormatConfigurationValid
 mod tests {
     use super::*;
 
+    fn fixed_time() -> DateTime<chrono::FixedOffset> {
+        chrono::FixedOffset::east_opt(2 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 4, 5, 12, 34, 56)
+            .unwrap()
+    }
+
     #[test]
     fn parses_timestamp_token_with_format() {
         let pattern = FormatPattern::parse("%{%Y-%m-%d}t");
@@ -471,24 +484,43 @@ mod tests {
 
     #[test]
     fn parses_clf_default() {
+        // Requirement: the Enhanced Combined Log Format, i.e. the Combined Log
+        // Format (client, identity, user, time, request line, status, size,
+        // Referer, User-Agent) with the Host header and trace ID appended.
+        // The identity column is the literal `-`.
         let pattern = FormatPattern::parse(DEFAULT_ECLF_PATTERN);
-        // Should contain fields for client_ip, auth_user, t, method, path_and_query, version,
-        // status, content_length, and headers for Referer and User-Agent
-        let has_client_ip = pattern
-            .tokens
-            .iter()
-            .any(|t| matches!(t, FormatToken::Field(f) if f == "client_ip"));
-        let has_referer = pattern
-            .tokens
-            .iter()
-            .any(|t| matches!(t, FormatToken::Header(h) if h == "header_referer"));
-        let has_timestamp = pattern
-            .tokens
-            .iter()
-            .any(|t| matches!(t, FormatToken::Timestamp(None)));
-        assert!(has_client_ip);
-        assert!(has_referer);
-        assert!(has_timestamp);
+        let field = |name: &str| FormatToken::Field(name.to_string());
+        let literal = |text: &str| FormatToken::Literal(text.to_string());
+        let header = |name: &str| FormatToken::Header(name.to_string());
+        assert_eq!(
+            pattern.tokens,
+            vec![
+                field("client_ip"),
+                literal(" - "),
+                field("auth_user"),
+                literal(" ["),
+                FormatToken::Timestamp(None),
+                literal("] \""),
+                field("method"),
+                literal(" "),
+                field("path_and_query"),
+                literal(" "),
+                field("version"),
+                literal("\" "),
+                field("status"),
+                literal(" "),
+                field("content_length"),
+                literal(" \""),
+                header("header_referer"),
+                literal("\" \""),
+                header("header_user_agent"),
+                literal("\" \""),
+                header("header_host"),
+                literal("\" \""),
+                field("trace_id"),
+                literal("\""),
+            ]
+        );
     }
 
     #[test]
@@ -499,7 +531,7 @@ mod tests {
         fields.insert("method".to_string(), "GET".to_string());
         fields.insert("status".to_string(), "200".to_string());
 
-        let output = pattern.format(&fields, None);
+        let output = pattern.format(&fields, None, fixed_time);
         assert_eq!(output, "192.168.1.1 GET 200");
     }
 
@@ -510,7 +542,7 @@ mod tests {
         fields.insert("client_ip".to_string(), "10.0.0.1".to_string());
         fields.insert("status".to_string(), "404".to_string());
 
-        let output = pattern.format(&fields, None);
+        let output = pattern.format(&fields, None, fixed_time);
         assert_eq!(output, "10.0.0.1 - 404");
     }
 
@@ -523,7 +555,7 @@ mod tests {
             "http://example.com".to_string(),
         );
 
-        let output = pattern.format(&fields, None);
+        let output = pattern.format(&fields, None, fixed_time);
         assert_eq!(output, "http://example.com");
     }
 
@@ -532,7 +564,7 @@ mod tests {
         let pattern = FormatPattern::parse("%{Referer}i");
         let fields = HashMap::new();
 
-        let output = pattern.format(&fields, None);
+        let output = pattern.format(&fields, None, fixed_time);
         assert_eq!(output, "-");
     }
 
@@ -541,11 +573,41 @@ mod tests {
         let pattern = FormatPattern::parse("%{%Y-%m-%d %H:%M:%S}t");
         let fields = HashMap::new();
 
-        let output = pattern.format(&fields, None);
-        // Should match format like "2026-04-05 12:34:56"
-        assert_eq!(output.len(), 19); // Fixed length for this format
-        assert!(output.contains('-'));
-        assert!(output.contains(':'));
+        let output = pattern.format(&fields, None, fixed_time);
+        assert_eq!(output, "2026-04-05 12:34:56");
+    }
+
+    #[test]
+    fn formats_bare_timestamp_in_clf_by_default() {
+        let pattern = FormatPattern::parse("[%t]");
+        let output = pattern.format(&HashMap::new(), None, fixed_time);
+        assert_eq!(output, "[05/Apr/2026:12:34:56 +0200]");
+    }
+
+    #[test]
+    fn reads_the_clock_once_per_timestamp_token() {
+        let reads = std::cell::Cell::new(0_u32);
+        let counting_clock = || {
+            reads.set(reads.get() + 1);
+            fixed_time()
+        };
+
+        let pattern = FormatPattern::parse("%t %{%Y}t");
+        let output = pattern.format(&HashMap::new(), None, counting_clock);
+        assert_eq!(output, "05/Apr/2026:12:34:56 +0200 2026");
+        assert_eq!(reads.get(), 2);
+
+        reads.set(0);
+        let pattern = FormatPattern::parse("%h %s");
+        pattern.format(&HashMap::new(), None, counting_clock);
+        assert_eq!(reads.get(), 0);
+    }
+
+    #[test]
+    fn formats_bare_timestamp_with_configured_format() {
+        let pattern = FormatPattern::parse("[%t]");
+        let output = pattern.format(&HashMap::new(), Some("%Y%m%dT%H%M%S"), fixed_time);
+        assert_eq!(output, "[20260405T123456]");
     }
 
     #[test]
