@@ -11,6 +11,12 @@ use ferron_http_proxy::fuzz::{
 use libfuzzer_sys::fuzz_target;
 use rustc_hash::FxBuildHasher;
 
+struct ParsedInput<'a> {
+    selector: u8,
+    backends: Vec<Arc<ResolvedUpstream>>,
+    extra: &'a [u8],
+}
+
 /// Parse backends and keys from raw bytes.
 ///
 /// Format:
@@ -21,8 +27,7 @@ use rustc_hash::FxBuildHasher;
 ///       [name_len: u8]
 ///       [name: name_len bytes (UTF-8)]
 ///   [extra: remaining bytes for target-specific input]
-#[allow(clippy::type_complexity)]
-fn parse_input(input: &[u8]) -> Option<(u8, Vec<Arc<ResolvedUpstream>>, &[u8])> {
+fn parse_input(input: &[u8]) -> Option<ParsedInput<'_>> {
     if input.len() < 2 {
         return None;
     }
@@ -72,11 +77,20 @@ fn parse_input(input: &[u8]) -> Option<(u8, Vec<Arc<ResolvedUpstream>>, &[u8])> 
         }));
     }
 
-    Some((selector % 4, backends, &input[pos..]))
+    Some(ParsedInput {
+        selector: selector % 4,
+        backends,
+        extra: &input[pos..],
+    })
 }
 
 fuzz_target!(|input: &[u8]| {
-    let Some((selector, backends, extra)) = parse_input(input) else {
+    let Some(ParsedInput {
+        selector,
+        backends,
+        extra,
+    }) = parse_input(input)
+    else {
         return;
     };
 
