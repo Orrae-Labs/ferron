@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ferron_core::config::{
@@ -39,25 +40,17 @@ impl FcgiPassStage {
 
             if ctx.configuration.get_entry("index", false).is_none() {
                 // Inject default index extensions
-                let mut index_inject_ext = vec![
-                    "index.html".to_string(),
-                    "index.htm".to_string(),
-                    "index.xhtml".to_string(),
-                ];
-                if config.extensions.contains(".cgi") {
-                    index_inject_ext.insert(0, "index.cgi".to_string());
-                }
-                if config.extensions.contains(".php") {
-                    index_inject_ext.insert(0, "index.php".to_string());
-                }
-                if index_inject_ext.len() > 3 {
+                let index_files = default_index_files(&config.extensions);
+                if !index_files.is_empty() {
                     let mut directives = FxHashMap::default();
                     directives.insert(
                         "index".to_string(),
                         vec![ServerConfigurationDirectiveEntry {
-                            args: index_inject_ext
+                            args: index_files
                                 .into_iter()
-                                .map(|s| ServerConfigurationValue::String(s, None))
+                                .map(|index_file| {
+                                    ServerConfigurationValue::String(index_file.to_string(), None)
+                                })
                                 .collect(),
                             children: None,
                             span: None,
@@ -109,6 +102,20 @@ impl FcgiPassStage {
     }
 }
 
+/// Index files to inject when no `index` directive is set: the script index files for the
+/// configured extensions, then the static ones. Empty when no extension has a script index.
+fn default_index_files(extensions: &HashSet<String>) -> Vec<&'static str> {
+    let mut index_files: Vec<&'static str> = [(".php", "index.php"), (".cgi", "index.cgi")]
+        .into_iter()
+        .filter(|(extension, _)| extensions.contains(*extension))
+        .map(|(_, index_file)| index_file)
+        .collect();
+    if !index_files.is_empty() {
+        index_files.extend(["index.html", "index.htm", "index.xhtml"]);
+    }
+    index_files
+}
+
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for FcgiPassStage {
     fn name(&self) -> &'static str {
@@ -140,5 +147,48 @@ impl Stage<HttpContext> for FcgiPassStage {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::default_index_files;
+
+    fn extensions(list: &[&str]) -> HashSet<String> {
+        list.iter()
+            .map(|extension| (*extension).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn php_and_cgi_put_their_index_files_first() {
+        assert_eq!(
+            default_index_files(&extensions(&[".cgi", ".php"])),
+            [
+                "index.php",
+                "index.cgi",
+                "index.html",
+                "index.htm",
+                "index.xhtml"
+            ]
+        );
+    }
+
+    #[test]
+    fn cgi_alone_adds_only_its_index_file() {
+        assert_eq!(
+            default_index_files(&extensions(&[".cgi"])),
+            ["index.cgi", "index.html", "index.htm", "index.xhtml"]
+        );
+    }
+
+    #[test]
+    fn no_script_extension_injects_nothing() {
+        assert_eq!(
+            default_index_files(&extensions(&[".py"])),
+            Vec::<&str>::new()
+        );
     }
 }
