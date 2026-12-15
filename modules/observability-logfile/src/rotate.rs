@@ -241,8 +241,11 @@ mod tests {
         let log_path = dir.path().join("nonexistent.log");
         let path_str = log_path.to_string_lossy().to_string();
 
-        let result = rotate_log_file(&path_str, keep_last(3)).await;
-        assert!(result.is_err());
+        // Requirement: rotating a log file that does not exist fails because
+        // the file is not found.
+        let error = rotate_log_file(&path_str, keep_last(3)).await.unwrap_err();
+        let io_error = error.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[tokio::test]
