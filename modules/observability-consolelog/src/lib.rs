@@ -115,12 +115,9 @@ impl Module for ConsoleObservabilityModule {
                         match &*msg.event {
                             ferron_observability::Event::Access(ae) => {
                                 // Prefer event-level metadata over provider-level metadata
-                                let event_metadata = ae
+                                let effective_metadata = ae
                                     .control_plane_metadata()
-                                    .map(|m| std::sync::Arc::new(m.clone()));
-                                let effective_metadata = event_metadata
-                                    .as_ref()
-                                    .or(msg.control_plane_metadata.as_ref());
+                                    .or(msg.control_plane_metadata.as_deref());
                                 let cp_prefix = format_metadata_prefix(effective_metadata);
                                 let message = format_access_event(ae, &msg.log_config, &registry);
                                 if let Some(message) = message {

@@ -168,7 +168,7 @@ pub fn try_send_event(
 ///
 /// Returns an empty string when there is no metadata.
 #[must_use]
-pub fn format_metadata_prefix(metadata: Option<&Arc<BTreeMap<String, String>>>) -> String {
+pub fn format_metadata_prefix(metadata: Option<&BTreeMap<String, String>>) -> String {
     match metadata {
         Some(meta) if !meta.is_empty() => {
             let parts: Vec<String> = meta.iter().map(|(k, v)| format!("{k}={v}")).collect();

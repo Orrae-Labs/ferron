@@ -252,10 +252,8 @@ impl Module for LogFileObservabilityModule {
                                         && let Some(message) =
                                           format_access_event(ae, &msg.log_config, &registry) {
                                             // Prefer event-level metadata over provider-level metadata
-                                            let event_metadata = ae.control_plane_metadata()
-                                                .map(|m| std::sync::Arc::new(m.clone()));
-                                            let effective_metadata = event_metadata.as_ref()
-                                                .or(msg.control_plane_metadata.as_ref());
+                                            let effective_metadata = ae.control_plane_metadata()
+                                                .or(msg.control_plane_metadata.as_deref());
                                             let cp_prefix =
                                                 format_metadata_prefix(effective_metadata);
                                             let mut line = format!("{cp_prefix}{message}");
