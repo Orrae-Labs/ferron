@@ -49,15 +49,6 @@ impl BackendType {
             _ => None,
         }
     }
-
-    /// Stable label for metrics and fingerprints.
-    #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Memory => "memory",
-            Self::Redis => "redis",
-        }
-    }
 }
 
 /// Backend configuration resolved from the layered `rate_limit_backend { ... }` block.
@@ -65,14 +56,37 @@ impl BackendType {
 /// The block is a sibling of `rate_limit` (not nested inside it) and is
 /// inherited like other directives: a host/location without its own
 /// `rate_limit_backend` block inherits the global one. Absent entirely means memory.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum BackendConfig {
+    /// Single-node in-memory buckets.
+    #[default]
+    Memory,
+    /// Distributed Redis/Valkey buckets.
+    Redis(RedisConfig),
+}
+
+impl BackendConfig {
+    /// Stable label for metrics.
+    #[must_use]
+    pub(crate) const fn label(&self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Redis(_) => "redis",
+        }
+    }
+}
+
+/// Settings of a Redis/Valkey backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct BackendConfig {
-    /// Selected backend type.
-    pub backend_type: BackendType,
+pub(crate) struct RedisConfig {
     /// Redis/Valkey URL (`redis://`, `rediss://`, `valkey://`).
     pub url: String,
     /// Prefix prepended to every Redis key.
@@ -83,19 +97,7 @@ pub(crate) struct BackendConfig {
     pub fail_open: bool,
 }
 
-impl Default for BackendConfig {
-    fn default() -> Self {
-        Self {
-            backend_type: BackendType::Memory,
-            url: String::new(),
-            key_prefix: "ferron:rl:".to_string(),
-            timeout: std::time::Duration::from_millis(200),
-            fail_open: true,
-        }
-    }
-}
-
-impl BackendConfig {
+impl RedisConfig {
     /// Default Redis key prefix.
     const DEFAULT_KEY_PREFIX: &'static str = "ferron:rl:";
     /// Default Redis timeout in milliseconds.
@@ -104,16 +106,13 @@ impl BackendConfig {
     /// Stable fingerprint for engine cache keys.
     #[must_use]
     pub(crate) fn fingerprint(&self) -> String {
-        match self.backend_type {
-            BackendType::Memory => "backend:memory".to_string(),
-            BackendType::Redis => format!(
-                "backend:redis|url:{}|prefix:{}|timeout:{}|fail_open:{}",
-                self.url,
-                self.key_prefix,
-                self.timeout.as_millis(),
-                self.fail_open
-            ),
-        }
+        format!(
+            "backend:redis|url:{}|prefix:{}|timeout:{}|fail_open:{}",
+            self.url,
+            self.key_prefix,
+            self.timeout.as_millis(),
+            self.fail_open
+        )
     }
 }
 
@@ -146,6 +145,14 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
         .and_then(BackendType::parse)
         .unwrap_or_default();
 
+    match backend_type {
+        BackendType::Memory => BackendConfig::Memory,
+        BackendType::Redis => BackendConfig::Redis(parse_redis_config(block)),
+    }
+}
+
+/// Parse the Redis settings of a `rate_limit_backend { ... }` block.
+fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
     let url = block
         .get_value("url")
         .and_then(|v| v.as_str())
@@ -155,13 +162,13 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
     let key_prefix = block
         .get_value("key_prefix")
         .and_then(|v| v.as_str())
-        .unwrap_or(BackendConfig::DEFAULT_KEY_PREFIX)
+        .unwrap_or(RedisConfig::DEFAULT_KEY_PREFIX)
         .to_string();
 
     let timeout = block
         .get_value("timeout")
         .and_then(parse_timeout_value)
-        .unwrap_or_else(|| std::time::Duration::from_millis(BackendConfig::DEFAULT_TIMEOUT_MS));
+        .unwrap_or_else(|| std::time::Duration::from_millis(RedisConfig::DEFAULT_TIMEOUT_MS));
 
     // `fail_open` defaults to true. Absent means true; present flag without
     // args means true; explicit boolean is honored.
@@ -171,8 +178,7 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
         true
     };
 
-    BackendConfig {
-        backend_type,
+    RedisConfig {
         url,
         key_prefix,
         timeout,

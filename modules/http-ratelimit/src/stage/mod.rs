@@ -24,12 +24,9 @@ use http::{HeaderMap, HeaderValue};
 use parking_lot::Mutex;
 
 use crate::backends::runtime::sleep_for_throttle;
-use crate::backends::{
-    AtCapacity, MemoryBackend, RateLimitBackendKind, RateLimitDecision, RedisBackend,
-    RedisBackendError,
-};
+use crate::backends::{MemoryBackend, RateLimitDecision, RedisBackend, RedisBackendError};
 use crate::config::{
-    BackendConfig, BackendType, RateLimitConfig, RateLimitZoneId, parse_backend_config,
+    BackendConfig, RateLimitConfig, RateLimitZoneId, RedisConfig, parse_backend_config,
     parse_rate_limit_config, resolve_zone_id,
 };
 use crate::key_extractor::KeyExtractor;
@@ -56,8 +53,10 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct RateLimitEngine {
-    /// Backends keyed by (`zone_id`, rule fingerprint, backend fingerprint).
-    backends: Mutex<HashMap<(RateLimitZoneId, String, String), Arc<RateLimitBackendKind>>>,
+    /// In-memory backends keyed by (`zone_id`, rule fingerprint).
+    memory_backends: Mutex<HashMap<(RateLimitZoneId, String), MemoryBackend>>,
+    /// Redis backends keyed by (`zone_id`, rule fingerprint, backend fingerprint).
+    redis_backends: Mutex<HashMap<(RateLimitZoneId, String, String), Arc<RedisBackend>>>,
     /// Last rejection-log time per (zone, rule fingerprint, lookup key).
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
@@ -69,7 +68,8 @@ impl RateLimitEngine {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
-            backends: Mutex::new(HashMap::new()),
+            memory_backends: Mutex::new(HashMap::new()),
+            redis_backends: Mutex::new(HashMap::new()),
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
         }
     }
@@ -100,48 +100,56 @@ impl RateLimitEngine {
         format!("{}:{}:{}", zone_id.label(), fingerprint, user_key)
     }
 
-    /// Get or create a backend for the given rule, zone and backend config.
-    fn get_or_create_backend(
+    /// Get or create the in-memory backend for the given rule and zone.
+    fn memory_backend(&self, config: &RateLimitConfig, zone_id: &RateLimitZoneId) -> MemoryBackend {
+        let key = (zone_id.clone(), Self::rule_fingerprint(config));
+        self.memory_backends
+            .lock()
+            .entry(key)
+            .or_insert_with(|| {
+                MemoryBackend::new(
+                    config.rate + config.burst,
+                    u64_to_f64(config.rate),
+                    config.bucket_ttl_secs,
+                    config.max_buckets,
+                )
+            })
+            .clone()
+    }
+
+    /// Get or create the Redis backend for the given rule, zone and Redis settings.
+    fn redis_backend(
         &self,
         config: &RateLimitConfig,
         zone_id: &RateLimitZoneId,
-        backend_config: &BackendConfig,
-    ) -> Result<Arc<RateLimitBackendKind>, RedisBackendError> {
-        let fingerprint = Self::rule_fingerprint(config);
-        let backend_fp = backend_config.fingerprint();
-        let key = (zone_id.clone(), fingerprint, backend_fp);
+        redis_config: &RedisConfig,
+    ) -> Result<Arc<RedisBackend>, RedisBackendError> {
+        let key = (
+            zone_id.clone(),
+            Self::rule_fingerprint(config),
+            redis_config.fingerprint(),
+        );
 
         // Fast path under lock: clone Arc if present.
         {
-            let backends = self.backends.lock();
+            let backends = self.redis_backends.lock();
             if let Some(existing) = backends.get(&key) {
                 return Ok(existing.clone());
             }
         }
 
-        let backend: RateLimitBackendKind = match backend_config.backend_type {
-            BackendType::Memory => RateLimitBackendKind::Memory(MemoryBackend::new(
-                config.rate + config.burst,
-                u64_to_f64(config.rate),
-                config.bucket_ttl_secs,
-                config.max_buckets,
-            )),
-            BackendType::Redis => {
-                if backend_config.url.is_empty() {
-                    return Err(RedisBackendError::MissingUrl);
-                }
-                let redis = RedisBackend::new(
-                    &backend_config.url,
-                    backend_config.key_prefix.clone(),
-                    backend_config.timeout,
-                )?;
-                RateLimitBackendKind::Redis(redis)
-            }
-        };
+        if redis_config.url.is_empty() {
+            return Err(RedisBackendError::MissingUrl);
+        }
+        let backend = RedisBackend::new(
+            &redis_config.url,
+            redis_config.key_prefix.clone(),
+            redis_config.timeout,
+        )?;
 
         // Another task may have inserted while we built the client.
         Ok(self
-            .backends
+            .redis_backends
             .lock()
             .entry(key)
             .or_insert_with(|| Arc::new(backend))
@@ -213,14 +221,13 @@ impl RateLimitEngine {
         // block inherits the global one; absent means in-memory.
         let zone_id = resolve_zone_id(&ctx.configuration, ctx.hostname.as_deref());
         let backend_config = parse_backend_config(&ctx.configuration);
-        let backend_label = backend_config.backend_type.label().to_string();
+        let backend_label = backend_config.label().to_string();
 
         for config in &rules {
             let scope = RuleScope {
                 zone_id: &zone_id,
                 config,
                 backend_label: &backend_label,
-                fail_open: backend_config.fail_open,
             };
             match self.check_rule(ctx, &scope, &backend_config).await {
                 RuleOutcome::Passed => {}
@@ -242,160 +249,163 @@ impl RateLimitEngine {
         scope: &RuleScope<'_>,
         backend_config: &BackendConfig,
     ) -> RuleOutcome {
-        let config = scope.config;
-        let Some(key) = config.key.extract(ctx) else {
+        let Some(key) = scope.config.key.extract(ctx) else {
             return RuleOutcome::Passed;
         };
+        match backend_config {
+            BackendConfig::Memory => self.check_memory_rule(ctx, scope, key).await,
+            BackendConfig::Redis(redis_config) => {
+                self.check_redis_rule(ctx, scope, redis_config, key).await
+            }
+        }
+    }
 
-        let backend = match self.get_or_create_backend(config, scope.zone_id, backend_config) {
+    /// Checks one rule against the in-memory backend.
+    ///
+    /// A throttled rule waits in the bucket's blocking consume until a token is available.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn check_memory_rule(
+        &self,
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        key: String,
+    ) -> RuleOutcome {
+        let config = scope.config;
+        let backend = self.memory_backend(config, scope.zone_id);
+        let fingerprint = Self::rule_fingerprint(config);
+
+        let Ok(decision) = backend.try_consume(&key) else {
+            Self::emit_at_capacity(ctx, scope);
+            return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+        };
+        let outcome = match decision {
+            RateLimitDecision::Allowed => TokenOutcome::Taken { throttled: false },
+            RateLimitDecision::Denied { .. } if config.throttle => {
+                let Ok(throttled) = backend.consume_throttled(&key).await else {
+                    return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+                };
+                TokenOutcome::Taken { throttled }
+            }
+            RateLimitDecision::Denied { retry_after_secs } => {
+                TokenOutcome::Refused { retry_after_secs }
+            }
+        };
+        let lookup_key = key.clone();
+        self.record_outcome(ctx, scope, key, &fingerprint, &lookup_key, outcome)
+    }
+
+    /// Checks one rule against a Redis backend.
+    ///
+    /// A throttled rule sleeps once for the reported retry time and retries once;
+    /// it never busy-loops.
+    #[expect(
+        clippy::future_not_send,
+        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn check_redis_rule(
+        &self,
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        redis_config: &RedisConfig,
+        key: String,
+    ) -> RuleOutcome {
+        let config = scope.config;
+        let fail_open = redis_config.fail_open;
+        let backend = match self.redis_backend(config, scope.zone_id, redis_config) {
             Ok(b) => b,
             Err(e) => {
                 // Invalid backend config (e.g. redis without URL).
-                return Self::backend_failure(ctx, scope, &e, false);
+                return Self::backend_failure(ctx, scope, fail_open, &e, false);
             }
         };
 
         let fingerprint = Self::rule_fingerprint(config);
-        let lookup_key = match &*backend {
-            RateLimitBackendKind::Memory(_) => key.clone(),
-            RateLimitBackendKind::Redis(_) => {
-                Self::namespaced_key(scope.zone_id, &fingerprint, &key)
-            }
-        };
+        let lookup_key = Self::namespaced_key(scope.zone_id, &fingerprint, &key);
         let request = TokenRequest {
             lookup_key: &lookup_key,
             capacity: config.rate + config.burst,
             refill_rate: u64_to_f64(config.rate),
+            ttl_secs: config.bucket_ttl_secs,
         };
 
         // Attempt to consume one token, mapping backend errors.
-        let decision = match &*backend {
-            RateLimitBackendKind::Memory(memory) => {
-                let Ok(decision) = memory.try_consume(request.lookup_key) else {
-                    Self::emit_at_capacity(ctx, scope);
-                    return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
-                };
-                decision
-            }
-            RateLimitBackendKind::Redis(redis) => match redis
-                .try_consume(
-                    request.lookup_key,
-                    request.capacity,
-                    request.refill_rate,
-                    config.bucket_ttl_secs,
-                )
-                .await
-            {
-                Ok(decision) => decision,
-                Err(error) => {
-                    Self::emit_backend_error(ctx, scope, &error.to_string());
-                    if scope.fail_open {
-                        Self::emit_allowed(ctx, scope, false);
-                        return RuleOutcome::Passed;
-                    }
-                    // Fail-closed: deny. Documented for high-security endpoints.
-                    Self::emit_rejected_for_backend_error(ctx, scope);
-                    return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
+        let decision = match request.send(&backend).await {
+            Ok(decision) => decision,
+            Err(error) => {
+                Self::emit_backend_error(ctx, scope, &error.to_string());
+                if fail_open {
+                    Self::emit_allowed(ctx, scope, false);
+                    return RuleOutcome::Passed;
                 }
-            },
-        };
-
-        // Attempt to consume one token, with throttle handling.
-        let (allowed, throttled, retry_after) = if config.throttle {
-            match Self::throttle(ctx, scope, &backend, &request, &decision).await {
-                ThrottleStep::Consumed {
-                    allowed,
-                    throttled,
-                    retry_after,
-                } => (allowed, throttled, retry_after),
-                ThrottleStep::Finished(outcome) => return outcome,
+                // Fail-closed: deny. Documented for high-security endpoints.
+                Self::emit_rejected_for_backend_error(ctx, scope);
+                return RuleOutcome::Denied(Self::make_response(config.deny_status, 1.0));
             }
-        } else {
-            (decision.allowed, false, decision.retry_after_secs)
         };
-        if !allowed {
-            self.emit_rejection(ctx, scope, key, &fingerprint, &lookup_key, retry_after);
-            return RuleOutcome::Denied(Self::make_response(config.deny_status, retry_after));
-        }
+        let outcome = match decision {
+            RateLimitDecision::Allowed => TokenOutcome::Taken { throttled: false },
+            RateLimitDecision::Denied { retry_after_secs } if config.throttle => {
+                let wait = retry_after_secs.clamp(0.0, 30.0);
+                if wait > 0.0 {
+                    sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
+                }
+                match request.send(&backend).await {
+                    Ok(RateLimitDecision::Allowed) => TokenOutcome::Taken { throttled: true },
+                    Ok(RateLimitDecision::Denied { retry_after_secs }) => {
+                        TokenOutcome::Refused { retry_after_secs }
+                    }
+                    Err(e) => return Self::backend_failure(ctx, scope, fail_open, &e, true),
+                }
+            }
+            RateLimitDecision::Denied { retry_after_secs } => {
+                TokenOutcome::Refused { retry_after_secs }
+            }
+        };
+        self.record_outcome(ctx, scope, key, &fingerprint, &lookup_key, outcome)
+    }
 
-        Self::emit_passed(ctx, scope, throttled);
-        RuleOutcome::Passed
+    /// Records whether the rule took a token, and turns a refusal into the deny response.
+    fn record_outcome(
+        &self,
+        ctx: &mut HttpContext,
+        scope: &RuleScope<'_>,
+        key: String,
+        fingerprint: &str,
+        lookup_key: &str,
+        outcome: TokenOutcome,
+    ) -> RuleOutcome {
+        match outcome {
+            TokenOutcome::Taken { throttled } => {
+                Self::emit_passed(ctx, scope, throttled);
+                RuleOutcome::Passed
+            }
+            TokenOutcome::Refused { retry_after_secs } => {
+                self.emit_rejection(ctx, scope, key, fingerprint, lookup_key, retry_after_secs);
+                RuleOutcome::Denied(Self::make_response(
+                    scope.config.deny_status,
+                    retry_after_secs,
+                ))
+            }
+        }
     }
 
     /// Records a backend failure, then allows the request (fail-open) or denies it.
     fn backend_failure(
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
+        fail_open: bool,
         error: &RedisBackendError,
         throttled: bool,
     ) -> RuleOutcome {
         Self::emit_backend_error(ctx, scope, &error.to_string());
-        if scope.fail_open {
+        if fail_open {
             Self::emit_allowed(ctx, scope, throttled);
             return RuleOutcome::Passed;
         }
         RuleOutcome::Denied(Self::make_response(scope.config.deny_status, 1.0))
-    }
-
-    /// Waits for a token on a throttled rule.
-    ///
-    /// For Redis, throttle is a single sleep + single retry (never a busy
-    /// loop), per agreed semantics. In memory, the bucket's blocking consume is used.
-    ///
-    /// Returns the consume result, or the rule's final outcome on a backend error.
-    #[expect(
-        clippy::future_not_send,
-        reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
-    )]
-    async fn throttle(
-        ctx: &mut HttpContext,
-        scope: &RuleScope<'_>,
-        backend: &RateLimitBackendKind,
-        request: &TokenRequest<'_>,
-        decision: &RateLimitDecision,
-    ) -> ThrottleStep {
-        let deny = || {
-            ThrottleStep::Finished(RuleOutcome::Denied(Self::make_response(
-                scope.config.deny_status,
-                1.0,
-            )))
-        };
-        let consumed = |allowed, throttled, retry_after| ThrottleStep::Consumed {
-            allowed,
-            throttled,
-            retry_after,
-        };
-        if decision.allowed {
-            return consumed(true, false, 0.0);
-        }
-        match backend {
-            RateLimitBackendKind::Redis(redis) => {
-                let wait = decision.retry_after_secs.clamp(0.0, 30.0);
-                if wait > 0.0 {
-                    sleep_for_throttle(std::time::Duration::from_secs_f64(wait)).await;
-                }
-                match redis
-                    .try_consume(
-                        request.lookup_key,
-                        request.capacity,
-                        request.refill_rate,
-                        scope.config.bucket_ttl_secs,
-                    )
-                    .await
-                {
-                    Ok(second) if second.allowed => consumed(true, true, 0.0),
-                    Ok(second) => consumed(false, true, second.retry_after_secs),
-                    Err(e) => ThrottleStep::Finished(Self::backend_failure(ctx, scope, &e, true)),
-                }
-            }
-            RateLimitBackendKind::Memory(memory) => {
-                // In-memory: delegate to the bucket's blocking consume.
-                match memory.consume_throttled(request.lookup_key).await {
-                    Ok(was_throttled) => consumed(true, was_throttled, 0.0),
-                    Err(AtCapacity) => deny(),
-                }
-            }
-        }
     }
 
     /// Records a rejection because the bucket registry is at capacity.
@@ -720,16 +730,13 @@ enum RuleOutcome {
     Denied(HttpResponse),
 }
 
-/// Result of waiting for a token on a throttled rule.
-enum ThrottleStep {
-    /// The backend answered; the rule continues with this result.
-    Consumed {
-        allowed: bool,
-        throttled: bool,
-        retry_after: f64,
-    },
-    /// A backend error already decided the rule.
-    Finished(RuleOutcome),
+/// Whether a rule took a token for the request.
+#[derive(Clone, Copy)]
+enum TokenOutcome {
+    /// A token was taken, after a throttle wait when `throttled`.
+    Taken { throttled: bool },
+    /// No token was available.
+    Refused { retry_after_secs: f64 },
 }
 
 /// The rule being checked, with the per-request zone and backend it applies to.
@@ -737,7 +744,6 @@ struct RuleScope<'a> {
     zone_id: &'a RateLimitZoneId,
     config: &'a RateLimitConfig,
     backend_label: &'a str,
-    fail_open: bool,
 }
 
 impl RuleScope<'_> {
@@ -785,11 +791,25 @@ impl RuleScope<'_> {
     }
 }
 
-/// One token request against a backend bucket.
+/// One token request against a Redis bucket.
 struct TokenRequest<'a> {
     lookup_key: &'a str,
     capacity: u64,
     refill_rate: f64,
+    ttl_secs: u64,
+}
+
+impl TokenRequest<'_> {
+    async fn send(&self, backend: &RedisBackend) -> Result<RateLimitDecision, RedisBackendError> {
+        backend
+            .try_consume(
+                self.lookup_key,
+                self.capacity,
+                self.refill_rate,
+                self.ttl_secs,
+            )
+            .await
+    }
 }
 
 /// The rate as a log/trace attribute; rates above `i64::MAX` saturate.

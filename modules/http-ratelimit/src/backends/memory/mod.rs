@@ -59,14 +59,8 @@ impl MemoryBackend {
             return Err(AtCapacity);
         };
         Ok(match bucket.try_consume_or_wait_time(1) {
-            Ok(()) => RateLimitDecision {
-                allowed: true,
-                retry_after_secs: 0.0,
-            },
-            Err(retry_after_secs) => RateLimitDecision {
-                allowed: false,
-                retry_after_secs,
-            },
+            Ok(()) => RateLimitDecision::Allowed,
+            Err(retry_after_secs) => RateLimitDecision::Denied { retry_after_secs },
         })
     }
 

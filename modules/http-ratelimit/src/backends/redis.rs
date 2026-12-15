@@ -196,9 +196,12 @@ impl RedisBackend {
                 .await;
             drop(guard);
             let (allowed, retry_after_ms) = invoke_result.map_err(RedisBackendError::Script)?;
-            Ok(RateLimitDecision {
-                allowed: allowed == 1,
-                retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
+            Ok(if allowed == 1 {
+                RateLimitDecision::Allowed
+            } else {
+                RateLimitDecision::Denied {
+                    retry_after_secs: ferron_core::cast::i64_to_f64(retry_after_ms.max(0)) / 1000.0,
+                }
             })
         };
 
@@ -294,11 +297,13 @@ mod tests {
         // capacity 3, refill 10/sec
         for _ in 0..3 {
             let d = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
-            assert!(d.allowed);
+            assert_eq!(d, RateLimitDecision::Allowed);
         }
         let denied = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
-        assert!(!denied.allowed);
-        assert!(denied.retry_after_secs > 0.0);
+        assert!(matches!(
+            denied,
+            RateLimitDecision::Denied { retry_after_secs } if retry_after_secs > 0.0
+        ));
     }
 
     #[tokio::test]
@@ -312,34 +317,22 @@ mod tests {
             RedisBackend::new(&url, "test:rl:refill:".into(), Duration::from_secs(2)).unwrap();
         let key = format!("k2:{}", uuid_like());
         // capacity 2, refill 20/sec => ~1 token per 50ms
-        assert!(
-            backend
-                .try_consume(&key, 2, 20.0, 60)
-                .await
-                .unwrap()
-                .allowed
+        assert_eq!(
+            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            RateLimitDecision::Allowed
         );
-        assert!(
-            backend
-                .try_consume(&key, 2, 20.0, 60)
-                .await
-                .unwrap()
-                .allowed
+        assert_eq!(
+            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            RateLimitDecision::Allowed
         );
-        assert!(
-            !backend
-                .try_consume(&key, 2, 20.0, 60)
-                .await
-                .unwrap()
-                .allowed
-        );
+        assert!(matches!(
+            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            RateLimitDecision::Denied { .. }
+        ));
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(
-            backend
-                .try_consume(&key, 2, 20.0, 60)
-                .await
-                .unwrap()
-                .allowed
+        assert_eq!(
+            backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
+            RateLimitDecision::Allowed
         );
     }
 
