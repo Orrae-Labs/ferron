@@ -442,6 +442,12 @@ pub struct ConfigurationValidationResult {
     diagnostics: Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic>,
 }
 
+impl ConfigurationValidationResult {
+    fn drop_advisory_diagnostics(&mut self) {
+        self.diagnostics.retain(|d| !d.kind.is_advisory());
+    }
+}
+
 /// Add an `UnknownDirective` diagnostic for each directive in `block` that no
 /// validator marked as used.
 fn push_unused_directive_diagnostics(
@@ -695,13 +701,7 @@ fn validate(
     );
 
     if !doctor {
-        // Remove best practice violations from diagnostics, since this is not `ferron doctor`...
-        validation_result.diagnostics.retain(|d| {
-            !matches!(
-                d.kind,
-                ConfigurationValidatorDiagnosticKind::BestPracticeViolation
-            )
-        });
+        validation_result.drop_advisory_diagnostics();
     }
 
     if json {
@@ -947,13 +947,7 @@ fn load_modules_config(
         per_protocol_validator_registry,
         scoped_validator_registry,
     );
-    // Remove best practice violations from diagnostics, since this is not `ferron doctor`...
-    validation_result.diagnostics.retain(|d| {
-        !matches!(
-            d.kind,
-            ConfigurationValidatorDiagnosticKind::BestPracticeViolation
-        )
-    });
+    validation_result.drop_advisory_diagnostics();
     print_validation_result(validation_result, false)?;
 
     for loader in loaders {

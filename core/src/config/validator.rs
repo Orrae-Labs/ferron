@@ -338,6 +338,18 @@ pub enum ConfigurationValidatorDiagnosticKind {
     BestPracticeViolation,
 }
 
+impl ConfigurationValidatorDiagnosticKind {
+    /// Whether the diagnostic is advice that leaves the configuration usable.
+    /// Only `ferron doctor` reports advisory diagnostics.
+    #[must_use]
+    pub const fn is_advisory(self) -> bool {
+        match self {
+            Self::InvalidConfiguration | Self::UnknownDirective => false,
+            Self::BestPracticeViolation => true,
+        }
+    }
+}
+
 impl std::fmt::Display for ConfigurationValidatorDiagnosticKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind_str = match self {
@@ -460,4 +472,18 @@ pub fn first_entry_span(
         .get(directive)
         .and_then(|entries| entries.first())
         .and_then(entry_span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConfigurationValidatorDiagnosticKind;
+
+    // Requirement: only best-practice advice is left out of `ferron run` and
+    // `ferron validate`; invalid and unknown directives are always reported.
+    #[test]
+    fn only_best_practice_violations_are_advisory() {
+        assert!(ConfigurationValidatorDiagnosticKind::BestPracticeViolation.is_advisory());
+        assert!(!ConfigurationValidatorDiagnosticKind::InvalidConfiguration.is_advisory());
+        assert!(!ConfigurationValidatorDiagnosticKind::UnknownDirective.is_advisory());
+    }
 }
