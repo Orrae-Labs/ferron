@@ -31,7 +31,7 @@ enum FormatToken {
     Literal(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct FormatPattern {
     tokens: Vec<FormatToken>,
 }
@@ -183,7 +183,7 @@ impl FormatPattern {
 
 fn parse_config(
     log_config: &ferron_core::config::ServerConfigurationBlock,
-) -> (FormatPattern, Option<String>, Arc<Vec<String>>) {
+) -> (Arc<FormatPattern>, Option<String>, Vec<String>) {
     let pattern_str = log_config
         .directives
         .get("access_pattern")
@@ -200,44 +200,47 @@ fn parse_config(
         .and_then(|arg| arg.as_string_with_interpolations(&std::collections::HashMap::new()));
 
     // Parse enabled fields (optional field filtering like JSON module)
-    let enabled_fields: Arc<Vec<String>> = log_config
-        .directives
-        .get("fields")
-        .map_or_default(|entries| {
-            entries
-                .iter()
-                .flat_map(|entry| entry.args.iter())
-                .filter_map(|arg| {
-                    arg.as_string_with_interpolations(&std::collections::HashMap::new())
-                })
-                .collect::<Vec<_>>()
-        })
-        .into();
+    let enabled_fields: Vec<String> =
+        log_config
+            .directives
+            .get("fields")
+            .map_or_default(|entries| {
+                entries
+                    .iter()
+                    .flat_map(|entry| entry.args.iter())
+                    .filter_map(|arg| {
+                        arg.as_string_with_interpolations(&std::collections::HashMap::new())
+                    })
+                    .collect::<Vec<_>>()
+            });
 
     let pattern = get_or_compile_pattern(&pattern_str);
     (pattern, timestamp_format, enabled_fields)
 }
 
-static PATTERN_CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, FormatPattern>>> =
+// FIXME: PATTERN_CACHE is a process-wide static that never evicts, and it
+// is locked once per access event. Compiling the pattern once per log
+// config block needs the formatter provider API to carry compiled state.
+static PATTERN_CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Arc<FormatPattern>>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
-fn get_or_compile_pattern(pattern_str: &str) -> FormatPattern {
+fn get_or_compile_pattern(pattern_str: &str) -> Arc<FormatPattern> {
     let mut cache = PATTERN_CACHE.lock();
     if let Some(pattern) = cache.get(pattern_str) {
-        return pattern.clone();
+        return Arc::clone(pattern);
     }
-    let pattern = FormatPattern::parse(pattern_str);
-    cache.insert(pattern_str.to_string(), pattern.clone());
+    let pattern = Arc::new(FormatPattern::parse(pattern_str));
+    cache.insert(pattern_str.to_string(), Arc::clone(&pattern));
     pattern
 }
 
-struct TextVisitor {
+struct TextVisitor<'a> {
     fields: HashMap<String, String>,
-    enabled_fields: Arc<Vec<String>>,
+    enabled_fields: &'a [String],
 }
 
-impl TextVisitor {
-    fn new(enabled_fields: Arc<Vec<String>>) -> Self {
+impl<'a> TextVisitor<'a> {
+    fn new(enabled_fields: &'a [String]) -> Self {
         Self {
             fields: HashMap::new(),
             enabled_fields,
@@ -249,7 +252,7 @@ impl TextVisitor {
     }
 }
 
-impl AccessVisitor for TextVisitor {
+impl AccessVisitor for TextVisitor<'_> {
     fn field_string(&mut self, name: &str, value: &str) {
         if self.is_enabled(name) {
             self.fields.insert(name.to_string(), value.to_string());
@@ -284,7 +287,7 @@ impl Provider<LogFormatterContext> for TextFormatObservabilityProvider {
 
     fn execute(&self, ctx: &mut LogFormatterContext) -> Result<(), Box<dyn std::error::Error>> {
         let (pattern, timestamp_format, enabled_fields) = parse_config(&ctx.log_config);
-        let mut visitor = TextVisitor::new(enabled_fields);
+        let mut visitor = TextVisitor::new(&enabled_fields);
         ctx.access_event.visit(&mut visitor);
 
         let output = pattern.format(&visitor.fields, timestamp_format.as_deref());
@@ -547,7 +550,7 @@ mod tests {
 
     #[test]
     fn visitor_collects_fields() {
-        let mut visitor = TextVisitor::new(Arc::new(Vec::new()));
+        let mut visitor = TextVisitor::new(&[]);
         visitor.field_string("method", "POST");
         visitor.field_u64("status", 201);
         visitor.field_f64("duration_secs", 0.123);
@@ -567,8 +570,8 @@ mod tests {
 
     #[test]
     fn visitor_respects_enabled_fields() {
-        let enabled = Arc::new(vec!["method".to_string(), "status".to_string()]);
-        let mut visitor = TextVisitor::new(enabled);
+        let enabled = ["method".to_string(), "status".to_string()];
+        let mut visitor = TextVisitor::new(&enabled);
         visitor.field_string("method", "GET");
         visitor.field_string("path", "/secret");
         visitor.field_u64("status", 200);
