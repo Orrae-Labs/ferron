@@ -16,10 +16,10 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::RegistryBuilder;
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::HttpContext;
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
-use ferron_http::HttpContext;
 use ferron_observability::{
     Event, LogAttributeValue, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
     TraceAttributeValue,
@@ -27,8 +27,8 @@ use ferron_observability::{
 use rustc_hash::FxBuildHasher;
 
 use crate::config::{
-    apply_rewrite_rules, is_rewrite_log_enabled, parse_rewrite_config, RewriteResult, RewriteRule,
-    RewriteStep,
+    RewriteResult, RewriteRule, RewriteStep, apply_rewrite_rules, is_rewrite_log_enabled,
+    parse_rewrite_config,
 };
 use crate::validator::RewriteValidator;
 

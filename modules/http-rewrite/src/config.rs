@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::layer::LayeredConfiguration;
 use regex::{Regex, RegexBuilder};
 
 use crate::RewriteEngine;
@@ -304,14 +304,14 @@ pub(crate) async fn apply_rewrite_rules(
             }
         }
 
-        if !rule.is_file || !rule.is_directory {
-            if let Some(root) = root {
-                let (_joined, metadata) = resolve_path_metadata(&rewritten, root).await;
-                let (is_file, is_directory) = metadata.unwrap_or((false, false));
+        if (!rule.is_file || !rule.is_directory)
+            && let Some(root) = root
+        {
+            let (_joined, metadata) = resolve_path_metadata(&rewritten, root).await;
+            let (is_file, is_directory) = metadata.unwrap_or((false, false));
 
-                if (!rule.is_file && is_file) || (!rule.is_directory && is_directory) {
-                    continue;
-                }
+            if (!rule.is_file && is_file) || (!rule.is_directory && is_directory) {
+                continue;
             }
         }
 
