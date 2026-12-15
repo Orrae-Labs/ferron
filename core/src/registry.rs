@@ -101,7 +101,6 @@ impl<P: 'static> Default for ProviderRegistry<P> {
 }
 
 impl<P: 'static> ProviderRegistry<P> {
-    /// Create a new empty provider registry.
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
@@ -142,20 +141,17 @@ impl<P: 'static> ProviderRegistry<P> {
         providers.iter().map(|e| (e.factory)()).collect()
     }
 
-    /// Get the number of registered providers.
     #[inline]
     pub fn len(&self) -> usize {
         self.providers.read().len()
     }
 
-    /// Check if the registry is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.providers.read().is_empty()
     }
 }
 
-/// Type-erased provider registry storage
 trait AnyProviderRegistry: Send + Sync {
     fn as_any(&self) -> &dyn Any;
 }
@@ -261,7 +257,6 @@ impl<C> Default for StageRegistry<C> {
 }
 
 impl<C> StageRegistry<C> {
-    /// Create a new empty stage registry.
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
@@ -272,8 +267,8 @@ impl<C> StageRegistry<C> {
 
     /// Register a stage factory.
     ///
-    /// The factory function is called each time stages are ordered,
-    /// allowing the registry to retrieve stage metadata (name, constraints).
+    /// The factory runs once here, to read the stage's name and constraints,
+    /// and once per stage each time a pipeline is built.
     pub fn register<F>(&self, factory: F)
     where
         F: Fn() -> Arc<dyn crate::pipeline::Stage<C>> + Send + Sync + 'static,
@@ -290,7 +285,6 @@ impl<C> StageRegistry<C> {
     /// Build an ordered list of stage factories using topological sort.
     ///
     /// Stages are ordered according to their Before/After constraints using Kahn's algorithm.
-    /// If cycles are detected, returns stages in registration order as fallback.
     ///
     /// # Panics
     /// - If a cycle is detected during the topological sort.
@@ -315,8 +309,6 @@ impl<C> StageRegistry<C> {
             for constraint in &stage.constraints {
                 match constraint {
                     StageConstraint::Before(other) => {
-                        // This stage must come before 'other'
-                        // Edge: this -> other
                         if let Some(&other_idx) = name_to_idx.get(other.as_str())
                             && graph.entry(i).or_default().insert(other_idx)
                         {
@@ -324,8 +316,6 @@ impl<C> StageRegistry<C> {
                         }
                     }
                     StageConstraint::After(other) => {
-                        // This stage must come after 'other'
-                        // Edge: other -> this
                         if let Some(&other_idx) = name_to_idx.get(other.as_str())
                             && graph.entry(other_idx).or_default().insert(i)
                         {
@@ -366,7 +356,6 @@ impl<C> StageRegistry<C> {
             }
         }
 
-        // Check for cycles - panic if there are
         assert!(
             result.len() == stages.len(),
             "Cycle detected in pipeline stages. This may be caused by a \
@@ -424,20 +413,17 @@ impl<C> StageRegistry<C> {
         pipeline
     }
 
-    /// Get the number of registered stages.
     #[inline]
     pub fn len(&self) -> usize {
         self.stages.read().len()
     }
 
-    /// Check if the registry is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.stages.read().is_empty()
     }
 }
 
-/// Type-erased stage registry storage
 trait AnyStageRegistry: Send + Sync {
     fn as_any(&self) -> &dyn Any;
 }
@@ -501,7 +487,6 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// Create a new empty registry.
     #[inline]
     #[must_use]
     pub fn new() -> Self {
@@ -537,7 +522,6 @@ impl Registry {
 
         let mut registries = self.stage_registries.write();
 
-        // Check if registry exists for this type
         if let Some(erased) = registries.get(&type_id)
             && let Some(typed) = erased.as_any().downcast_ref::<TypedStageRegistry<C>>()
         {
@@ -603,7 +587,6 @@ impl Registry {
 
         let mut registries = self.provider_registries.write();
 
-        // Check if registry exists for this type
         if let Some(erased) = registries.get(&type_id)
             && let Some(typed) = erased.as_any().downcast_ref::<TypedProviderRegistry<C>>()
         {
@@ -673,7 +656,6 @@ impl Default for RegistryBuilder {
 }
 
 impl RegistryBuilder {
-    /// Create a new registry builder.
     #[inline]
     #[must_use]
     pub fn new() -> Self {

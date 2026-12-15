@@ -41,6 +41,11 @@ use crate::log_warn;
 static IO_URING_FAILED_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 static CPU_AFFINITY_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 
+/// A task factory sent to one or more primary threads; each receiving thread
+/// calls it once.
+type PrimaryTaskFactory =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static>;
+
 /// Manages async task execution across primary and secondary runtimes.
 ///
 /// The primary runtime spawns one thread per CPU core (pinned via
@@ -50,10 +55,6 @@ static CPU_AFFINITY_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
 ///
 /// Modules receive a `&mut Runtime` in
 /// [`Module::start`](crate::Module::start) and use it to spawn tasks.
-/// A task factory sent to every primary thread; each thread calls it once.
-type PrimaryTaskFactory =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static>;
-
 pub struct Runtime {
     primary_task_channels: Vec<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>>,
     secondary_runtime: tokio::runtime::Runtime,

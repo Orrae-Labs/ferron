@@ -72,7 +72,7 @@ pub enum LoggerBackend {
     /// Windows Event Log (only available on Windows).
     #[cfg(windows)]
     EventLog,
-    /// Standard output for info/debug, standard error for warnings/errors.
+    /// Standard error for errors, standard output for every other level.
     Stdio,
 }
 
@@ -172,7 +172,6 @@ unsafe impl Send for WindowsEventSource {}
 
 static GLOBAL_LOGGER: OnceLock<AppLogger> = OnceLock::new();
 
-/// Get the global logger instance
 fn get_logger() -> Option<&'static AppLogger> {
     GLOBAL_LOGGER.get()
 }
@@ -219,7 +218,7 @@ pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Resul
     let logger = AppLogger {
         backend: LoggerBackend::EventLog,
         max_level: AtomicUsize::new(level as usize),
-        is_tty: false, // Windows Event Log isn't a TTY
+        is_tty: false,
         event_source: Mutex::new(Some(WindowsEventSource::new(service_name)?)),
     };
 
@@ -261,7 +260,6 @@ impl AppLogger {
 
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
 
-        // Indented message
         let message = message.to_string().replace('\n', "\n  ");
 
         let formatted = if self.is_tty {
@@ -355,7 +353,6 @@ pub fn flush() {
     }
 }
 
-/// Logging macro for info-level messages
 #[macro_export]
 macro_rules! log_info {
     ($($arg:tt)*) => {
@@ -365,7 +362,6 @@ macro_rules! log_info {
     };
 }
 
-/// Logging macro for error-level messages
 #[macro_export]
 macro_rules! log_error {
     ($($arg:tt)*) => {
@@ -375,7 +371,6 @@ macro_rules! log_error {
     };
 }
 
-/// Logging macro for debug-level messages
 #[macro_export]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
@@ -385,7 +380,6 @@ macro_rules! log_debug {
     };
 }
 
-/// Logging macro for warning-level messages
 #[macro_export]
 macro_rules! log_warn {
     ($($arg:tt)*) => {

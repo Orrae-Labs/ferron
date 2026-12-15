@@ -34,15 +34,12 @@ use std::collections::HashMap;
 /// [`DirectiveSubblock::custom`] for module-specific groups.
 #[derive(Default, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum DirectiveSubblock {
-    /// The default subblock for directives.
     #[default]
     Default,
-    /// A custom subblock with the given name.
     Custom(&'static str),
 }
 
 impl DirectiveSubblock {
-    /// Creates a custom subblock with the given name.
     #[must_use]
     pub const fn custom(name: &'static str) -> Self {
         Self::Custom(name)
@@ -74,17 +71,15 @@ impl serde::Serialize for DirectiveSubblock {
 /// [`DirectiveRegistry::register`].
 #[derive(Default, serde::Serialize)]
 pub struct Directive {
-    /// The name of the directive.
     pub name: &'static str,
-    /// The usage of the directive.
+    /// Syntax summary shown to editors, such as `cache [bool] | cache { ... }`.
     pub usage: &'static str,
-    /// The description of the directive.
     pub description: &'static str,
     /// The protocols that the directive is applicable to.
     pub applicable_protocols: Option<&'static [&'static str]>,
     /// Whether the directive can only be used in global blocks.
     pub global_only: bool,
-    /// The subblock link of the directive.
+    /// Subblock that groups the directives allowed inside this directive's block.
     pub subblock_link: Option<DirectiveSubblock>,
 }
 
@@ -99,7 +94,6 @@ pub struct DirectiveRegistry {
 }
 
 impl DirectiveRegistry {
-    /// Creates a new, empty directive registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

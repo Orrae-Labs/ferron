@@ -37,6 +37,7 @@
 //!         registry.with_stage::<MyContext, _>(|| Arc::new(MyStage))
 //!     }
 //! }
+//! ```
 
 use std::collections::HashMap;
 use std::sync::Arc;
