@@ -1,7 +1,7 @@
 #![no_main]
 
-use ferron_observability_otlp::fuzz::any_value::Value::DoubleValue;
 use ferron_observability_otlp::fuzz::ExportTraceServiceRequest;
+use ferron_observability_otlp::fuzz::any_value::Value::DoubleValue;
 use ferron_observability_otlp::fuzz::{hexify_id_fields, request_to_json};
 use libfuzzer_sys::fuzz_target;
 use prost::Message;

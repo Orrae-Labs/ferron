@@ -1,6 +1,6 @@
 #![no_main]
 
-use ferron_observability_otlp::fuzz::{ExpoHistogram, EXPO_MAX_SCALE, EXPO_MIN_SCALE};
+use ferron_observability_otlp::fuzz::{EXPO_MAX_SCALE, EXPO_MIN_SCALE, ExpoHistogram};
 use libfuzzer_sys::fuzz_target;
 
 /// SplitMix64 step so the value stream is a deterministic function of the

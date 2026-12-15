@@ -113,9 +113,10 @@ fn assert_no_excessive_nested_encoding(forwarding: &str) {
             && bytes[i + 4].is_ascii_hexdigit()
         {
             panic!(
-                    "forwarding contains excessive nested encoding: {}..{} (should reject %25xx patterns)",
-                    i, i + 4
-                );
+                "forwarding contains excessive nested encoding: {}..{} (should reject %25xx patterns)",
+                i,
+                i + 4
+            );
         }
         i += 1;
     }

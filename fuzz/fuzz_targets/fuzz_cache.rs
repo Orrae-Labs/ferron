@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ferron_http_cache::fuzz::CacheScope;
 use ferron_http_cache::fuzz::{
-    parse_litespeed_cache_control, parse_litespeed_purge, parse_litespeed_tags,
-    parse_litespeed_vary, PurgeSelector, LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY,
+    LS_CACHE_CONTROL, LS_PURGE, LS_TAG, LS_VARY, PurgeSelector, parse_litespeed_cache_control,
+    parse_litespeed_purge, parse_litespeed_tags, parse_litespeed_vary,
 };
 use http::{HeaderMap, HeaderValue};
 use libfuzzer_sys::fuzz_target;

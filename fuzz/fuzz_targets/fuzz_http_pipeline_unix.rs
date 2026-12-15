@@ -6,7 +6,7 @@ use bytes::Bytes;
 use ferron_core::pipeline::Pipeline;
 use ferron_http::{HttpContext, HttpErrorContext, HttpFileContext};
 use ferron_http_server::fuzz::{
-    request_handler, ClientIpFromHeaderStage, HttpsRedirectStage, ThreeStageResolver,
+    ClientIpFromHeaderStage, HttpsRedirectStage, ThreeStageResolver, request_handler,
 };
 use ferron_observability::CompositeEventSink;
 use http_body_util::BodyExt;
@@ -50,18 +50,17 @@ fn parse_http_request(
         .version(http::Version::HTTP_11);
 
     // For HTTP/2-style mode, add :authority as Host header
-    if mode == 0x01 {
-        if let Some(authority) = req.path.and_then(|p| {
+    if mode == 0x01
+        && let Some(authority) = req.path.and_then(|p| {
             if p.starts_with("http://") || p.starts_with("https://") {
                 p.split("://").nth(1)?.split('/').next()
             } else {
                 None
             }
-        }) {
-            if let Ok(val) = http::HeaderValue::from_str(authority) {
-                builder = builder.header(http::header::HOST, val);
-            }
-        }
+        })
+        && let Ok(val) = http::HeaderValue::from_str(authority)
+    {
+        builder = builder.header(http::header::HOST, val);
     }
 
     for header in req.headers.iter() {

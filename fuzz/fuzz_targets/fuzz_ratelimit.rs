@@ -3,7 +3,7 @@
 use arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 use std::thread;
 
 use ferron_http_ratelimit::fuzz::TokenBucketRegistry;
@@ -65,10 +65,10 @@ fuzz_target!(|data: &[u8]| {
             for op_idx in start_op..end_op {
                 let key_idx = op_idx % num_keys;
                 let key = &keys[key_idx];
-                if let Some(bucket) = registry.get_or_create(key) {
-                    if futures_executor::block_on(bucket.try_consume(1)) {
-                        successes[key_idx].fetch_add(1, Ordering::SeqCst);
-                    }
+                if let Some(bucket) = registry.get_or_create(key)
+                    && futures_executor::block_on(bucket.try_consume(1))
+                {
+                    successes[key_idx].fetch_add(1, Ordering::SeqCst);
                 }
             }
         }));

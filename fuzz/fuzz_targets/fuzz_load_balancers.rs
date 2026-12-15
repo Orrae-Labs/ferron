@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use ferron_http_proxy::fuzz::{
-    compute_score, get_decayed_ewma, is_warming_up, select_backend_index, update_ewma,
     ConnectionsTrackState, ConsistentHashRing, EwmaStateMap, LoadBalancerAlgorithmInner,
-    P2cEwmaParams, ResolvedUpstream, WeightedRoundRobinState,
+    P2cEwmaParams, ResolvedUpstream, WeightedRoundRobinState, compute_score, get_decayed_ewma,
+    is_warming_up, select_backend_index, update_ewma,
 };
 use libfuzzer_sys::fuzz_target;
 use rustc_hash::FxBuildHasher;
