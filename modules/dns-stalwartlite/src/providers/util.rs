@@ -39,10 +39,13 @@ macro_rules! dns_provider {
                 &self,
                 ctx: &mut ::ferron_dns::DnsContext,
             ) -> ::std::result::Result<(), Box<dyn ::std::error::Error>> {
-                let val = $crate::providers::util::required_string(ctx, $key, $name)?;
+                let credential = $crate::providers::util::required_string(ctx, $key, $name)?;
                 ctx.client = ::std::option::Option::Some(::std::sync::Arc::new(
                     $crate::client::DnsStalwartClient::new(
-                        ::dns_update_lite::DnsUpdater::$updater(&val, ::std::option::Option::None)?,
+                        ::dns_update_lite::DnsUpdater::$updater(
+                            &credential,
+                            ::std::option::Option::None,
+                        )?,
                         $ttl,
                     ),
                 ));
