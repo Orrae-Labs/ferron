@@ -7,7 +7,6 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirective
 use ferron_http::HttpContext;
 use http::header::HeaderName;
 
-#[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -21,7 +20,7 @@ pub(crate) enum HeaderAction {
     Remove(HeaderName),
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -38,7 +37,7 @@ pub(crate) struct CorsConfig {
     pub expose_headers: Vec<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
