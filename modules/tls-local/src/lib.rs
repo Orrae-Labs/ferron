@@ -126,17 +126,12 @@ impl ModuleLoader for LocalTlsModuleLoader {
     fn register_providers(&mut self, mut registry: RegistryBuilder) -> RegistryBuilder {
         let cache_path = dirs::data_local_dir()
             .and_then(|mut p| {
-                let metadata = std::fs::metadata(&p);
-                if let Ok(metadata) = metadata {
-                    if !metadata.is_dir() || metadata.permissions().readonly() {
-                        return None;
-                    }
-
-                    p.push("ferron-local-tls");
-                    Some(p)
-                } else {
-                    None
+                let metadata = std::fs::metadata(&p).ok()?;
+                if !metadata.is_dir() || metadata.permissions().readonly() {
+                    return None;
                 }
+                p.push("ferron-local-tls");
+                Some(p)
             })
             .or_else(|| {
                 // Create a temporary directory to avoid polluting the current working directory
