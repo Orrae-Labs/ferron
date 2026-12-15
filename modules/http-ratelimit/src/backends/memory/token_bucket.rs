@@ -152,17 +152,22 @@ impl ConcurrentTokenBucket {
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
     pub(super) async fn consume(&self, n: u64) -> bool {
-        let mut throttled = false;
+        let Err(mut wait_time) = self.try_consume_or_wait_time(n) else {
+            return false;
+        };
         loop {
-            let Err(wait_time) = self.try_consume_or_wait_time(n) else {
-                return throttled;
-            };
-            throttled = true;
-            if wait_time > 0.0 && wait_time.is_finite() {
+            if !wait_time.is_finite() {
+                // FIXME: with a zero refill rate this reports a throttled success
+                // without taking a token. The stage never gets here because its
+                // rates are `NonZeroU64`, but the bucket accepts a zero rate.
+                return true;
+            }
+            if wait_time > 0.0 {
                 sleep_for_throttle(std::time::Duration::from_secs_f64(wait_time)).await;
-            } else if !wait_time.is_finite() {
-                // Zero refill rate would wait forever; break to avoid hanging.
-                return throttled;
+            }
+            match self.try_consume_or_wait_time(n) {
+                Ok(()) => return true,
+                Err(next_wait_time) => wait_time = next_wait_time,
             }
         }
     }

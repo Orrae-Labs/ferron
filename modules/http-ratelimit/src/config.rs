@@ -3,6 +3,8 @@
 //! Parses `rate_limit { ... }` directive entries from the layered configuration
 //! into typed `RateLimitConfig` structures.
 
+use std::num::NonZeroU64;
+
 use ferron_core::config::ServerConfigurationBlock;
 
 use crate::key_extractor::KeyExtractor;
@@ -214,7 +216,7 @@ fn parse_timeout_value(
 )]
 pub(crate) struct RateLimitConfig {
     /// Sustained requests per second.
-    pub rate: u64,
+    pub rate: NonZeroU64,
     /// Extra tokens above `rate` (bucket capacity = `rate + burst`).
     pub burst: u64,
     /// Strategy for extracting the rate limit key.
@@ -290,8 +292,8 @@ fn parse_rate_limit_block(block: &ServerConfigurationBlock) -> Option<RateLimitC
     let rate = block
         .get_value("rate")
         .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-        .filter(|&n| n > 0)
-        .and_then(|n| u64::try_from(n).ok())?;
+        .and_then(|n| u64::try_from(n).ok())
+        .and_then(NonZeroU64::new)?;
 
     let burst = block
         .get_value("burst")

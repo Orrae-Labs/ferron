@@ -83,7 +83,7 @@ impl RateLimitEngine {
         };
         format!(
             "cap:{}|rate:{}|ttl:{}|max:{}|key:{}",
-            config.rate + config.burst,
+            config.rate.get() + config.burst,
             config.rate,
             config.bucket_ttl_secs,
             config.max_buckets,
@@ -112,8 +112,8 @@ impl RateLimitEngine {
             return existing.clone();
         }
         let backend = MemoryBackend::new(
-            config.rate + config.burst,
-            u64_to_f64(config.rate),
+            config.rate.get() + config.burst,
+            u64_to_f64(config.rate.get()),
             config.bucket_ttl_secs,
             config.max_buckets,
         );
@@ -336,8 +336,8 @@ impl RateLimitEngine {
         let lookup_key = Self::namespaced_key(scope.zone_id, fingerprint, key);
         let request = TokenRequest {
             lookup_key: &lookup_key,
-            capacity: config.rate + config.burst,
-            refill_rate: u64_to_f64(config.rate),
+            capacity: config.rate.get() + config.burst,
+            refill_rate: u64_to_f64(config.rate.get()),
             ttl_secs: config.bucket_ttl_secs,
         };
 
@@ -519,7 +519,7 @@ impl RateLimitEngine {
                     ),
                     (
                         "ferron.ratelimit.limit",
-                        LogAttributeValue::I64(rate_as_i64(config.rate)),
+                        LogAttributeValue::I64(rate_as_i64(config.rate.get())),
                     ),
                 ],
                 trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
@@ -810,7 +810,7 @@ impl RuleScope<'_> {
         );
         sa.insert(
             "ferron.ratelimit.limit",
-            TraceAttributeValue::I64(rate_as_i64(self.config.rate)),
+            TraceAttributeValue::I64(rate_as_i64(self.config.rate.get())),
         );
     }
 }
