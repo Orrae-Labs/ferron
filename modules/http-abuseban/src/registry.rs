@@ -352,10 +352,6 @@ impl AbuseRegistry {
         self.evict_stale_trackers_with_window(eviction_window);
 
         let key = format!("{}:{}", event.ip.to_canonical(), event.event_type.as_str());
-        let mut tracker = self
-            .event_trackers
-            .entry(key.clone())
-            .or_insert_with(EventTracker::new);
 
         // Find matching threshold (cloned to avoid holding the config lock)
         let Some(threshold) = config
@@ -367,42 +363,46 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         };
 
-        // Prune old events outside the window
-        let window = Duration::from_secs(threshold.window_secs);
-        tracker.prune(window);
+        self.record_tracked_event(key, &threshold, event, config)
+    }
 
-        // Record the new event
-        tracker.record();
+    /// Records one event in the tracker under `key` and bans the client once
+    /// `threshold` is met.
+    ///
+    /// The tracker's shard lock is held from the count through the removal, so
+    /// a concurrent event for the same key cannot land in a tracker that is
+    /// about to be removed.
+    fn record_tracked_event(
+        &self,
+        key: String,
+        threshold: &EventThreshold,
+        event: &AbuseEvent,
+        config: &AbuseRegistryConfig,
+    ) -> EventResult {
+        let mut tracker = match self.event_trackers.entry(key) {
+            Entry::Occupied(tracker) => tracker,
+            Entry::Vacant(slot) => slot.insert_entry(EventTracker::new()),
+        };
 
-        // Check if threshold is met
-        if tracker.count() >= threshold.events_count {
-            let ban_duration = Duration::from_secs(config.ban_duration_secs);
-            let ban_entry = BanEntry {
-                reason: event.reason.clone(),
-                expires_at: Instant::now() + ban_duration,
-            };
+        tracker
+            .get_mut()
+            .prune(Duration::from_secs(threshold.window_secs));
+        tracker.get_mut().record();
 
-            self.insert_ban(event.ip.to_canonical(), ban_entry);
-            self.bans_triggered.fetch_add(1, Ordering::Relaxed);
-
-            // Clear the tracker after ban. We must drop the RefMut first to avoid
-            // a deadlock (DashMap::remove takes a shard write lock, which the
-            // RefMut also holds), then remove the entry. The window between drop
-            // and remove is safe because a concurrent thread hitting the same key
-            // will see `count() >= threshold` and trigger another ban, but the
-            // worst case is a redundant ban insert (same IP, slightly extended
-            // expiry) and a double-count of `bans_triggered`, both benign.
-            //
-            // To reduce the window, we clear events first (making the count 0 for
-            // any concurrent reader), then drop, then remove.
-            tracker.events.clear();
-            drop(tracker);
-            self.event_trackers.remove(&key);
-
-            EventResult::BanTriggered
-        } else {
-            EventResult::Recorded
+        if tracker.get().count() < threshold.events_count {
+            return EventResult::Recorded;
         }
+
+        let ban_duration = Duration::from_secs(config.ban_duration_secs);
+        let ban_entry = BanEntry {
+            reason: event.reason.clone(),
+            expires_at: Instant::now() + ban_duration,
+        };
+        self.insert_ban(event.ip.to_canonical(), ban_entry);
+        self.bans_triggered.fetch_add(1, Ordering::Relaxed);
+        tracker.remove();
+
+        EventResult::BanTriggered
     }
 
     /// Record an error rate event, checking against configured error rate thresholds.
@@ -436,28 +436,9 @@ impl AbuseRegistry {
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            let mut tracker = self
-                .event_trackers
-                .entry(key.clone())
-                .or_insert_with(EventTracker::new);
-
-            let window = Duration::from_secs(error_threshold.event_threshold.window_secs);
-            tracker.prune(window);
-            tracker.record();
-            if tracker.count() >= error_threshold.event_threshold.events_count {
-                let ban_duration = Duration::from_secs(config.ban_duration_secs);
-                let ban_entry = BanEntry {
-                    reason: event.reason.clone(),
-                    expires_at: Instant::now() + ban_duration,
-                };
-
-                self.insert_ban(event.ip.to_canonical(), ban_entry);
-                self.bans_triggered.fetch_add(1, Ordering::Relaxed);
-
-                tracker.events.clear();
-                drop(tracker);
-                self.event_trackers.remove(&key);
-
+            if self.record_tracked_event(key, &error_threshold.event_threshold, event, config)
+                == EventResult::BanTriggered
+            {
                 overall_result = EventResult::BanTriggered;
                 break;
             }
