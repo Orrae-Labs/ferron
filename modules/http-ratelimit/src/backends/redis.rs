@@ -283,8 +283,8 @@ mod tests {
 
     #[tokio::test]
     async fn redis_rejects_invalid_url_at_construction() {
-        let err = RedisBackend::new("not a url %%", "p:".into(), Duration::from_millis(200));
-        assert!(matches!(err, Err(RedisBackendError::InvalidUrl(_))));
+        let err = RedisBackend::new("not a url %%", "p:".into(), Duration::from_millis(200)).err();
+        std::assert_matches!(err, Some(RedisBackendError::InvalidUrl(_)));
     }
 
     #[tokio::test]
@@ -303,10 +303,10 @@ mod tests {
             assert_eq!(d, RateLimitDecision::Allowed);
         }
         let denied = backend.try_consume(&key, 3, 10.0, 60).await.unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             denied,
             RateLimitDecision::Denied { retry_after_secs } if retry_after_secs > 0.0
-        ));
+        );
     }
 
     #[tokio::test]
@@ -328,10 +328,10 @@ mod tests {
             backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
             RateLimitDecision::Allowed
         );
-        assert!(matches!(
+        std::assert_matches!(
             backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
             RateLimitDecision::Denied { .. }
-        ));
+        );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(
             backend.try_consume(&key, 2, 20.0, 60).await.unwrap(),
@@ -352,7 +352,7 @@ mod tests {
             .try_consume("any", 10, 10.0, 60)
             .await
             .expect_err("expected unavailable");
-        assert!(matches!(err, RedisBackendError::Timeout));
+        std::assert_matches!(err, RedisBackendError::Timeout);
     }
 
     fn uuid_like() -> String {
