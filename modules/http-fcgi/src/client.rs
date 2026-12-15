@@ -11,7 +11,6 @@ use parking_lot::RwLock;
 use crate::util::ConnectedSocket;
 use crate::{ConnpoolItem, ProxyBody};
 
-/// `FastCGI` handshake using zincio executor.
 async fn fcgi_handshake<I>(
     io: I,
     keepalive: bool,
@@ -66,7 +65,6 @@ impl std::fmt::Display for ClientError {
     }
 }
 
-/// Establish a new connection to the `FastCGI` backend.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -117,17 +115,13 @@ fn is_service_unavailable(err: &std::io::Error) -> bool {
     )
 }
 
-/// Shared state for the `FastCGI` client.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct FcgiClient {
-    /// Connection pool
     pool: Arc<connpool::Pool<String, SendRequest<ProxyBody>>>,
-    /// Global connection limit
     global_limit: usize,
-    /// Per-upstream local limits
     local_limit_ids: Arc<RwLock<HashMap<String, LocalLimitId>>>,
 }
 
@@ -141,7 +135,6 @@ pub(crate) struct FcgiClient {
 pub(crate) struct LocalLimitId(usize);
 
 impl FcgiClient {
-    /// Create a new `FastCGI` client.
     pub(crate) fn new(global_limit: usize) -> Self {
         Self {
             pool: Arc::new(connpool::Pool::new(global_limit)),
@@ -150,20 +143,8 @@ impl FcgiClient {
         }
     }
 
-    /// Establish a new connection to the `FastCGI` backend.
-    #[expect(
-        clippy::future_not_send,
-        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
-    )]
-    async fn establish_connection(
-        &self,
-        url: &str,
-        keep_alive: bool,
-    ) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, ClientError> {
-        establish_connection(url, keep_alive).await
-    }
-
-    /// Get or create a connection from the pool.
+    /// Takes a pooled connection for `url`, or opens one when the pool has none or only a closed
+    /// one. The returned item always holds a connection.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -174,7 +155,6 @@ impl FcgiClient {
         keep_alive: bool,
         local_limit_id: Option<LocalLimitId>,
     ) -> Result<ConnpoolItem, ClientError> {
-        // Try to get from pool first
         let mut item = self
             .pool
             .pull_with_wait_local_limit(
@@ -182,23 +162,18 @@ impl FcgiClient {
                 local_limit_id.map(|LocalLimitId(index)| index),
             )
             .await;
-        if let Some(inner) = item.inner_mut() {
-            // Check if connection is closed
-            if !inner.is_closed() {
-                return Ok(item);
-            }
+        if item
+            .inner()
+            .as_ref()
+            .is_some_and(|connection| !connection.is_closed())
+        {
+            return Ok(item);
         }
 
-        // Establish new connection
-        let established = self.establish_connection(url, keep_alive).await?;
-
-        // Fill the item
-        *item.inner_mut() = Some(established);
-
+        *item.inner_mut() = Some(establish_connection(url, keep_alive).await?);
         Ok(item)
     }
 
-    /// Update global connection limit.
     pub(crate) const fn update_global_limit(&mut self, new_limit: usize) {
         self.global_limit = new_limit;
     }

@@ -21,10 +21,9 @@ const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
 static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
-/// Body type used for `FastCGI` requests.
 pub type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
 
-/// Connection pool item containing the HTTP client.
+/// Pooled `FastCGI` connection, keyed by backend URL.
 pub type ConnpoolItem = connpool::Item<String, SendRequest<ProxyBody>>;
 
 pub struct FcgiModuleLoader {

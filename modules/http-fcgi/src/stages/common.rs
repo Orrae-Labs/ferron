@@ -26,11 +26,8 @@ const REQUEST_UNIT: &str = "{request}";
 
 /// Where and how to reach the `FastCGI` backend.
 pub(super) struct Backend<'a> {
-    /// Backend URL as configured.
     pub(super) url: &'a str,
-    /// Whether the connection goes back to the pool after the response.
     pub(super) keepalive: bool,
-    /// Per-backend connection pool limit.
     pub(super) local_limit: Option<usize>,
     /// Script path recorded as `ferron.fcgi.script_filename` on success (file mode only).
     pub(super) script_filename: Option<String>,
@@ -149,7 +146,6 @@ pub(super) async fn execute(
         return Ok(false);
     };
 
-    // FastCGI response
     let status_code = response.status().as_u16();
     http.res = Some(HttpResponse::Custom(response));
 
@@ -209,10 +205,10 @@ async fn send_request(
         ) => return Err(PipelineError::custom(err.to_string())),
     };
 
-    let conn = conn_item.inner().as_ref().ok_or_else(|| {
-        // This would be a rare edge case (see `client.rs`)...
-        PipelineError::custom("FastCGI connection is not available")
-    })?;
+    let conn = conn_item
+        .inner()
+        .as_ref()
+        .ok_or_else(|| PipelineError::custom("FastCGI connection is not available"))?;
     let (response, stderr) = conn
         .send_request(request, env_builder)
         .await

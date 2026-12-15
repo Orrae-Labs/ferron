@@ -35,10 +35,7 @@ impl FcgiPassStage {
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
         if let Mode::Scripts { extensions } = &config.mode {
-            // Not pass
-
             if ctx.configuration.get_entry("index", false).is_none() {
-                // Inject default index extensions
                 let index_files = default_index_files(extensions);
                 if !index_files.is_empty() {
                     let mut directives = FxHashMap::default();
@@ -68,18 +65,14 @@ impl FcgiPassStage {
         }
 
         let Some(mut request) = ctx.req.take() else {
-            // Request struct not found
             return Ok(true);
         };
-
-        // -- set environment variables --
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
         request
             .headers_mut()
             .remove(http::header::HeaderName::from_static("proxy"));
 
-        // Inject trace context into the request environment
         if let Some(tc) = ctx.get::<ferron_http::trace_context::TraceContextKey>() {
             ferron_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
@@ -90,7 +83,6 @@ impl FcgiPassStage {
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, ctx, config.environment);
 
-        // -- execute FastCGI --
         let backend = Backend {
             url: &config.backend_server,
             keepalive: config.keepalive,

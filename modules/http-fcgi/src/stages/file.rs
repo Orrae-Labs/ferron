@@ -31,7 +31,6 @@ impl FcgiFileStage {
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
         let Mode::Scripts { extensions } = &config.mode else {
-            // Pass
             return Ok(true);
         };
 
@@ -41,23 +40,18 @@ impl FcgiFileStage {
             .and_then(|e| e.to_str())
             .is_some_and(|e| extensions.contains(&format!(".{}", e.to_lowercase())))
         {
-            // FastCGI not applicable for this file extension
             return Ok(true);
         }
 
         let Some(mut request) = ctx.http.req.take() else {
-            // Request struct not found
             return Ok(true);
         };
-
-        // -- set environment variables --
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
         request
             .headers_mut()
             .remove(http::header::HeaderName::from_static("proxy"));
 
-        // Inject trace context into the request environment
         if let Some(tc) = ctx
             .http
             .get::<ferron_http::trace_context::TraceContextKey>()
@@ -74,7 +68,6 @@ impl FcgiFileStage {
 
         let script_filename = ctx.file_path.to_string_lossy().into_owned();
 
-        // Canonicalize the file path and root if they are relative paths.
         let file_path = absolute_path(&ctx.file_path).await;
         let file_root = absolute_path(&ctx.file_root).await;
 
@@ -91,7 +84,6 @@ impl FcgiFileStage {
             .request_uri(original_request_uri);
         let env_builder = finish_environment(env_builder, &ctx.http, config.environment);
 
-        // -- execute FastCGI --
         let backend = Backend {
             url: &config.backend_server,
             keepalive: config.keepalive,

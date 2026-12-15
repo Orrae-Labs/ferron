@@ -3,15 +3,6 @@ use std::collections::{HashMap, HashSet};
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
 use ferron_http::HttpContext;
 
-/*
-  fcgi {
-    backend "tcp://127.0.0.1:4000/"
-    environment "A" "B"
-    pass true
-    keepalive false
-  }
-*/
-
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
