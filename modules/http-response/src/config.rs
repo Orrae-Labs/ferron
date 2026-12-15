@@ -18,7 +18,6 @@ use crate::ResponseEngine;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct StatusRule {
-    /// The HTTP status code to return.
     pub status_code: u16,
     /// Optional operator-chosen identifier, surfaced as `ferron.rule_id`.
     /// Must be a plain (non-interpolated) string so metric labels stay bounded.
@@ -29,7 +28,6 @@ pub(crate) struct StatusRule {
     pub regex: Option<Arc<Regex>>,
     /// Optional redirect destination for 3xx responses.
     pub location: Option<String>,
-    /// Optional response body.
     pub body: Option<String>,
 }
 
@@ -40,7 +38,6 @@ pub(crate) struct StatusRule {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct AbortConfig {
-    /// Whether to abort the connection without sending a response.
     pub abort: bool,
 }
 
@@ -50,9 +47,7 @@ pub(crate) struct AbortConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct IpAccessConfig {
-    /// IPs/CIDRs that are always denied.
     pub block_list: Vec<IpCidr>,
-    /// IPs/CIDRs that are always allowed (bypasses block list).
     pub allow_list: Vec<IpCidr>,
 }
 
@@ -70,21 +65,13 @@ impl IpAccessConfig {
         }
     }
 
-    /// Check if an IP is blocked. Returns `true` if the IP should be denied.
-    ///
-    /// Logic:
-    /// - If `allow_list` is non-empty and the IP is not in it, block.
-    /// - If `block_list` is non-empty and the IP is in it, block.
-    /// - Otherwise, allow.
     pub(crate) fn is_blocked(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
 
-        // If an allowlist exists and the IP isn't in it, block
         if !self.allow_list.is_empty() && !self.allow_list.iter().any(|cidr| cidr.contains(&ip)) {
             return true;
         }
 
-        // If the IP is explicitly blocked, deny
         if self.block_list.iter().any(|cidr| cidr.contains(&ip)) {
             return true;
         }
@@ -186,7 +173,7 @@ fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
 fn parse_ip_access_config(config: &LayeredConfiguration) -> IpAccessConfig {
     let mut ip_access = IpAccessConfig::new();
 
-    // Parse `block` directives, which can can have multiple values on a single directive
+    // Parse `block` directives, which can have multiple values on a single directive
     // e.g. `block "10.0.0.0/8" "192.168.1.100"`
     let block_entries = config.get_entries("block", false);
     for entry in &block_entries {
@@ -218,7 +205,6 @@ fn parse_status_rules(
     let status_entries = config.get_entries("status", true);
 
     for entry in &status_entries {
-        // The status code is the first argument
         let Some(status_code) = entry
             .args
             .first()
@@ -261,26 +247,22 @@ fn parse_status_rules(
             });
 
             if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {
-                // Cached regex
                 match engine.compiled_regexes.get(regex_str) {
                     Some(re) => {
                         regex = Some(re.clone());
                     }
-                    _ => {
-                        match Regex::new(regex_str) {
-                            Ok(re) => {
-                                let re = Arc::new(re);
-                                engine
-                                    .compiled_regexes
-                                    .insert(regex_str.to_string(), re.clone());
-                                regex = Some(re);
-                            }
-                            Err(_) => {
-                                // Skip rules with invalid regex
-                                continue;
-                            }
+                    _ => match Regex::new(regex_str) {
+                        Ok(re) => {
+                            let re = Arc::new(re);
+                            engine
+                                .compiled_regexes
+                                .insert(regex_str.to_string(), re.clone());
+                            regex = Some(re);
                         }
-                    }
+                        Err(_) => {
+                            continue;
+                        }
+                    },
                 }
             }
         }
@@ -303,7 +285,6 @@ fn parse_early_hints_config(config: &LayeredConfiguration) -> EarlyHintsConfig {
     let early_hints_entries = config.get_entries("early_hints", true);
 
     for entry in &early_hints_entries {
-        // Collect `link` directives from child block
         if let Some(children) = &entry.children
             && let Some(link_entries) = children.directives.get("link")
         {

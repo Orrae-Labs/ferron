@@ -95,6 +95,8 @@ fn register_access_directives(registry: &mut ferron_core::directives::DirectiveR
                 },
                 DirectiveSubblock::default(),
             )
+            // FIXME: the description says `allow` bypasses block rules, but an address in both lists
+            // is denied (block wins), as IpAccessConfig::is_blocked and the docs say.
             .register(
                 Directive {
                     name: "allow",

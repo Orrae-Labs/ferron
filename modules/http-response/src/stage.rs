@@ -181,8 +181,7 @@ impl HttpResponseStage {
     /// to the status code plus the 1-based position of the rule among the
     /// evaluated `status` directives. The fallback deliberately avoids request
     /// data (matched paths can vary per request), so metric labels stay
-    /// bounded. The previous behavior duplicated the status code, making
-    /// same-code rules indistinguishable.
+    /// bounded.
     fn rule_id(rule: &StatusRule, rule_index: usize) -> String {
         if let Some(name) = rule.name.as_deref().filter(|name| !name.is_empty()) {
             return name.to_string();
@@ -190,13 +189,10 @@ impl HttpResponseStage {
         format!("status-{}-rule-{}", rule.status_code, rule_index + 1)
     }
 
-    /// Check whether a status rule matches the given request path.
-    /// Returns matched text
+    /// Returns the part of `path` the rule matched, or `None` when it does not match.
     fn rule_matches<'a>(rule: &StatusRule, path: &'a str) -> Option<&'a str> {
         match (&rule.url, &rule.regex) {
-            // Neither url nor regex: match everything
             (None, None) => Some(path),
-            // Only url: exact match
             (Some(url), None) => {
                 if url == path {
                     Some(path)
@@ -204,9 +200,7 @@ impl HttpResponseStage {
                     None
                 }
             }
-            // Only regex: regex match
             (None, Some(regex)) => regex.find(path).map(|m| m.as_str()),
-            // Both url and regex: both must match
             (Some(url), Some(regex)) => {
                 if url == path {
                     regex.find(path).map(|m| m.as_str())
@@ -217,7 +211,6 @@ impl HttpResponseStage {
         }
     }
 
-    /// Build an `HttpResponse` from a matched status rule.
     fn build_response(
         rule: &StatusRule,
         request_path: &str,
@@ -225,7 +218,6 @@ impl HttpResponseStage {
         let status_code = StatusCode::from_u16(rule.status_code)
             .map_err(|e| PipelineError::custom(e.to_string()))?;
 
-        // Handle redirects (3xx with location)
         if (300..400).contains(&rule.status_code)
             && let Some(location) = &rule.location
         {
@@ -273,7 +265,6 @@ impl HttpResponseStage {
             return Ok(HttpResponse::Custom(response));
         }
 
-        // Non-redirect or redirect without location: return status + optional body
         if let Some(body) = &rule.body {
             let body_bytes = Bytes::from(body.clone());
             let content_length = body_bytes.len();
@@ -346,7 +337,7 @@ impl Stage<HttpContext> for HttpResponseStage {
 ///
 /// This stage evaluates the `early_hints` directive and sends a 103 Early Hints
 /// response with the configured `Link` headers before the final response is ready.
-/// The stage never short-circuits the pipelin it always returns `Ok(true)`.
+/// The stage never short-circuits the pipeline: it always returns `Ok(true)`.
 pub struct EarlyHintsStage {
     engine: Arc<ResponseEngine>,
 }
@@ -577,6 +568,46 @@ mod tests {
         let result = stage.run(&mut ctx).await.unwrap();
         assert!(result, "allowed IP should continue the pipeline");
         assert!(ctx.res.is_none());
+    }
+
+    // Requirement (docs/configuration/routing/response.md): an address that matches both an
+    // `allow` and a `block` entry is denied; an address that matches only `allow` is admitted.
+    #[tokio::test]
+    async fn address_in_allow_and_block_is_denied() {
+        let stage = HttpResponseStage::new(Arc::new(ResponseEngine::new()));
+
+        let mut directives = FxHashMap::default();
+        directives.insert(
+            "allow".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![make_value_string("192.168.1.0/24")],
+                children: None,
+                span: None,
+            }],
+        );
+        directives.insert(
+            "block".to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: vec![make_value_string("192.168.1.100")],
+                children: None,
+                span: None,
+            }],
+        );
+
+        let mut blocked_ctx = make_test_context_with_request("/");
+        blocked_ctx.remote_address = Some("192.168.1.100:12345".parse().unwrap());
+        blocked_ctx.configuration = make_config_with_layer(directives.clone());
+        assert!(!stage.run(&mut blocked_ctx).await.unwrap());
+        assert!(matches!(
+            blocked_ctx.res,
+            Some(HttpResponse::BuiltinError(403, None))
+        ));
+
+        let mut allowed_ctx = make_test_context_with_request("/");
+        allowed_ctx.remote_address = Some("192.168.1.50:12345".parse().unwrap());
+        allowed_ctx.configuration = make_config_with_layer(directives);
+        assert!(stage.run(&mut allowed_ctx).await.unwrap());
+        assert!(allowed_ctx.res.is_none());
     }
 
     #[tokio::test]
