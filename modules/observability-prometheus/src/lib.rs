@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use ferron_core::cast::{f64_to_i64_saturating, f64_to_u64_saturating, u64_to_f64};
 use ferron_core::config::ServerConfigurationBlock;
@@ -18,10 +18,10 @@ use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::{Registry, RegistryBuilder};
 use ferron_core::shutdown::RELOAD_TOKEN;
-use ferron_core::{config_validator_scoped_key, Module};
+use ferron_core::{Module, config_validator_scoped_key};
 use ferron_observability::baggage::{self, BaggageKeyPromotion, DistinctValueTracker, SignalSet};
 use ferron_observability::module::{
-    config_uses_provider, try_send_event, ConfiguredEvent, InitAccessEvent, SharedEventChannel,
+    ConfiguredEvent, InitAccessEvent, SharedEventChannel, config_uses_provider, try_send_event,
 };
 use ferron_observability::{
     Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,

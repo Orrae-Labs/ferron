@@ -11,8 +11,8 @@ use prometheus_client::metrics::histogram::Histogram;
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
-use crate::mutex::ListenerMutexGuard;
 use crate::PrometheusBackendConfig;
+use crate::mutex::ListenerMutexGuard;
 
 /// First wait after a failed `accept`; doubles on each further failure.
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
