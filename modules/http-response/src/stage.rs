@@ -4,6 +4,7 @@
 //! to short-circuit requests before content handling.
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, StatusRule};
@@ -71,7 +72,7 @@ impl HttpResponseStage {
         Self { engine }
     }
 
-    fn evaluate_abort(ctx: &mut HttpContext) -> bool {
+    fn evaluate_abort(ctx: &mut HttpContext) -> ControlFlow<()> {
         if AbortConfig::from_config(&ctx.configuration).abort {
             ctx.res = Some(HttpResponse::Abort);
             ctx.events.emit(Event::Metric(MetricEvent {
@@ -91,14 +92,14 @@ impl HttpResponseStage {
                 "ferron.response.action".into(),
                 CustomAccessLogField::String("abort".into()),
             );
-            return false;
+            return ControlFlow::Break(());
         }
-        true
+        ControlFlow::Continue(())
     }
 
-    fn evaluate_ip_access(ctx: &mut HttpContext) -> bool {
+    fn evaluate_ip_access(ctx: &mut HttpContext) -> ControlFlow<()> {
         let Some(remote) = ctx.remote_address else {
-            return true;
+            return ControlFlow::Continue(());
         };
         if IpAccessConfig::from_config(&ctx.configuration).is_blocked(remote.ip()) {
             ctx.res = Some(HttpResponse::BuiltinError(403, None));
@@ -123,15 +124,18 @@ impl HttpResponseStage {
                 "ferron.response.action".into(),
                 CustomAccessLogField::String("block".into()),
             );
-            return false;
+            return ControlFlow::Break(());
         }
-        true
+        ControlFlow::Continue(())
     }
 
-    fn evaluate_status_rules(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+    fn evaluate_status_rules(
+        &self,
+        ctx: &mut HttpContext,
+    ) -> Result<ControlFlow<()>, PipelineError> {
         let status_rules = StatusRule::parse_all(ctx, &self.engine);
         if status_rules.is_empty() {
-            return Ok(true);
+            return Ok(ControlFlow::Continue(()));
         }
 
         let request_path = match &ctx.routing_uri {
@@ -178,10 +182,10 @@ impl HttpResponseStage {
                 CustomAccessLogField::String("status".into()),
             );
 
-            return Ok(false);
+            return Ok(ControlFlow::Break(()));
         }
 
-        Ok(true)
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Stable identifier for a matched status rule, surfaced as `ferron.rule_id`.
@@ -326,19 +330,9 @@ impl Stage<HttpContext> for HttpResponseStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        if !Self::evaluate_abort(ctx) {
-            return Ok(false);
-        }
-
-        if !Self::evaluate_ip_access(ctx) {
-            return Ok(false);
-        }
-
-        if !self.evaluate_status_rules(ctx)? {
-            return Ok(false);
-        }
-
-        Ok(true)
+        Ok(Self::evaluate_abort(ctx).is_continue()
+            && Self::evaluate_ip_access(ctx).is_continue()
+            && self.evaluate_status_rules(ctx)?.is_continue())
     }
 }
 
