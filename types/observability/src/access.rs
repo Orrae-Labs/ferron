@@ -1,5 +1,36 @@
 use std::collections::BTreeMap;
 
+/// Prefix of the access log field names that carry request headers.
+pub const REQUEST_HEADER_FIELD_PREFIX: &str = "header_";
+/// Prefix of the access log field names that carry response headers.
+pub const RESPONSE_HEADER_FIELD_PREFIX: &str = "res_header_";
+
+/// Access log field name for request header `name`:
+/// [`REQUEST_HEADER_FIELD_PREFIX`], then `name` in ASCII lowercase with
+/// `-` replaced by `_`.
+#[must_use]
+pub fn request_header_field(name: &str) -> String {
+    header_field(REQUEST_HEADER_FIELD_PREFIX, name)
+}
+
+/// Access log field name for response header `name`:
+/// [`RESPONSE_HEADER_FIELD_PREFIX`], then `name` in ASCII lowercase with
+/// `-` replaced by `_`.
+#[must_use]
+pub fn response_header_field(name: &str) -> String {
+    header_field(RESPONSE_HEADER_FIELD_PREFIX, name)
+}
+
+fn header_field(prefix: &str, name: &str) -> String {
+    let mut field = String::with_capacity(prefix.len() + name.len());
+    field.push_str(prefix);
+    field.extend(name.chars().map(|c| match c {
+        '-' => '_',
+        other => other.to_ascii_lowercase(),
+    }));
+    field
+}
+
 /// A structured access log event.
 ///
 /// Implement this trait to provide protocol-specific access log fields
@@ -45,4 +76,19 @@ pub trait AccessVisitor {
     fn field_f64(&mut self, name: &str, value: f64);
     /// Record a boolean field.
     fn field_bool(&mut self, name: &str, value: bool);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_field_names_are_lowercase_with_underscores() {
+        assert_eq!(request_header_field("User-Agent"), "header_user_agent");
+        assert_eq!(request_header_field("referer"), "header_referer");
+        assert_eq!(
+            response_header_field("X-Request-ID"),
+            "res_header_x_request_id"
+        );
+    }
 }

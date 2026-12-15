@@ -322,10 +322,7 @@ impl AccessEvent for HttpAccessLog {
                 // Don't add sensitive HTTP headers to protect the clients.
                 continue;
             }
-            visitor.field_string(
-                &format!("header_{}", name.to_ascii_lowercase().replace('-', "_")),
-                value,
-            );
+            visitor.field_string(&ferron_observability::request_header_field(name), value);
         }
         for (name, value) in &self.response_headers {
             if SENSITIVE_FIELDS_REDACTED
@@ -335,10 +332,7 @@ impl AccessEvent for HttpAccessLog {
                 // Don't add sensitive HTTP headers to protect the clients.
                 continue;
             }
-            visitor.field_string(
-                &format!("res_header_{}", name.to_ascii_lowercase().replace('-', "_")),
-                value,
-            );
+            visitor.field_string(&ferron_observability::response_header_field(name), value);
         }
         // Optionally include trace identifiers when available
         if let Some(trace_context) = &self.trace_context

@@ -11,6 +11,7 @@ use ferron_core::providers::Provider;
 use ferron_core::{config_validator_scoped_key, validate_directive};
 use ferron_observability::{
     AccessVisitor, ApplicationLogFormatterContext, LogFormatterContext, LogLevel,
+    request_header_field, response_header_field,
 };
 
 // Default Enhanced Combined Log Format pattern
@@ -20,9 +21,9 @@ const DEFAULT_ECLF_PATTERN: &str = "%client_ip - %auth_user [%t] \"%method %path
 enum FormatToken {
     /// %`field_name` - Access log field
     Field(String),
-    /// %{Header-Name}i - Request header
+    /// %{Header-Name}i - Request header, held as its access log field name
     Header(String),
-    /// %{Header-Name}o - Response header
+    /// %{Header-Name}o - Response header, held as its access log field name
     ResponseHeader(String),
     /// %{format}t or %t - Timestamp
     Timestamp(Option<String>),
@@ -104,11 +105,11 @@ impl FormatPattern {
         match chars.peek() {
             Some(&'i') => {
                 chars.next();
-                tokens.push(FormatToken::Header(inner));
+                tokens.push(FormatToken::Header(request_header_field(&inner)));
             }
             Some(&'o') => {
                 chars.next();
-                tokens.push(FormatToken::ResponseHeader(inner));
+                tokens.push(FormatToken::ResponseHeader(response_header_field(&inner)));
             }
             Some(&'t') => {
                 chars.next();
@@ -149,23 +150,11 @@ impl FormatPattern {
 
         for token in &self.tokens {
             match token {
-                FormatToken::Field(name) => {
+                FormatToken::Field(field)
+                | FormatToken::Header(field)
+                | FormatToken::ResponseHeader(field) => {
                     let value = fields
-                        .get(name.as_str())
-                        .map_or("-", std::string::String::as_str);
-                    output.push_str(value);
-                }
-                FormatToken::ResponseHeader(name) => {
-                    let key = format!("res_header_{}", name.to_ascii_lowercase().replace('-', "_"));
-                    let value = fields
-                        .get(key.as_str())
-                        .map_or("-", std::string::String::as_str);
-                    output.push_str(value);
-                }
-                FormatToken::Header(name) => {
-                    let key = format!("header_{}", name.to_ascii_lowercase().replace('-', "_"));
-                    let value = fields
-                        .get(key.as_str())
+                        .get(field.as_str())
                         .map_or("-", std::string::String::as_str);
                     output.push_str(value);
                 }
@@ -471,7 +460,7 @@ mod tests {
                 FormatToken::Literal(" - ".to_string()),
                 FormatToken::Field("method".to_string()),
                 FormatToken::Literal(" \"".to_string()),
-                FormatToken::Header("User-Agent".to_string()),
+                FormatToken::Header("header_user_agent".to_string()),
                 FormatToken::Literal("\"".to_string()),
             ]
         );
@@ -489,7 +478,7 @@ mod tests {
         let has_referer = pattern
             .tokens
             .iter()
-            .any(|t| matches!(t, FormatToken::Header(h) if h == "Referer"));
+            .any(|t| matches!(t, FormatToken::Header(h) if h == "header_referer"));
         let has_timestamp = pattern
             .tokens
             .iter()

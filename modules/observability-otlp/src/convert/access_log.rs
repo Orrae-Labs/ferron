@@ -183,9 +183,13 @@ impl AccessVisitor for OtelAccessAttributeVisitor {
                 self.push(f, any_string(value));
             }
             _ => {
-                if let Some(header) = name.strip_prefix("header_") {
+                if let Some(header) =
+                    name.strip_prefix(ferron_observability::REQUEST_HEADER_FIELD_PREFIX)
+                {
                     self.push(format!("http.request.header.{header}"), any_string(value));
-                } else if let Some(header) = name.strip_prefix("res_header_") {
+                } else if let Some(header) =
+                    name.strip_prefix(ferron_observability::RESPONSE_HEADER_FIELD_PREFIX)
+                {
                     self.push(format!("http.response.header.{header}"), any_string(value));
                 } else {
                     self.push(format!("ferron.custom.{name}"), any_string(value));
