@@ -31,7 +31,6 @@ ferron-observability-otlp = { path = "../modules/observability-otlp", features =
 serde_json = "1"
 prost = "0.14.4"
 http-body-util = "0.1"
-futures-executor = "0.3.32"
 
 [[bin]]
 name = "fuzz_http_pipeline"

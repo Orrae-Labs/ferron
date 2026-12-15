@@ -1603,7 +1603,6 @@ dependencies = [
  "ferron-core",
  "ferron-http",
  "ferron-observability",
- "futures-executor",
  "http",
  "http-body-util",
  "parking_lot",

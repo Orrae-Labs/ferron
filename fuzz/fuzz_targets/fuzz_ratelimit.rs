@@ -48,7 +48,7 @@ fuzz_target!(|data: &[u8]| {
                     let key = &keys[key_idx];
                     if let Some(bucket) = registry.get_or_create(key) {
                         attempts[key_idx].fetch_add(1, Ordering::SeqCst);
-                        if futures_executor::block_on(bucket.try_consume(1)) {
+                        if bucket.try_consume(1) {
                             successes[key_idx].fetch_add(1, Ordering::SeqCst);
                         }
                     }

@@ -567,7 +567,6 @@ dependencies = [
  "ferron-http-server",
  "ferron-observability",
  "ferron-observability-otlp",
- "futures-executor",
  "http",
  "http-body-util",
  "httparse",

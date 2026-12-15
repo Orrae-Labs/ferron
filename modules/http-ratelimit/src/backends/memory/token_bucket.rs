@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ferron_core::cast::u64_to_f64;
+use parking_lot::Mutex;
 
 /// A single token bucket (not thread-safe).
 ///
@@ -92,11 +93,10 @@ impl TokenBucket {
     }
 }
 
-/// Thread-safe token bucket using `parking_lot::RwLock`.
+/// Token bucket shared between clones behind a `parking_lot::Mutex`.
 ///
-/// Wraps a `TokenBucket` in an `Arc<RwLock>` for cheap cloning and concurrent access.
-/// Per-key rate limiting naturally shards contention across buckets,
-/// so rw-lock overhead is minimal in practice.
+/// Per-key rate limiting shards contention across buckets, so the lock is
+/// rarely contended.
 #[derive(Clone)]
 #[cfg_attr(
     not(feature = "fuzz"),
@@ -106,24 +106,21 @@ impl TokenBucket {
     )
 )]
 pub struct ConcurrentTokenBucket {
-    inner: Arc<tokio::sync::RwLock<TokenBucket>>,
+    inner: Arc<Mutex<TokenBucket>>,
 }
 
 impl ConcurrentTokenBucket {
-    /// Create a new thread-safe token bucket.
     #[inline]
     #[must_use]
     pub(super) fn new(capacity: u64, refill_rate: f64) -> Self {
         Self {
-            inner: Arc::new(tokio::sync::RwLock::new(TokenBucket::new(
-                capacity,
-                refill_rate,
-            ))),
+            inner: Arc::new(Mutex::new(TokenBucket::new(capacity, refill_rate))),
         }
     }
 
     /// Attempt to consume `n` tokens. Returns `true` on success.
     #[inline]
+    #[cfg(any(test, feature = "fuzz"))]
     #[cfg_attr(
         not(feature = "fuzz"),
         expect(
@@ -131,8 +128,19 @@ impl ConcurrentTokenBucket {
             reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
         )
     )]
-    pub async fn try_consume(&self, n: u64) -> bool {
-        self.inner.write().await.try_consume(n)
+    pub fn try_consume(&self, n: u64) -> bool {
+        self.inner.lock().try_consume(n)
+    }
+
+    /// Consumes `n` tokens, or returns the seconds until `n` tokens are available.
+    #[inline]
+    pub(super) fn try_consume_or_wait_time(&self, n: u64) -> Result<(), f64> {
+        let mut bucket = self.inner.lock();
+        if bucket.try_consume(n) {
+            Ok(())
+        } else {
+            Err(bucket.time_until_available(n))
+        }
     }
 
     /// Consume `n` tokens, blocking until available. Return `true` if throttled.
@@ -144,11 +152,10 @@ impl ConcurrentTokenBucket {
     pub(super) async fn consume(&self, n: u64) -> bool {
         let mut throttled = false;
         loop {
-            if self.try_consume(n).await {
+            let Err(wait_time) = self.try_consume_or_wait_time(n) else {
                 return throttled;
-            }
+            };
             throttled = true;
-            let wait_time = self.time_until_available(n).await;
             if wait_time > 0.0 && wait_time.is_finite() {
                 sleep_for_throttle(std::time::Duration::from_secs_f64(wait_time)).await;
             } else if !wait_time.is_finite() {
@@ -156,12 +163,6 @@ impl ConcurrentTokenBucket {
                 return throttled;
             }
         }
-    }
-
-    /// Estimate seconds until `n` tokens are available.
-    #[inline]
-    pub(super) async fn time_until_available(&self, n: u64) -> f64 {
-        self.inner.read().await.time_until_available(n)
     }
 }
 
@@ -246,9 +247,7 @@ mod tests {
 
         for _ in 0..10 {
             let b = bucket.clone();
-            handles.push(thread::spawn(move || {
-                futures_executor::block_on(b.try_consume(1))
-            }));
+            handles.push(thread::spawn(move || b.try_consume(1)));
         }
 
         let successes: usize = handles

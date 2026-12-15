@@ -270,7 +270,7 @@ impl RateLimitEngine {
 
         // Attempt to consume one token, mapping backend errors.
         let consumed = match &*backend {
-            RateLimitBackendKind::Memory(memory) => memory.try_consume(request.lookup_key).await,
+            RateLimitBackendKind::Memory(memory) => memory.try_consume(request.lookup_key),
             RateLimitBackendKind::Redis(redis) => {
                 redis
                     .try_consume(

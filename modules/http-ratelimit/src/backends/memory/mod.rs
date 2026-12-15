@@ -38,22 +38,20 @@ impl MemoryBackend {
         }
     }
 
-    pub(crate) async fn try_consume(&self, key: &str) -> Result<RateLimitDecision, BackendError> {
+    pub(crate) fn try_consume(&self, key: &str) -> Result<RateLimitDecision, BackendError> {
         let Some(bucket) = self.registry.get_or_create(key) else {
             return Err(BackendError::AtCapacity);
         };
-        if bucket.try_consume(1).await {
-            Ok(RateLimitDecision {
+        Ok(match bucket.try_consume_or_wait_time(1) {
+            Ok(()) => RateLimitDecision {
                 allowed: true,
                 retry_after_secs: 0.0,
-            })
-        } else {
-            let retry_after_secs = bucket.time_until_available(1).await;
-            Ok(RateLimitDecision {
+            },
+            Err(retry_after_secs) => RateLimitDecision {
                 allowed: false,
                 retry_after_secs,
-            })
-        }
+            },
+        })
     }
 
     /// Sleep until a token is likely available, then retry once.
