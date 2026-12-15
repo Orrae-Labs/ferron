@@ -197,7 +197,6 @@ impl Stage<HttpContext> for RewriteStage {
         config.is_some_and(|c| c.has_directive("rewrite"))
     }
 
-    #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         let rules = parse_rewrite_config(&ctx.configuration, &self.engine);
         if rules.is_empty() {
