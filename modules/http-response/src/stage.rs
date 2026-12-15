@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::config::{ResponseConfig, StatusRule};
+use crate::config::{AbortConfig, EarlyHintsConfig, IpAccessConfig, StatusRule};
 use bytes::Bytes;
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage};
@@ -56,9 +56,8 @@ impl HttpResponseStage {
         Self { engine }
     }
 
-    fn evaluate_abort(&self, ctx: &mut HttpContext) -> bool {
-        let config = ResponseConfig::from_config(&ctx.configuration, &self.engine);
-        if config.abort.abort {
+    fn evaluate_abort(ctx: &mut HttpContext) -> bool {
+        if AbortConfig::from_config(&ctx.configuration).abort {
             ctx.res = Some(HttpResponse::Abort);
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.response.aborted",
@@ -82,12 +81,11 @@ impl HttpResponseStage {
         true
     }
 
-    fn evaluate_ip_access(&self, ctx: &mut HttpContext) -> bool {
-        let config = ResponseConfig::from_config(&ctx.configuration, &self.engine);
+    fn evaluate_ip_access(ctx: &mut HttpContext) -> bool {
         let Some(remote) = ctx.remote_address else {
             return true;
         };
-        if config.ip_access.is_blocked(remote.ip()) {
+        if IpAccessConfig::from_config(&ctx.configuration).is_blocked(remote.ip()) {
             ctx.res = Some(HttpResponse::BuiltinError(403, None));
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.response.ip_blocked",
@@ -116,8 +114,8 @@ impl HttpResponseStage {
     }
 
     fn evaluate_status_rules(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let config = ResponseConfig::from_http_context(ctx, &self.engine);
-        if config.status_rules.is_empty() {
+        let status_rules = StatusRule::parse_all(ctx, &self.engine);
+        if status_rules.is_empty() {
             return Ok(true);
         }
 
@@ -129,7 +127,7 @@ impl HttpResponseStage {
                 .map_or_default(|req| req.uri().path().to_string()),
         };
 
-        for (rule_index, rule) in config.status_rules.iter().enumerate() {
+        for (rule_index, rule) in status_rules.iter().enumerate() {
             let Some(path_match) = Self::rule_matches(rule, &request_path) else {
                 continue;
             };
@@ -317,11 +315,11 @@ impl Stage<HttpContext> for HttpResponseStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        if !self.evaluate_abort(ctx) {
+        if !Self::evaluate_abort(ctx) {
             return Ok(false);
         }
 
-        if !self.evaluate_ip_access(ctx) {
+        if !Self::evaluate_ip_access(ctx) {
             return Ok(false);
         }
 
@@ -338,16 +336,7 @@ impl Stage<HttpContext> for HttpResponseStage {
 /// This stage evaluates the `early_hints` directive and sends a 103 Early Hints
 /// response with the configured `Link` headers before the final response is ready.
 /// The stage never short-circuits the pipeline: it always returns `Ok(true)`.
-pub struct EarlyHintsStage {
-    engine: Arc<ResponseEngine>,
-}
-
-impl EarlyHintsStage {
-    #[must_use]
-    pub const fn new(engine: Arc<ResponseEngine>) -> Self {
-        Self { engine }
-    }
-}
+pub struct EarlyHintsStage;
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for EarlyHintsStage {
@@ -371,13 +360,13 @@ impl Stage<HttpContext> for EarlyHintsStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        let config = crate::config::ResponseConfig::from_config(&ctx.configuration, &self.engine);
-        if config.early_hints.links.is_empty() {
+        let early_hints = EarlyHintsConfig::from_config(&ctx.configuration);
+        if early_hints.links.is_empty() {
             return Ok(true);
         }
 
         let mut headers = HeaderMap::new();
-        for link in &config.early_hints.links {
+        for link in &early_hints.links {
             if let Ok(value) = HeaderValue::from_str(link) {
                 headers.append(http::header::LINK, value);
             }
@@ -824,9 +813,11 @@ mod tests {
             }],
         );
 
-        let config = ResponseConfig::from_config(&make_config_with_layer(directives), &engine);
-        assert_eq!(config.status_rules.len(), 1);
-        assert_eq!(config.status_rules[0].name.as_deref(), Some("gone"));
+        let mut ctx = make_test_context_with_request("/");
+        ctx.configuration = make_config_with_layer(directives);
+        let status_rules = StatusRule::parse_all(&ctx, &engine);
+        assert_eq!(status_rules.len(), 1);
+        assert_eq!(status_rules[0].name.as_deref(), Some("gone"));
     }
 
     #[test]

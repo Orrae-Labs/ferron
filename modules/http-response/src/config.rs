@@ -1,6 +1,5 @@
 //! Configuration parsing for `status`, `abort`, `block`, and `allow` directives.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -102,63 +101,21 @@ impl EarlyHintsConfig {
     }
 }
 
-/// Parsed configuration for the http-response module.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) struct ResponseConfig {
-    pub abort: AbortConfig,
-    pub ip_access: IpAccessConfig,
-    pub status_rules: Vec<StatusRule>,
-    pub early_hints: EarlyHintsConfig,
-}
-
-impl ResponseConfig {
-    /// Parse all http-response directives from the layered configuration.
-    pub(crate) fn from_config(config: &LayeredConfiguration, engine: &ResponseEngine) -> Self {
-        let abort = parse_abort_config(config);
-        let ip_access = parse_ip_access_config(config);
-        let status_rules = parse_status_rules(config, None, engine);
-        let early_hints = parse_early_hints_config(config);
-
-        Self {
-            abort,
-            ip_access,
-            status_rules,
-            early_hints,
+impl AbortConfig {
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
+        let abort_directive = config.get_entries("abort", true);
+        for entry in &abort_directive {
+            if entry.get_flag() {
+                return Self { abort: true };
+            }
+            if let Some(children) = &entry.children
+                && children.get_flag("abort")
+            {
+                return Self { abort: true };
+            }
         }
+        Self::default()
     }
-
-    pub(crate) fn from_http_context(ctx: &HttpContext, engine: &ResponseEngine) -> Self {
-        let config = &ctx.configuration;
-        let abort = parse_abort_config(config);
-        let ip_access = parse_ip_access_config(config);
-        let status_rules = parse_status_rules(config, Some(ctx), engine);
-        let early_hints = parse_early_hints_config(config);
-
-        Self {
-            abort,
-            ip_access,
-            status_rules,
-            early_hints,
-        }
-    }
-}
-
-fn parse_abort_config(config: &LayeredConfiguration) -> AbortConfig {
-    let abort_directive = config.get_entries("abort", true);
-    for entry in &abort_directive {
-        if entry.get_flag() {
-            return AbortConfig { abort: true };
-        }
-        if let Some(children) = &entry.children
-            && children.get_flag("abort")
-        {
-            return AbortConfig { abort: true };
-        }
-    }
-    AbortConfig::default()
 }
 
 fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
@@ -170,133 +127,126 @@ fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
     None
 }
 
-fn parse_ip_access_config(config: &LayeredConfiguration) -> IpAccessConfig {
-    let mut ip_access = IpAccessConfig::new();
+impl IpAccessConfig {
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
+        let mut ip_access = Self::new();
 
-    // Parse `block` directives, which can have multiple values on a single directive
-    // e.g. `block "10.0.0.0/8" "192.168.1.100"`
-    let block_entries = config.get_entries("block", false);
-    for entry in &block_entries {
-        for arg in &entry.args {
-            if let Some(cidr) = parse_ip_from_value(arg) {
-                ip_access.block_list.push(cidr);
-            }
-        }
-    }
-
-    let allow_entries = config.get_entries("allow", false);
-    for entry in &allow_entries {
-        for arg in &entry.args {
-            if let Some(cidr) = parse_ip_from_value(arg) {
-                ip_access.allow_list.push(cidr);
-            }
-        }
-    }
-
-    ip_access
-}
-
-fn parse_status_rules(
-    config: &LayeredConfiguration,
-    ctx: Option<&HttpContext>,
-    engine: &ResponseEngine,
-) -> Vec<StatusRule> {
-    let mut rules = Vec::new();
-    let status_entries = config.get_entries("status", true);
-
-    for entry in &status_entries {
-        let Some(status_code) = entry
-            .args
-            .first()
-            .and_then(ServerConfigurationValue::as_number)
-            .and_then(|n| n.try_into().ok())
-        else {
-            continue;
-        };
-
-        let mut url = None;
-        let mut regex = None;
-        let mut location = None;
-        let mut body = None;
-        let mut name = None;
-
-        if let Some(children) = &entry.children {
-            // `name` must be a plain string (interpolated values are rejected
-            // by the validator), so it is safe to reuse as a metric label.
-            name = children
-                .get_value("name")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            url = children.get_value("url").and_then(|v| {
-                ctx.map_or_else(
-                    || v.as_string_with_interpolations(&HashMap::new()),
-                    |ctx| v.as_string_with_interpolations(ctx),
-                )
-            });
-            location = children.get_value("location").and_then(|v| {
-                ctx.map_or_else(
-                    || v.as_string_with_interpolations(&HashMap::new()),
-                    |ctx| v.as_string_with_interpolations(ctx),
-                )
-            });
-            body = children.get_value("body").and_then(|v| {
-                ctx.map_or_else(
-                    || v.as_string_with_interpolations(&HashMap::new()),
-                    |ctx| v.as_string_with_interpolations(ctx),
-                )
-            });
-
-            if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {
-                match engine.compiled_regexes.get(regex_str) {
-                    Some(re) => {
-                        regex = Some(re.clone());
-                    }
-                    _ => match Regex::new(regex_str) {
-                        Ok(re) => {
-                            let re = Arc::new(re);
-                            engine
-                                .compiled_regexes
-                                .insert(regex_str.to_string(), re.clone());
-                            regex = Some(re);
-                        }
-                        Err(_) => {
-                            continue;
-                        }
-                    },
+        // Parse `block` directives, which can have multiple values on a single directive
+        // e.g. `block "10.0.0.0/8" "192.168.1.100"`
+        let block_entries = config.get_entries("block", false);
+        for entry in &block_entries {
+            for arg in &entry.args {
+                if let Some(cidr) = parse_ip_from_value(arg) {
+                    ip_access.block_list.push(cidr);
                 }
             }
         }
 
-        rules.push(StatusRule {
-            status_code,
-            name,
-            url,
-            regex,
-            location,
-            body,
-        });
-    }
+        let allow_entries = config.get_entries("allow", false);
+        for entry in &allow_entries {
+            for arg in &entry.args {
+                if let Some(cidr) = parse_ip_from_value(arg) {
+                    ip_access.allow_list.push(cidr);
+                }
+            }
+        }
 
-    rules
+        ip_access
+    }
 }
 
-fn parse_early_hints_config(config: &LayeredConfiguration) -> EarlyHintsConfig {
-    let mut links = Vec::new();
-    let early_hints_entries = config.get_entries("early_hints", true);
+impl StatusRule {
+    pub(crate) fn parse_all(ctx: &HttpContext, engine: &ResponseEngine) -> Vec<Self> {
+        let mut rules = Vec::new();
+        let status_entries = ctx.configuration.get_entries("status", true);
 
-    for entry in &early_hints_entries {
-        if let Some(children) = &entry.children
-            && let Some(link_entries) = children.directives.get("link")
-        {
-            for link_entry in link_entries {
-                for arg in &link_entry.args {
-                    if let Some(link_value) = arg.as_str() {
-                        links.push(link_value.to_string());
+        for entry in &status_entries {
+            let Some(status_code) = entry
+                .args
+                .first()
+                .and_then(ServerConfigurationValue::as_number)
+                .and_then(|n| n.try_into().ok())
+            else {
+                continue;
+            };
+
+            let mut url = None;
+            let mut regex = None;
+            let mut location = None;
+            let mut body = None;
+            let mut name = None;
+
+            if let Some(children) = &entry.children {
+                // `name` must be a plain string (interpolated values are rejected
+                // by the validator), so it is safe to reuse as a metric label.
+                name = children
+                    .get_value("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                url = children
+                    .get_value("url")
+                    .and_then(|v| v.as_string_with_interpolations(ctx));
+                location = children
+                    .get_value("location")
+                    .and_then(|v| v.as_string_with_interpolations(ctx));
+                body = children
+                    .get_value("body")
+                    .and_then(|v| v.as_string_with_interpolations(ctx));
+
+                if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {
+                    match engine.compiled_regexes.get(regex_str) {
+                        Some(re) => {
+                            regex = Some(re.clone());
+                        }
+                        _ => match Regex::new(regex_str) {
+                            Ok(re) => {
+                                let re = Arc::new(re);
+                                engine
+                                    .compiled_regexes
+                                    .insert(regex_str.to_string(), re.clone());
+                                regex = Some(re);
+                            }
+                            Err(_) => {
+                                continue;
+                            }
+                        },
+                    }
+                }
+            }
+
+            rules.push(Self {
+                status_code,
+                name,
+                url,
+                regex,
+                location,
+                body,
+            });
+        }
+
+        rules
+    }
+}
+
+impl EarlyHintsConfig {
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
+        let mut links = Vec::new();
+        let early_hints_entries = config.get_entries("early_hints", true);
+
+        for entry in &early_hints_entries {
+            if let Some(children) = &entry.children
+                && let Some(link_entries) = children.directives.get("link")
+            {
+                for link_entry in link_entries {
+                    for arg in &link_entry.args {
+                        if let Some(link_value) = arg.as_str() {
+                            links.push(link_value.to_string());
+                        }
                     }
                 }
             }
         }
-    }
 
-    EarlyHintsConfig { links }
+        Self { links }
+    }
 }
