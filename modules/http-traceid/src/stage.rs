@@ -91,9 +91,11 @@ impl Stage<HttpContext> for HttpTraceIdStage {
                     .get_or_insert(HeaderMap::default())
                     .insert(config.header_name, trace_id);
             }
-            _ => {}
+            Some(HttpResponse::Abort) | None => {}
         }
 
+        // FIXME: the attribute is recorded even when the response is an abort
+        // and no header was injected.
         ctx.get_span_attributes()
             .insert("ferron.traceid.injected", TraceAttributeValue::Bool(true));
 
