@@ -27,7 +27,7 @@ const REQUEST_UNIT: &str = "{request}";
 /// Where and how to reach the `FastCGI` backend.
 pub(super) struct Backend<'a> {
     /// Backend URL as configured.
-    pub(super) server: &'a str,
+    pub(super) url: &'a str,
     /// Whether the connection goes back to the pool after the response.
     pub(super) keepalive: bool,
     /// Per-backend connection pool limit.
@@ -122,25 +122,25 @@ pub(super) async fn execute(
     backend: Backend<'_>,
 ) -> Result<bool, PipelineError> {
     // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
-    let scgi_to_fixed: Cow<'_, str> = backend
-        .server
+    let backend_url: Cow<'_, str> = backend
+        .url
         .strip_prefix("unix:///")
-        .map_or(Cow::Borrowed(backend.server), |stripped| {
+        .map_or(Cow::Borrowed(backend.url), |stripped| {
             Cow::Owned(format!("unix://ignore/{stripped}"))
         });
-    let scgi_to_fixed: &str = &scgi_to_fixed;
+    let backend_url: &str = &backend_url;
 
     if let Some(limit) = backend.local_limit {
-        client.set_local_limit(scgi_to_fixed, limit).await;
+        client.set_local_limit(backend_url, limit).await;
     }
-    let local_limit = client.get_local_limit(scgi_to_fixed).await;
+    let local_limit = client.get_local_limit(backend_url).await;
 
     let request_start = Instant::now();
 
     let Some(response) = send_request(
         client,
         http,
-        scgi_to_fixed,
+        backend_url,
         &backend,
         local_limit,
         request,
@@ -160,7 +160,7 @@ pub(super) async fn execute(
         http,
         status_code,
         request_start.elapsed().as_secs_f64(),
-        scgi_to_fixed,
+        backend_url,
         backend.script_filename,
     );
 

@@ -59,21 +59,21 @@ async fn establish_connection(
     url: &str,
     keepalive: bool,
 ) -> Result<SendRequest<UnsyncBoxBody<Bytes, std::io::Error>>, ClientError> {
-    let scgi_to_url = url
+    let backend_uri = url
         .parse::<http::Uri>()
         .map_err(|e| ClientError::Other(Box::new(e)))?;
-    let scheme_str = scgi_to_url.scheme_str();
+    let scheme_str = backend_uri.scheme_str();
 
     let connect_result = match scheme_str {
         Some("tcp") => {
-            let Some(host) = scgi_to_url.host() else {
+            let Some(host) = backend_uri.host() else {
                 return Err(ClientError::Other(
                     anyhow::anyhow!("The FastCGI URL doesn't include the host")
                         .into_boxed_dyn_error(),
                 ));
             };
 
-            let Some(port) = scgi_to_url.port_u16() else {
+            let Some(port) = backend_uri.port_u16() else {
                 return Err(ClientError::Other(
                     anyhow::anyhow!("The FastCGI URL doesn't include the port")
                         .into_boxed_dyn_error(),
@@ -85,7 +85,7 @@ async fn establish_connection(
             ConnectedSocket::connect_tcp(&addr).await
         }
         Some("unix") => {
-            let path = scgi_to_url.path();
+            let path = backend_uri.path();
             ConnectedSocket::connect_unix(path).await
         }
         _ => {

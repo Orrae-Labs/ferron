@@ -92,7 +92,7 @@ impl FcgiPassStage {
 
         // -- execute FastCGI --
         let backend = Backend {
-            server: &config.backend_server,
+            url: &config.backend_server,
             keepalive: config.keepalive,
             local_limit: config.local_limit,
             script_filename: None,
