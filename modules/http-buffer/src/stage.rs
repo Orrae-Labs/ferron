@@ -189,24 +189,24 @@ impl Stage<HttpContext> for HttpBufferStage {
             TraceAttributeValue::I64(i64::try_from(capacity).unwrap_or(i64::MAX)),
         );
 
-        if let Some(max_size) = request_buffer_size {
-            if max_size > 0 {
-                if ctx
-                    .req
-                    .as_ref()
-                    .is_some_and(|req| Self::is_buffering_disabled(req.headers(), false))
-                {
-                    // If request buffering would be disabled, client could be able to
-                    // do slow HTTP POST attacks, possibly defeating the protection
-                    // designed for pre-fork backends.
-                    //
-                    // Therefore, just return 501.
-                    ctx.res = Some(HttpResponse::BuiltinError(501, None));
-                    return Ok(false);
-                }
-
-                Self::buffer_request_body(ctx, max_size).await?;
+        if let Some(max_size) = request_buffer_size
+            && max_size > 0
+        {
+            if ctx
+                .req
+                .as_ref()
+                .is_some_and(|req| Self::is_buffering_disabled(req.headers(), false))
+            {
+                // If request buffering would be disabled, client could be able to
+                // do slow HTTP POST attacks, possibly defeating the protection
+                // designed for pre-fork backends.
+                //
+                // Therefore, just return 501.
+                ctx.res = Some(HttpResponse::BuiltinError(501, None));
+                return Ok(false);
             }
+
+            Self::buffer_request_body(ctx, max_size).await?;
         }
 
         ctx.extensions.insert::<BufferStateKey>(BufferState {
@@ -381,11 +381,14 @@ mod tests {
         // Verify the response is still present
         assert!(ctx.res.is_some());
 
-        if let Some(HttpResponse::Custom(response)) = ctx.res.take() {
-            let collected = response.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(collected, body_data);
-        } else {
-            panic!("Expected Custom response");
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => {
+                let collected = response.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(collected, body_data);
+            }
+            _ => {
+                panic!("Expected Custom response");
+            }
         }
     }
 

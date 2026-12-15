@@ -3,8 +3,8 @@
 //! Validates that both directives, if present, contain either an integer
 //! (buffer size in bytes) or `false` (disabled).
 
-use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::config::ServerConfigurationBlock;
+use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::validate_directive;
 
 /// Validator for HTTP buffer configuration blocks.
