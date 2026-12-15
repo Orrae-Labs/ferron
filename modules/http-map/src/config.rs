@@ -9,7 +9,7 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationDirective
 use regex::{Regex, RegexBuilder};
 
 /// A compiled mapping rule from configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct MapRule {
     pub source: SourceString,
     /// The destination variable name (e.g., `category`).
@@ -21,7 +21,7 @@ struct MapRule {
 }
 
 /// A single mapping entry within a `map` block.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum MapEntry {
     /// Exact string match (no wildcards).
     Exact { key: String, value: String },
@@ -31,7 +31,7 @@ enum MapEntry {
     Regex { regex: Regex, value: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum SourceString {
     // A variable name (e.g., `request.uri.path`)
     VariableName(String),
