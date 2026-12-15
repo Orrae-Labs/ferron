@@ -41,6 +41,10 @@ impl Default for JsonErrorConfig {
 
 impl JsonErrorConfig {
     /// Returns `None` when `json_errors` is absent or disabled.
+    // FIXME: `get_entries` lists the most specific layer first, so the loop
+    // below lets the least specific layer win: a global `json_errors` turns
+    // a host's or location's `json_errors false` back on, and a global
+    // `format` overrides a location's.
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Option<Self> {
         let mut result = Self::default();
         let mut enabled = false;
