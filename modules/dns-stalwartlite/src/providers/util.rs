@@ -27,7 +27,7 @@ pub(super) fn opt_bool(ctx: &DnsContext, key: &str) -> Option<bool> {
 
 #[macro_export]
 macro_rules! dns_provider {
-    ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr) => {
+    ($struct:ident, $name:literal, $key:literal, $updater:ident, $ttl:expr_2021) => {
         pub(super) struct $struct;
 
         impl ::ferron_core::providers::Provider<::ferron_dns::DnsContext> for $struct {

@@ -1,6 +1,6 @@
 use std::net::AddrParseError;
 
-use ferron_dns::{separate_subdomain_from_domain_name, DnsClient};
+use ferron_dns::{DnsClient, separate_subdomain_from_domain_name};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -71,7 +71,7 @@ impl DnsClient for DnsStalwartClient {
                     ferron_dns::DnsRecordType::HTTPS => {
                         return Err(ferron_dns::DnsProviderError::new(
                             "HTTPS record type not supported",
-                        ))
+                        ));
                     }
                 },
                 3600,

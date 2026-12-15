@@ -1,6 +1,6 @@
 use ferron_core::config::validator::{
-    first_entry_span, ConfigurationValidationError, ConfigurationValidator,
-    ConfigurationValidatorContext,
+    ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
+    first_entry_span,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,

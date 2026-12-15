@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use dns_update_lite::providers::ovh::OvhEndpoint;
 use dns_update_lite::DnsUpdater;
+use dns_update_lite::providers::ovh::OvhEndpoint;
 use ferron_core::providers::Provider;
 use ferron_dns::DnsContext;
 
