@@ -226,13 +226,6 @@ impl AbuseRegistry {
         config.allowlist.iter().any(|cidr| cidr.contains(&ip))
     }
 
-    /// Check if an IP address is currently banned.
-    ///
-    /// Lazily evicts expired bans on access.
-    pub(crate) fn is_banned(&self, ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
-        matches!(self.check_ban(ip, config), BanCheck::Banned { .. })
-    }
-
     /// Check an IP against the ban list, evicting expired bans.
     ///
     /// Uses the entry API so observing an expiry and evicting it is atomic:
@@ -312,7 +305,7 @@ impl AbuseRegistry {
     ///
     /// Returns `EventResult::BanTriggered` if the event caused a threshold to be met,
     /// otherwise returns `EventResult::Recorded`.
-    pub(crate) fn record_event(
+    pub(crate) fn record_event_with_config(
         &self,
         event: &AbuseEvent,
         config: &AbuseRegistryConfig,
@@ -326,9 +319,12 @@ impl AbuseRegistry {
             return EventResult::Recorded;
         }
 
-        // Check if IP is already banned
-        if self.is_banned(event.ip.to_canonical(), config) {
-            return EventResult::Recorded;
+        match self.check_ban(event.ip.to_canonical(), config) {
+            BanCheck::Banned { .. } => return EventResult::Recorded,
+            // FIXME: this call evicts the expired ban, so the expiry log,
+            // counter and gauge that `check_ban` reserves for its first
+            // observer are never emitted when an event arrives first.
+            BanCheck::Expired { .. } | BanCheck::Clean => {}
         }
 
         // Handle error rate events separately since they need status code matching
@@ -456,7 +452,7 @@ impl AbuseRecorder for AbuseRegistry {
             .extensions
             .get::<AbuseRegistryConfig>()
             .map_or(EventResult::Recorded, |config| {
-                self.record_event(event, config)
+                self.record_event_with_config(event, config)
             });
 
         if result == EventResult::BanTriggered {
@@ -605,6 +601,13 @@ mod tests {
         }
     }
 
+    fn is_banned(registry: &AbuseRegistry, ip: IpAddr, config: &AbuseRegistryConfig) -> bool {
+        match registry.check_ban(ip, config) {
+            BanCheck::Banned { .. } => true,
+            BanCheck::Expired { .. } | BanCheck::Clean => false,
+        }
+    }
+
     fn test_ip() -> IpAddr {
         "192.168.1.1".parse().unwrap()
     }
@@ -612,7 +615,7 @@ mod tests {
     #[test]
     fn empty_registry_has_no_bans() {
         let registry = AbuseRegistry::new();
-        assert!(!registry.is_banned(test_ip(), &make_test_config()));
+        assert!(!is_banned(&registry, test_ip(), &make_test_config()));
         assert_eq!(
             registry.check_ban(test_ip(), &make_test_config()),
             BanCheck::Clean
@@ -630,15 +633,15 @@ mod tests {
         );
 
         assert_eq!(
-            registry.record_event(&event, &make_test_config()),
+            registry.record_event_with_config(&event, &make_test_config()),
             EventResult::Recorded
         );
-        assert!(!registry.is_banned(test_ip(), &make_test_config()));
+        assert!(!is_banned(&registry, test_ip(), &make_test_config()));
         assert_eq!(
-            registry.record_event(&event, &make_test_config()),
+            registry.record_event_with_config(&event, &make_test_config()),
             EventResult::Recorded
         );
-        assert!(!registry.is_banned(test_ip(), &make_test_config()));
+        assert!(!is_banned(&registry, test_ip(), &make_test_config()));
     }
 
     #[test]
@@ -652,7 +655,7 @@ mod tests {
         );
 
         let results: Vec<EventResult> = (0..3)
-            .map(|_| registry.record_event(&event, &make_test_config()))
+            .map(|_| registry.record_event_with_config(&event, &make_test_config()))
             .collect();
 
         assert_eq!(
@@ -663,7 +666,7 @@ mod tests {
                 EventResult::BanTriggered
             ]
         );
-        assert!(registry.is_banned(test_ip(), &make_test_config()));
+        assert!(is_banned(&registry, test_ip(), &make_test_config()));
         match registry.check_ban(test_ip(), &make_test_config()) {
             BanCheck::Banned { reason, .. } => assert_eq!(reason, "Too fast"),
             other @ (BanCheck::Expired { .. } | BanCheck::Clean) => {
@@ -688,12 +691,12 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
 
-        assert!(!registry.is_banned(test_ip(), &config));
+        assert!(!is_banned(&registry, test_ip(), &config));
     }
 
     #[test]
@@ -712,12 +715,12 @@ mod tests {
             50,
         );
 
-        registry.record_event(&event1, &make_test_config());
-        registry.record_event(&event1, &make_test_config());
-        registry.record_event(&event1, &make_test_config());
+        registry.record_event_with_config(&event1, &make_test_config());
+        registry.record_event_with_config(&event1, &make_test_config());
+        registry.record_event_with_config(&event1, &make_test_config());
 
-        assert!(registry.is_banned(event1.ip, &make_test_config()));
-        assert!(!registry.is_banned(event2.ip, &make_test_config()));
+        assert!(is_banned(&registry, event1.ip, &make_test_config()));
+        assert!(!is_banned(&registry, event2.ip, &make_test_config()));
     }
 
     #[test]
@@ -748,16 +751,16 @@ mod tests {
         );
 
         // 2 rate limit events (at threshold)
-        registry.record_event(&rate_limit_event, &config);
+        registry.record_event_with_config(&rate_limit_event, &config);
         assert_eq!(
-            registry.record_event(&rate_limit_event, &config),
+            registry.record_event_with_config(&rate_limit_event, &config),
             EventResult::BanTriggered
         );
-        assert!(registry.is_banned(ip, &config));
+        assert!(is_banned(&registry, ip, &config));
 
         // After ban, new events shouldn't trigger further tracking
         assert_eq!(
-            registry.record_event(&brute_force_event, &config),
+            registry.record_event_with_config(&brute_force_event, &config),
             EventResult::Recorded
         );
     }
@@ -778,9 +781,9 @@ mod tests {
                     50,
                 );
                 for _ in 0..3 {
-                    AbuseRegistry::record_event(&reg, &event, &make_test_config());
+                    reg.record_event_with_config(&event, &make_test_config());
                 }
-                AbuseRegistry::is_banned(&reg, ip, &make_test_config())
+                is_banned(&reg, ip, &make_test_config())
             }));
         }
 
@@ -811,11 +814,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(test_ip(), &config));
+        assert!(!is_banned(&registry, test_ip(), &config));
     }
 
     #[test]
@@ -841,11 +844,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(test_ip(), &config));
+        assert!(!is_banned(&registry, test_ip(), &config));
     }
 
     #[test]
@@ -858,13 +861,13 @@ mod tests {
             50,
         );
 
-        registry.record_event(&event, &make_test_config());
+        registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(registry.event_trackers.len(), 1);
 
         // Requirement: a tracker is dropped once its threshold bans the client.
-        registry.record_event(&event, &make_test_config());
+        registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(
-            registry.record_event(&event, &make_test_config()),
+            registry.record_event_with_config(&event, &make_test_config()),
             EventResult::BanTriggered
         );
         assert_eq!(registry.event_trackers.len(), 0);
@@ -897,15 +900,15 @@ mod tests {
             50,
         );
 
-        registry.record_event(&event, &make_test_config());
-        registry.record_event(&event, &make_test_config());
+        registry.record_event_with_config(&event, &make_test_config());
+        registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(
-            registry.record_event(&event, &make_test_config()),
+            registry.record_event_with_config(&event, &make_test_config()),
             EventResult::BanTriggered
         );
 
         // IP is now banned
-        let result = registry.record_event(&event, &make_test_config());
+        let result = registry.record_event_with_config(&event, &make_test_config());
         assert_eq!(result, EventResult::Recorded);
     }
 
@@ -933,7 +936,7 @@ mod tests {
                 );
                 (0..3)
                     .filter(|_| {
-                        AbuseRegistry::record_event(&reg, &event, &cfg) == EventResult::BanTriggered
+                        reg.record_event_with_config(&event, &cfg) == EventResult::BanTriggered
                     })
                     .count()
             }));
@@ -943,7 +946,7 @@ mod tests {
 
         // The IP must be banned
         assert!(
-            AbuseRegistry::is_banned(&registry, test_ip(), &config),
+            is_banned(&registry, test_ip(), &config),
             "IP should be banned after concurrent events"
         );
         // The ban count should be close to 1. Threads that passed the ban
@@ -976,18 +979,18 @@ mod tests {
         );
 
         assert_eq!(
-            registry.record_event(&event, &config),
+            registry.record_event_with_config(&event, &config),
             EventResult::Recorded
         );
         assert_eq!(
-            registry.record_event(&event, &config),
+            registry.record_event_with_config(&event, &config),
             EventResult::Recorded
         );
         assert_eq!(
-            registry.record_event(&event, &config),
+            registry.record_event_with_config(&event, &config),
             EventResult::BanTriggered
         );
-        assert!(registry.is_banned(ip, &config));
+        assert!(is_banned(&registry, ip, &config));
     }
 
     #[test]
@@ -1013,11 +1016,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(ip, &config));
+        assert!(!is_banned(&registry, ip, &config));
     }
 
     #[test]
@@ -1042,11 +1045,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(ip, &config));
+        assert!(!is_banned(&registry, ip, &config));
     }
 
     #[test]
@@ -1078,18 +1081,18 @@ mod tests {
 
         // Mix of 404 and 403 events
         assert_eq!(
-            registry.record_event(&event_404, &config),
+            registry.record_event_with_config(&event_404, &config),
             EventResult::Recorded
         );
         assert_eq!(
-            registry.record_event(&event_403, &config),
+            registry.record_event_with_config(&event_403, &config),
             EventResult::Recorded
         );
         assert_eq!(
-            registry.record_event(&event_404, &config),
+            registry.record_event_with_config(&event_404, &config),
             EventResult::BanTriggered
         );
-        assert!(registry.is_banned(ip, &config));
+        assert!(is_banned(&registry, ip, &config));
     }
 
     #[test]
@@ -1114,11 +1117,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(ip, &config));
+        assert!(!is_banned(&registry, ip, &config));
     }
 
     #[test]
@@ -1143,11 +1146,11 @@ mod tests {
 
         for _ in 0..10 {
             assert_eq!(
-                registry.record_event(&event, &config),
+                registry.record_event_with_config(&event, &config),
                 EventResult::Recorded
             );
         }
-        assert!(!registry.is_banned(ip, &config));
+        assert!(!is_banned(&registry, ip, &config));
     }
 
     fn ban_test_ip(registry: &AbuseRegistry, config: &AbuseRegistryConfig) {
@@ -1158,9 +1161,9 @@ mod tests {
             50,
         );
         for _ in 0..3 {
-            registry.record_event(&event, config);
+            registry.record_event_with_config(&event, config);
         }
-        assert!(registry.is_banned(test_ip(), config));
+        assert!(is_banned(registry, test_ip(), config));
     }
 
     #[test]
@@ -1182,7 +1185,7 @@ mod tests {
             }
         }
         // Observing an active ban must not evict it.
-        assert!(registry.is_banned(test_ip(), &config));
+        assert!(is_banned(&registry, test_ip(), &config));
         assert_eq!(registry.active_ban_count(), 1);
     }
 
@@ -1200,7 +1203,7 @@ mod tests {
             50,
         );
         for _ in 0..3 {
-            registry.record_event(&event, &config);
+            registry.record_event_with_config(&event, &config);
         }
 
         // Zero-duration bans are already expired on first observation.
@@ -1213,7 +1216,7 @@ mod tests {
         // The entry was evicted: later observers see a clean map, so an
         // expiry transition can only ever be reported once.
         assert_eq!(registry.check_ban(test_ip(), &config), BanCheck::Clean);
-        assert!(!registry.is_banned(test_ip(), &config));
+        assert!(!is_banned(&registry, test_ip(), &config));
         assert_eq!(registry.active_ban_count(), 0);
     }
 
@@ -1234,7 +1237,7 @@ mod tests {
             "Too fast".into(),
             50,
         );
-        registry.record_event(&event, &config);
+        registry.record_event_with_config(&event, &config);
         assert_eq!(registry.active_ban_count(), 1);
     }
 

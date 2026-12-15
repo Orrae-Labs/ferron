@@ -2,7 +2,7 @@
 
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType};
+use ferron_http::abuse::{AbuseEvent, AbuseEventType, AbuseRecorder};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -108,7 +108,7 @@ impl AbuseProtectionStage {
                 format!("Custom abuse event: {abuse_event_type}"),
                 40,
             );
-            ferron_http::abuse::AbuseRecorder::record_event(&*self.registry, &abuse_event, ctx);
+            self.registry.record_event(&abuse_event, ctx);
         }
     }
 
@@ -146,7 +146,7 @@ impl AbuseProtectionStage {
                 40,
                 status_code,
             );
-            ferron_http::abuse::AbuseRecorder::record_event(&*self.registry, &abuse_event, ctx);
+            self.registry.record_event(&abuse_event, ctx);
         }
     }
 }
@@ -299,9 +299,20 @@ mod tests {
     use http::Request;
     use http_body_util::{BodyExt, Empty};
 
-    use crate::registry::{AbuseRegistry, AbuseRegistryConfig, EventThreshold};
+    use crate::registry::{AbuseRegistry, AbuseRegistryConfig, BanCheck, EventThreshold};
     use ferron_http::abuse::{AbuseEvent, AbuseEventType};
     use ferron_observability::{Event, EventSink};
+
+    fn is_banned(
+        registry: &AbuseRegistry,
+        ip: std::net::IpAddr,
+        config: &AbuseRegistryConfig,
+    ) -> bool {
+        match registry.check_ban(ip, config) {
+            BanCheck::Banned { .. } => true,
+            BanCheck::Expired { .. } | BanCheck::Clean => false,
+        }
+    }
 
     fn make_context(remote_addr: SocketAddr, config: LayeredConfiguration) -> HttpContext {
         let req: HttpRequest = Request::builder()
@@ -382,7 +393,7 @@ mod tests {
             "Test ban".into(),
             50,
         );
-        registry.record_event(&event, &registry_config);
+        registry.record_event_with_config(&event, &registry_config);
 
         let config = make_config_with_abuse();
         let mut ctx = make_context(addr, config);
@@ -421,7 +432,7 @@ mod tests {
             "Retry-After test".into(),
             50,
         );
-        registry.record_event(&event, &registry_config);
+        registry.record_event_with_config(&event, &registry_config);
 
         let config = make_config_with_abuse();
         let mut ctx = make_context(addr, config);
@@ -466,7 +477,7 @@ mod tests {
             "Ban this".into(),
             50,
         );
-        registry.record_event(&event, &registry_config);
+        registry.record_event_with_config(&event, &registry_config);
 
         let config = make_config_with_abuse();
 
@@ -505,9 +516,9 @@ mod tests {
         // Requirement: two 404 responses within the window meet a threshold of
         // two and ban the client through the stage's own registry.
         stage.run_inverse(&mut ctx).await.unwrap();
-        assert!(!registry.is_banned(addr.ip(), &config));
+        assert!(!is_banned(&registry, addr.ip(), &config));
         stage.run_inverse(&mut ctx).await.unwrap();
-        assert!(registry.is_banned(addr.ip(), &config));
+        assert!(is_banned(&registry, addr.ip(), &config));
     }
 
     #[tokio::test]
@@ -537,7 +548,7 @@ mod tests {
         }
 
         assert!(
-            !registry.is_banned(addr.ip(), &config),
+            !is_banned(&registry, addr.ip(), &config),
             "should not be banned for non-matching status codes"
         );
     }
@@ -585,7 +596,7 @@ mod tests {
             "Test ban".into(),
             50,
         );
-        registry.record_event(&event, &registry_config);
+        registry.record_event_with_config(&event, &registry_config);
         addr
     }
 
