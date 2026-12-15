@@ -1,5 +1,5 @@
-use ferron_core::config::validator::{validate_scoped_block_flat, ConfigurationValidator};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{ConfigurationValidator, validate_scoped_block_flat};
 use ferron_core::validate_directive;
 
 #[expect(

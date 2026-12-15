@@ -129,9 +129,11 @@ mod tests {
         rotate_log_file(&path_str, Some(0)).await.unwrap();
 
         assert!(!tokio::fs::try_exists(&log_path).await.unwrap());
-        assert!(!tokio::fs::try_exists(format!("{path_str}.1"))
-            .await
-            .unwrap());
+        assert!(
+            !tokio::fs::try_exists(format!("{path_str}.1"))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -186,12 +188,16 @@ mod tests {
         }
         writer.flush_all().await.unwrap();
 
-        assert!(tokio::fs::try_exists(format!("{path_str}.1"))
-            .await
-            .unwrap());
-        assert!(tokio::fs::try_exists(format!("{path_str}.2"))
-            .await
-            .unwrap());
+        assert!(
+            tokio::fs::try_exists(format!("{path_str}.1"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            tokio::fs::try_exists(format!("{path_str}.2"))
+                .await
+                .unwrap()
+        );
 
         let r1 = tokio::fs::read(format!("{path_str}.1")).await.unwrap();
         let r2 = tokio::fs::read(format!("{path_str}.2")).await.unwrap();
@@ -278,14 +284,20 @@ mod tests {
         }
         writer.flush_all().await.unwrap();
 
-        assert!(!tokio::fs::try_exists(format!("{path_str}.3"))
-            .await
-            .unwrap());
-        assert!(tokio::fs::try_exists(format!("{path_str}.1"))
-            .await
-            .unwrap());
-        assert!(tokio::fs::try_exists(format!("{path_str}.2"))
-            .await
-            .unwrap());
+        assert!(
+            !tokio::fs::try_exists(format!("{path_str}.3"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            tokio::fs::try_exists(format!("{path_str}.1"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            tokio::fs::try_exists(format!("{path_str}.2"))
+                .await
+                .unwrap()
+        );
     }
 }

@@ -2,27 +2,27 @@
 
 use ferron_core::config_validator_scoped_key;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncWriteExt, BufWriter};
-use tokio::time::{interval, Duration, MissedTickBehavior};
+use tokio::time::{Duration, MissedTickBehavior, interval};
 
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::registry::Registry;
-use ferron_core::{log_error, Module};
+use ferron_core::{Module, log_error};
 use ferron_observability::module::{
-    config_uses_provider, format_metadata_prefix, try_send_event, ConfiguredEvent,
-    SharedEventChannel,
+    ConfiguredEvent, SharedEventChannel, config_uses_provider, format_metadata_prefix,
+    try_send_event,
 };
 use ferron_observability::{
     AccessEvent, AccessVisitor, ApplicationLogFormatterContext, Event, EventSink,
     LogAttributeValue, LogEvent, LogFormatterContext, ObservabilityContext,
 };
 
-use crate::rotate::{rotate_log_file, RotationConfig};
+use crate::rotate::{RotationConfig, rotate_log_file};
 
 mod rotate;
 mod validator;
@@ -153,10 +153,10 @@ impl FileWriter {
 
         if needs_rotation {
             // Flush and remove the old handle
-            if let Some(mut handle) = self.handles.remove(path) {
-                if let Err(e) = handle.writer.flush().await {
-                    log_error!("Failed to flush log file before rotation {}: {}", path, e);
-                }
+            if let Some(mut handle) = self.handles.remove(path)
+                && let Err(e) = handle.writer.flush().await
+            {
+                log_error!("Failed to flush log file before rotation {}: {}", path, e);
             }
 
             let rotate_keep = rotation.and_then(|r| r.rotate_keep);
@@ -248,8 +248,8 @@ impl Module for LogFileObservabilityModule {
                                     if let Some(access_log_path) =
                                       msg.log_config.get_value("access_log")
                                           .and_then(|v|
-                                           v.as_string_with_interpolations(&access_variables)) {
-                                        if let Some(message) =
+                                           v.as_string_with_interpolations(&access_variables))
+                                        && let Some(message) =
                                           format_access_event(ae, &msg.log_config, &registry) {
                                             // Prefer event-level metadata over provider-level metadata
                                             let event_metadata = ae.control_plane_metadata()
@@ -276,7 +276,6 @@ impl Module for LogFileObservabilityModule {
                                                 rotation)
                                             .await;
                                         }
-                                    }
                                 }
                                 Event::Log(le) => {
                                     let log_variables = log_event_variables(le);
@@ -285,8 +284,8 @@ impl Module for LogFileObservabilityModule {
                                         .and_then(|v| v
                                             .as_string_with_interpolations(&log_variables));
 
-                                    if let Some(log_path) = log_path {
-                                        if let Some(mut message) =
+                                    if let Some(log_path) = log_path
+                                        && let Some(mut message) =
                                           format_log_event(le, &msg.log_config, &registry) {
                                         message = message.clone().replace('\n', "\n  ");
                                         message.push('\n');
@@ -304,7 +303,6 @@ impl Module for LogFileObservabilityModule {
                                             .write_to_file(&log_path, message.as_bytes(), rotation)
                                             .await;
                                         }
-                                    }
                                 }
                                 // Log files hold access and application logs only.
                                 Event::Metric(_) | Event::Trace(_) => {}
@@ -427,18 +425,18 @@ fn format_access_event(
         .unwrap_or("text");
 
     // Try to resolve the formatter from the registry
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>() {
-        if let Some(formatter) = formatter_registry.get(formatter_name) {
-            let mut ctx = LogFormatterContext {
-                access_event: access_event.clone(),
-                log_config: log_config.clone(),
-                output: None,
-            };
-            if formatter.execute(&mut ctx).is_ok() {
-                if let Some(output) = ctx.output {
-                    return Some(output);
-                }
-            }
+    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
+        && let Some(formatter) = formatter_registry.get(formatter_name)
+    {
+        let mut ctx = LogFormatterContext {
+            access_event: access_event.clone(),
+            log_config: log_config.clone(),
+            output: None,
+        };
+        if formatter.execute(&mut ctx).is_ok()
+            && let Some(output) = ctx.output
+        {
+            return Some(output);
         }
     }
 
@@ -458,18 +456,17 @@ fn format_log_event(
     // Try to resolve the formatter from the registry
     if let Some(formatter_registry) =
         registry.get_provider_registry::<ApplicationLogFormatterContext>()
+        && let Some(formatter) = formatter_registry.get(formatter_name)
     {
-        if let Some(formatter) = formatter_registry.get(formatter_name) {
-            let mut ctx = ApplicationLogFormatterContext {
-                log_event: log_event.clone(),
-                log_config: log_config.clone(),
-                output: None,
-            };
-            if formatter.execute(&mut ctx).is_ok() {
-                if let Some(output) = ctx.output {
-                    return Some(output);
-                }
-            }
+        let mut ctx = ApplicationLogFormatterContext {
+            log_event: log_event.clone(),
+            log_config: log_config.clone(),
+            output: None,
+        };
+        if formatter.execute(&mut ctx).is_ok()
+            && let Some(output) = ctx.output
+        {
+            return Some(output);
         }
     }
 
