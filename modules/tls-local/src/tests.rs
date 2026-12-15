@@ -12,9 +12,7 @@ fn test_local_tls_provisioning() {
         ip: None,
     };
 
-    let result = provision_local_cert(&cache, &filters, None);
-    assert!(result.is_ok());
-    let certified_key = result.unwrap();
+    let certified_key = provision_local_cert(&cache, &filters, None).unwrap();
     assert_ne!(
         certified_key.cert,
         [] as [rustls_pki_types::CertificateDer<'_>; 0]
@@ -23,8 +21,20 @@ fn test_local_tls_provisioning() {
     assert!(temp_dir.path().join("ca.crt").exists());
     assert!(temp_dir.path().join("ca.key").exists());
 
-    let files: Vec<_> = std::fs::read_dir(temp_dir.path()).unwrap().collect();
-    assert!(files.len() >= 4); // ca.cert, ca.key, hash.cert, hash.key
+    let san_hash =
+        crate::provision::compute_san_hash(&crate::provision::normalize_san_set(&filters));
+    let files: std::collections::BTreeSet<String> = std::fs::read_dir(temp_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let expected: std::collections::BTreeSet<String> = [
+        "ca.crt".to_owned(),
+        "ca.key".to_owned(),
+        format!("{san_hash}.crt"),
+        format!("{san_hash}.key"),
+    ]
+    .into();
+    assert_eq!(files, expected);
 }
 
 #[test]
@@ -213,4 +223,44 @@ fn test_local_tls_rejects_non_ia5_host() {
             crate::provision::LeafGenerationError::InvalidSan { ref san }
         ) if san == "bücher.test"
     );
+}
+
+fn certificate_valid_between(
+    not_before_unix_seconds: i64,
+    not_after_unix_seconds: i64,
+) -> rustls_pki_types::CertificateDer<'static> {
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before = time::OffsetDateTime::from_unix_timestamp(not_before_unix_seconds).unwrap();
+    params.not_after = time::OffsetDateTime::from_unix_timestamp(not_after_unix_seconds).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    params.self_signed(&key).unwrap().der().clone()
+}
+
+fn at(unix_seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(unix_seconds, 0).unwrap()
+}
+
+// Requirement: a certificate is renewed once less than min(half its lifetime,
+// one day) remains before notAfter.
+#[test]
+fn test_renewal_window_is_one_day_for_long_lifetimes() {
+    use crate::provision::is_outside_renewal_window;
+    const DAY: i64 = 24 * 60 * 60;
+    let not_after = 2_000_000_000;
+    let certificate = certificate_valid_between(not_after - 365 * DAY, not_after);
+
+    assert!(is_outside_renewal_window(&certificate, at(not_after - DAY)).unwrap());
+    assert!(!is_outside_renewal_window(&certificate, at(not_after - DAY + 1)).unwrap());
+    assert!(!is_outside_renewal_window(&certificate, at(not_after + 1)).unwrap());
+}
+
+#[test]
+fn test_renewal_window_is_half_of_short_lifetimes() {
+    use crate::provision::is_outside_renewal_window;
+    const HOUR: i64 = 60 * 60;
+    let not_after = 2_000_000_000;
+    let certificate = certificate_valid_between(not_after - 2 * HOUR, not_after);
+
+    assert!(is_outside_renewal_window(&certificate, at(not_after - HOUR)).unwrap());
+    assert!(!is_outside_renewal_window(&certificate, at(not_after - HOUR + 1)).unwrap());
 }

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use ferron_observability::CompositeEventSink;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
@@ -18,23 +17,21 @@ use ferron_core::config::ServerConfigurationHostFilters;
 const RENEWAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(24);
 const CA_LIFETIME: Duration = Duration::days(3650);
 
-/// Checks if a TLS certificate is still valid (not needing renewal).
+/// True when `now` is earlier than the renewal window before `notAfter`. The
+/// window is half the certificate's lifetime, capped at 24 hours.
 ///
 /// # Errors
 ///
 /// Returns an error when the certificate does not decode as X.509.
-pub fn check_certificate_validity(
+pub fn is_outside_renewal_window(
     certificate: &CertificateDer,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, rasn::error::DecodeError> {
     let x509_certificate = rasn::der::decode::<rasn_pkix::Certificate>(certificate)?;
     let validity = &x509_certificate.tbs_certificate.validity;
     let time_to_expiration_delta = match &validity.not_after {
-        rasn_pkix::Time::Utc(t) => {
-            t.signed_duration_since(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()))
-        }
-        rasn_pkix::Time::General(t) => {
-            t.signed_duration_since(chrono::DateTime::<chrono::Utc>::from(SystemTime::now()))
-        }
+        rasn_pkix::Time::Utc(t) => t.signed_duration_since(now),
+        rasn_pkix::Time::General(t) => t.signed_duration_since(now),
     };
     if let Ok(time_to_expiration) = time_to_expiration_delta.to_std() {
         let valid_duration_delta = match (&validity.not_before, &validity.not_after) {
@@ -92,10 +89,9 @@ pub fn provision_local_cert(
         cache.get_leaf_cert(&san_hash),
         cache.get_leaf_key(&san_hash),
     ) && let Ok(certified_key) = parse_certified_key(&cert_pem, &key_pem)
-        && certified_key
-            .cert
-            .first()
-            .is_some_and(|c| is_ml_dsa_leaf(c) && check_certificate_validity(c).unwrap_or(false))
+        && certified_key.cert.first().is_some_and(|c| {
+            is_ml_dsa_leaf(c) && is_outside_renewal_window(c, chrono::Utc::now()).unwrap_or(false)
+        })
     {
         emit_cert_metric(event_sink, &host, &certified_key);
         return Ok(Arc::new(certified_key));
