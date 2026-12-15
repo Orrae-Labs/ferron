@@ -175,8 +175,6 @@ pub(crate) struct AbuseRegistry {
     bans: DashMap<IpAddr, BanEntry, FxBuildHasher>,
     /// Event trackers per IP and event type (key: "`ip:event_type`").
     event_trackers: DashMap<String, EventTracker, FxBuildHasher>,
-    /// Metrics: total bans triggered.
-    bans_triggered: AtomicU64,
     /// Current number of active (unexpired) bans. Maintained on every
     /// insert and every lazy eviction so transition logs and gauges stay
     /// exact without scanning the map.
@@ -219,7 +217,6 @@ impl AbuseRegistry {
         Self {
             bans: DashMap::with_hasher(FxBuildHasher),
             event_trackers: DashMap::with_hasher(FxBuildHasher),
-            bans_triggered: AtomicU64::new(0),
             active_bans: AtomicU64::new(0),
         }
     }
@@ -397,7 +394,6 @@ impl AbuseRegistry {
             expires_at: Instant::now() + ban_duration,
         };
         self.insert_ban(event.ip.to_canonical(), ban_entry);
-        self.bans_triggered.fetch_add(1, Ordering::Relaxed);
         tracker.remove();
 
         EventResult::BanTriggered
@@ -439,23 +435,6 @@ impl AbuseRegistry {
         }
 
         EventResult::Recorded
-    }
-
-    /// Get the total number of bans triggered since startup.
-    #[cfg(test)]
-    fn total_bans_triggered(&self) -> u64 {
-        self.bans_triggered.load(Ordering::Relaxed)
-    }
-
-    /// Evict stale event trackers to prevent unbounded memory growth.
-    ///
-    /// A tracker is removed when all of its events are older than
-    /// `max_window`. Should be called periodically (e.g., every minute) or
-    /// lazily. Without an upper bound on the eviction window, default
-    /// thresholds (up to 5 minutes) are used as a safe fallback.
-    #[cfg(test)]
-    fn evict_stale_trackers(&self) {
-        self.evict_stale_trackers_with_window(Duration::from_secs(3600));
     }
 
     /// Evict event trackers whose events are all older than `max_window`.
@@ -672,11 +651,18 @@ mod tests {
             50,
         );
 
-        registry.record_event(&event, &make_test_config());
-        registry.record_event(&event, &make_test_config());
-        let result = registry.record_event(&event, &make_test_config());
+        let results: Vec<EventResult> = (0..3)
+            .map(|_| registry.record_event(&event, &make_test_config()))
+            .collect();
 
-        assert_eq!(result, EventResult::BanTriggered);
+        assert_eq!(
+            results,
+            [
+                EventResult::Recorded,
+                EventResult::Recorded,
+                EventResult::BanTriggered
+            ]
+        );
         assert!(registry.is_banned(test_ip(), &make_test_config()));
         match registry.check_ban(test_ip(), &make_test_config()) {
             BanCheck::Banned { reason, .. } => assert_eq!(reason, "Too fast"),
@@ -684,7 +670,6 @@ mod tests {
                 panic!("expected Banned, got {other:?}")
             }
         }
-        assert_eq!(registry.total_bans_triggered(), 1);
     }
 
     #[test]
@@ -702,11 +687,13 @@ mod tests {
         );
 
         for _ in 0..10 {
-            registry.record_event(&event, &config);
+            assert_eq!(
+                registry.record_event(&event, &config),
+                EventResult::Recorded
+            );
         }
 
         assert!(!registry.is_banned(test_ip(), &config));
-        assert_eq!(registry.total_bans_triggered(), 0);
     }
 
     #[test]
@@ -872,13 +859,32 @@ mod tests {
         );
 
         registry.record_event(&event, &make_test_config());
-        // Trigger a ban so the tracker is removed
-        registry.record_event(&event, &make_test_config());
-        registry.record_event(&event, &make_test_config());
+        assert_eq!(registry.event_trackers.len(), 1);
 
-        // The tracker should have been cleaned up when the ban was triggered
-        registry.evict_stale_trackers();
-        // No crash and no stale trackers
+        // Requirement: a tracker is dropped once its threshold bans the client.
+        registry.record_event(&event, &make_test_config());
+        assert_eq!(
+            registry.record_event(&event, &make_test_config()),
+            EventResult::BanTriggered
+        );
+        assert_eq!(registry.event_trackers.len(), 0);
+
+        // Requirement: eviction removes a tracker with no event inside the
+        // window and keeps one with a recent event.
+        let recent_key = "192.0.2.1:rate_limit_exceeded".to_string();
+        let stale_key = "192.0.2.2:rate_limit_exceeded".to_string();
+        let mut recent = EventTracker::new();
+        recent.record();
+        registry.event_trackers.insert(recent_key.clone(), recent);
+        registry
+            .event_trackers
+            .insert(stale_key.clone(), EventTracker::new());
+
+        registry.evict_stale_trackers_with_window(Duration::from_secs(3600));
+
+        assert!(registry.event_trackers.contains_key(&recent_key));
+        assert!(!registry.event_trackers.contains_key(&stale_key));
+        assert_eq!(registry.event_trackers.len(), 1);
     }
 
     #[test]
@@ -893,18 +899,21 @@ mod tests {
 
         registry.record_event(&event, &make_test_config());
         registry.record_event(&event, &make_test_config());
-        registry.record_event(&event, &make_test_config());
+        assert_eq!(
+            registry.record_event(&event, &make_test_config()),
+            EventResult::BanTriggered
+        );
 
         // IP is now banned
         let result = registry.record_event(&event, &make_test_config());
         assert_eq!(result, EventResult::Recorded);
-        assert_eq!(registry.total_bans_triggered(), 1);
     }
 
     #[test]
     fn concurrent_same_ip_race_prevents_double_ban() {
         // Multiple threads racing on the same IP should still result in a ban,
-        // but bans_triggered should not be inflated by more than a small margin.
+        // but the number of BanTriggered results should not be inflated by
+        // more than a small margin.
         let registry = Arc::new(AbuseRegistry::new());
         let config = make_test_config();
         let mut handles = Vec::new();
@@ -922,27 +931,27 @@ mod tests {
                     "Concurrent race".into(),
                     50,
                 );
-                for _ in 0..3 {
-                    AbuseRegistry::record_event(&reg, &event, &cfg);
-                }
+                (0..3)
+                    .filter(|_| {
+                        AbuseRegistry::record_event(&reg, &event, &cfg) == EventResult::BanTriggered
+                    })
+                    .count()
             }));
         }
 
-        for h in handles {
-            h.join().unwrap();
-        }
+        let triggered: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
 
         // The IP must be banned
         assert!(
             AbuseRegistry::is_banned(&registry, test_ip(), &config),
             "IP should be banned after concurrent events"
         );
-        // bans_triggered should be close to 1. Due to the race window, it may
-        // be slightly higher (e.g., 2-3), but should be much less than 20.
-        let triggered = registry.total_bans_triggered();
+        // The ban count should be close to 1. Threads that passed the ban
+        // check before the ban landed may trigger a few more, but far fewer
+        // than 20.
         assert!(
             (1..=5).contains(&triggered),
-            "bans_triggered should be 1-5, got {triggered}"
+            "BanTriggered count should be 1-5, got {triggered}"
         );
     }
 

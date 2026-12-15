@@ -2,7 +2,7 @@
 
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::abuse::{AbuseEvent, AbuseEventType, get_global_abuse_recorder};
+use ferron_http::abuse::{AbuseEvent, AbuseEventType};
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
@@ -89,6 +89,65 @@ impl AbuseProtectionStage {
             );
         }
         true
+    }
+
+    /// Records the location's configured `abuse_event` for the client, if any.
+    fn record_configured_abuse_event(&self, ctx: &HttpContext) {
+        let Some(abuse_event_type) = ctx
+            .configuration
+            .get_value("abuse_event", true)
+            .and_then(|v| v.as_str())
+        else {
+            return;
+        };
+
+        if let Some(ip) = ctx.remote_address.map(|a| a.ip()) {
+            let abuse_event = AbuseEvent::new(
+                AbuseEventType::Custom,
+                ip,
+                format!("Custom abuse event: {abuse_event_type}"),
+                40,
+            );
+            ferron_http::abuse::AbuseRecorder::record_event(&*self.registry, &abuse_event, ctx);
+        }
+    }
+
+    /// Records an error-rate abuse event when the response status matches a configured threshold.
+    fn record_error_rate_event(&self, ctx: &HttpContext) {
+        let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() else {
+            return;
+        };
+
+        if config.error_rate_thresholds.is_empty() {
+            return;
+        }
+
+        let status_code = match &ctx.res {
+            Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+            Some(HttpResponse::BuiltinError(status, _)) => *status,
+            None => 404, // implicit 404 when no response is set
+            Some(HttpResponse::Abort) => return,
+        };
+
+        let matches_any = config
+            .error_rate_thresholds
+            .iter()
+            .any(|t| t.status_codes.contains(&status_code));
+
+        if !matches_any {
+            return;
+        }
+
+        if let Some(ip) = ctx.remote_address.map(|a| a.ip()) {
+            let abuse_event = AbuseEvent::with_status_code(
+                AbuseEventType::ErrorRate,
+                ip,
+                format!("Error rate: {status_code} responses"),
+                40,
+                status_code,
+            );
+            ferron_http::abuse::AbuseRecorder::record_event(&*self.registry, &abuse_event, ctx);
+        }
     }
 }
 
@@ -188,71 +247,6 @@ fn reject_banned(
     );
 }
 
-/// Records the location's configured `abuse_event` for the client, if any.
-fn record_configured_abuse_event(ctx: &HttpContext) {
-    let Some(abuse_event_type) = ctx
-        .configuration
-        .get_value("abuse_event", true)
-        .and_then(|v| v.as_str())
-    else {
-        return;
-    };
-
-    if let (Some(recorder), Some(ip)) = (
-        get_global_abuse_recorder(),
-        ctx.remote_address.map(|a| a.ip()),
-    ) {
-        let abuse_event = AbuseEvent::new(
-            AbuseEventType::Custom,
-            ip,
-            format!("Custom abuse event: {abuse_event_type}"),
-            40,
-        );
-        recorder.record_event(&abuse_event, ctx);
-    }
-}
-
-/// Records an error-rate abuse event when the response status matches a configured threshold.
-fn record_error_rate_event(ctx: &HttpContext) {
-    let Some(config) = ctx.extensions.get::<AbuseRegistryConfig>() else {
-        return;
-    };
-
-    if config.error_rate_thresholds.is_empty() {
-        return;
-    }
-
-    let status_code = match &ctx.res {
-        Some(HttpResponse::Custom(response)) => response.status().as_u16(),
-        Some(HttpResponse::BuiltinError(status, _)) => *status,
-        None => 404, // implicit 404 when no response is set
-        Some(HttpResponse::Abort) => return,
-    };
-
-    let matches_any = config
-        .error_rate_thresholds
-        .iter()
-        .any(|t| t.status_codes.contains(&status_code));
-
-    if !matches_any {
-        return;
-    }
-
-    if let (Some(recorder), Some(ip)) = (
-        get_global_abuse_recorder(),
-        ctx.remote_address.map(|a| a.ip()),
-    ) {
-        let abuse_event = AbuseEvent::with_status_code(
-            AbuseEventType::ErrorRate,
-            ip,
-            format!("Error rate: {status_code} responses"),
-            40,
-            status_code,
-        );
-        recorder.record_event(&abuse_event, ctx);
-    }
-}
-
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for AbuseProtectionStage {
     fn name(&self) -> &'static str {
@@ -280,13 +274,13 @@ impl Stage<HttpContext> for AbuseProtectionStage {
     async fn run(&self, context: &mut HttpContext) -> Result<bool, PipelineError> {
         let to_continue = self.run_abuse_protection(context);
         if to_continue {
-            record_configured_abuse_event(context);
+            self.record_configured_abuse_event(context);
         }
         Ok(to_continue)
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        record_error_rate_event(ctx);
+        self.record_error_rate_event(ctx);
         Ok(())
     }
 }
@@ -508,29 +502,11 @@ mod tests {
         ctx.extensions.insert::<AbuseRegistryConfig>(config.clone());
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(404, None));
 
-        // Without global recorder, run_inverse should not panic and should not record events
+        // Requirement: two 404 responses within the window meet a threshold of
+        // two and ban the client through the stage's own registry.
         stage.run_inverse(&mut ctx).await.unwrap();
-        assert!(
-            !registry.is_banned(addr.ip(), &config),
-            "should not be banned without global recorder"
-        );
-
-        // But the registry's record_error_rate_event should work directly
-        let event = ferron_http::abuse::AbuseEvent::with_status_code(
-            ferron_http::abuse::AbuseEventType::ErrorRate,
-            addr.ip(),
-            "Error rate: 404 responses".into(),
-            40,
-            404,
-        );
-        assert_eq!(
-            registry.record_event(&event, &config),
-            ferron_http::abuse::EventResult::Recorded
-        );
-        assert_eq!(
-            registry.record_event(&event, &config),
-            ferron_http::abuse::EventResult::BanTriggered
-        );
+        assert!(!registry.is_banned(addr.ip(), &config));
+        stage.run_inverse(&mut ctx).await.unwrap();
         assert!(registry.is_banned(addr.ip(), &config));
     }
 
