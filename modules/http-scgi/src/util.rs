@@ -5,7 +5,7 @@ use pin_project_lite::pin_project;
 #[cfg(unix)]
 pin_project! {
     #[project = ConnectedSocketProj]
-    pub enum ConnectedSocket {
+    pub(crate) enum ConnectedSocket {
         Tcp {
             #[pin]
             socket: zincio::net::PollTcpStream,
@@ -20,7 +20,7 @@ pin_project! {
 #[cfg(not(unix))]
 pin_project! {
     #[project = ConnectedSocketProj]
-    pub enum ConnectedSocket {
+    pub(crate) enum ConnectedSocket {
         Tcp {
             #[pin]
             socket: zincio::net::PollTcpStream,
