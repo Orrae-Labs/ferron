@@ -20,16 +20,15 @@ fn validate_ip_directive(
                 .with_span(entry_span(entry)));
             }
             for arg in &entry.args {
-                if let Some(s) = arg.as_str() {
-                    if s.parse::<IpCidr>().is_err() {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Invalid `{directive}` — invalid IP or CIDR: {s}"
-                        ))
-                        .with_span(entry_span(entry)));
-                    }
-                } else {
+                let Some(s) = arg.as_str() else {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `{directive}` — values must be strings (IP or CIDR)"
+                    ))
+                    .with_span(entry_span(entry)));
+                };
+                if s.parse::<IpCidr>().is_err() {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `{directive}` — invalid IP or CIDR: {s}"
                     ))
                     .with_span(entry_span(entry)));
                 }
