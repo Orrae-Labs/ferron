@@ -116,6 +116,10 @@ fn make_dns_record(
 }
 
 /// Parses an MX record value in the form `<priority> <exchange>`.
+///
+/// Fields are separated by exactly one space; any further space is part of the exchange.
+// FIXME: a second space after the priority is kept as a leading space in the exchange name
+// instead of being refused.
 fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferron_dns::DnsProviderError> {
     let (priority, exchange) = value
         .split_once(' ')
@@ -130,6 +134,8 @@ fn parse_mx_record(value: &str) -> Result<dns_update_lite::MXRecord, ferron_dns:
 }
 
 /// Parses an SRV record value in the form `<priority> <weight> <port> <target>`.
+///
+/// Fields are separated by exactly one space; any other separator is refused.
 fn parse_srv_record(
     value: &str,
 ) -> Result<dns_update_lite::SRVRecord, ferron_dns::DnsProviderError> {
@@ -155,6 +161,8 @@ fn parse_srv_record(
 }
 
 /// Parses a CAA record value in the form `<flags> <tag> <value>`.
+///
+/// Fields are separated by exactly one space; any further space is part of the value.
 fn parse_caa_record(
     value: &str,
 ) -> Result<dns_update_lite::CAARecord, ferron_dns::DnsProviderError> {
@@ -167,6 +175,8 @@ fn parse_caa_record(
     let (tag, tag_value) = rest
         .split_once(' ')
         .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid CAA record"))?;
+    // FIXME: the issuer critical bit is only seen when `flags` is exactly 128, so a value with
+    // other bits also set (such as 129) is treated as non-critical.
     Ok(match tag {
         "iodef" => dns_update_lite::CAARecord::Iodef {
             issuer_critical: flags == 128,
@@ -187,6 +197,8 @@ fn parse_caa_record(
 }
 
 /// Parses a TLSA record value in the form `<usage> <selector> <matching> <hex data>`.
+///
+/// Fields are separated by exactly one space; any other separator is refused.
 fn parse_tlsa_record(
     value: &str,
 ) -> Result<dns_update_lite::TLSARecord, ferron_dns::DnsProviderError> {
@@ -224,6 +236,12 @@ fn parse_tlsa_record(
 }
 
 /// Parses an HTTPS record value in the form `<priority> <target> <params...>`.
+///
+/// The value is split at every single space. Each parameter is split at its first `=`, and
+/// double quotes around the value are removed.
+// FIXME: repeated spaces and parameters without `=` are not refused. A second space after the
+// priority gives an empty target name, a second space between parameters gives a parameter with
+// an empty key and value, and a parameter without `=` gets an empty value.
 fn parse_https_record(
     value: &str,
 ) -> Result<dns_update_lite::HTTPSRecord, ferron_dns::DnsProviderError> {
@@ -232,6 +250,7 @@ fn parse_https_record(
         .next()
         .ok_or_else(|| ferron_dns::DnsProviderError::new("invalid HTTPS record"))?
         .parse::<u16>()
+        // FIXME: a priority that is not a `u16` becomes 0 (alias mode) instead of being refused.
         .unwrap_or(0);
     let target_name = fields
         .next()
@@ -256,4 +275,208 @@ fn parse_https_record(
         target_name,
         svc_params,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use dns_update_lite::{
+        CAARecord, HTTPSRecord, KeyValue, MXRecord, SRVRecord, TLSARecord, TlsaCertUsage,
+        TlsaMatching, TlsaSelector,
+    };
+
+    use super::{
+        parse_caa_record, parse_https_record, parse_mx_record, parse_srv_record, parse_tlsa_record,
+    };
+
+    fn error_text<T: std::fmt::Debug>(result: Result<T, ferron_dns::DnsProviderError>) -> String {
+        result.unwrap_err().to_string()
+    }
+
+    // Requirement: an MX value is `<priority> <exchange>`.
+    #[test]
+    fn mx_record_parses_priority_and_exchange() {
+        assert_eq!(
+            parse_mx_record("10 mx.example.com").unwrap(),
+            MXRecord {
+                exchange: "mx.example.com".to_string(),
+                priority: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn mx_record_refuses_missing_exchange_and_bad_priority() {
+        assert_eq!(
+            error_text(parse_mx_record("mx.example.com")),
+            "DNS provider error: invalid MX record"
+        );
+        assert_eq!(
+            error_text(parse_mx_record("ten mx.example.com")),
+            "DNS provider error: invalid MX priority"
+        );
+        assert_eq!(
+            error_text(parse_mx_record("65536 mx.example.com")),
+            "DNS provider error: invalid MX priority"
+        );
+    }
+
+    // Requirement: an SRV value is `<priority> <weight> <port> <target>`.
+    #[test]
+    fn srv_record_parses_four_fields() {
+        assert_eq!(
+            parse_srv_record("10 5 443 target.example.com").unwrap(),
+            SRVRecord {
+                target: "target.example.com".to_string(),
+                priority: 10,
+                weight: 5,
+                port: 443,
+            }
+        );
+    }
+
+    #[test]
+    fn srv_record_refuses_wrong_field_count_and_bad_numbers() {
+        for value in [
+            "10 5 443",
+            "10 5 443 target.example.com extra",
+            "10  5 443 target.example.com",
+            "ten 5 443 target.example.com",
+            "10 five 443 target.example.com",
+            "10 5 70000 target.example.com",
+        ] {
+            assert_eq!(
+                error_text(parse_srv_record(value)),
+                "DNS provider error: invalid SRV record",
+                "{value}"
+            );
+        }
+    }
+
+    // Requirement: a CAA value is `<flags> <tag> <value>` with the tag `issue`, `issuewild` or
+    // `iodef`, and flags 128 mark the record as issuer critical.
+    #[test]
+    fn caa_record_parses_each_tag() {
+        assert_eq!(
+            parse_caa_record("0 issue letsencrypt.org").unwrap(),
+            CAARecord::Issue {
+                issuer_critical: false,
+                name: Some("letsencrypt.org".to_string()),
+                options: vec![],
+            }
+        );
+        assert_eq!(
+            parse_caa_record("128 issuewild letsencrypt.org").unwrap(),
+            CAARecord::IssueWild {
+                issuer_critical: true,
+                name: Some("letsencrypt.org".to_string()),
+                options: vec![],
+            }
+        );
+        assert_eq!(
+            parse_caa_record("0 iodef mailto:security@example.com").unwrap(),
+            CAARecord::Iodef {
+                issuer_critical: false,
+                url: "mailto:security@example.com".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn caa_record_refuses_bad_flags_tag_and_shape() {
+        assert_eq!(
+            error_text(parse_caa_record("critical issue letsencrypt.org")),
+            "DNS provider error: invalid CAA flags"
+        );
+        assert_eq!(
+            error_text(parse_caa_record("256 issue letsencrypt.org")),
+            "DNS provider error: invalid CAA flags"
+        );
+        assert_eq!(
+            error_text(parse_caa_record("0 contactemail security@example.com")),
+            "DNS provider error: invalid CAA record"
+        );
+        assert_eq!(
+            error_text(parse_caa_record("0 issue")),
+            "DNS provider error: invalid CAA record"
+        );
+        assert_eq!(
+            error_text(parse_caa_record("0")),
+            "DNS provider error: invalid CAA record"
+        );
+    }
+
+    // Requirement: a TLSA value is `<usage 0-3> <selector 0-1> <matching 0-2> <hex data>`.
+    #[test]
+    fn tlsa_record_parses_four_fields() {
+        assert_eq!(
+            parse_tlsa_record("3 1 1 abcdef").unwrap(),
+            TLSARecord {
+                cert_usage: TlsaCertUsage::DaneEe,
+                selector: TlsaSelector::Spki,
+                matching: TlsaMatching::Sha256,
+                cert_data: vec![0xab, 0xcd, 0xef],
+            }
+        );
+        assert_eq!(
+            parse_tlsa_record("0 0 2 00").unwrap(),
+            TLSARecord {
+                cert_usage: TlsaCertUsage::PkixTa,
+                selector: TlsaSelector::Full,
+                matching: TlsaMatching::Sha512,
+                cert_data: vec![0x00],
+            }
+        );
+    }
+
+    #[test]
+    fn tlsa_record_refuses_out_of_range_fields_and_bad_data() {
+        for value in [
+            "4 1 1 abcdef",
+            "3 2 1 abcdef",
+            "3 1 3 abcdef",
+            "3 1 1 xyz",
+            "3 1 1",
+            "3  1 1 abcdef",
+        ] {
+            assert_eq!(
+                error_text(parse_tlsa_record(value)),
+                "DNS provider error: invalid TLSA record",
+                "{value}"
+            );
+        }
+    }
+
+    // Requirement: an HTTPS value is `<priority> <target> <key=value>...`, with quotes removed
+    // from parameter values.
+    #[test]
+    fn https_record_parses_priority_target_and_params() {
+        assert_eq!(
+            parse_https_record("1 . alpn=h2,h3 ech=\"AEX+\"").unwrap(),
+            HTTPSRecord {
+                svc_priority: 1,
+                target_name: ".".to_string(),
+                svc_params: vec![
+                    KeyValue {
+                        key: "alpn".to_string(),
+                        value: "h2,h3".to_string(),
+                    },
+                    KeyValue {
+                        key: "ech".to_string(),
+                        value: "AEX+".to_string(),
+                    },
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn https_record_refuses_missing_fields() {
+        for value in ["1", "1 ."] {
+            assert_eq!(
+                error_text(parse_https_record(value)),
+                "DNS provider error: invalid HTTPS record",
+                "{value}"
+            );
+        }
+    }
 }
