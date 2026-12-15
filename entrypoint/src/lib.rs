@@ -44,7 +44,7 @@ use tikv_jemallocator::Jemalloc;
 
 #[cfg(windows)]
 use crate::cli::WinServiceCommands;
-use crate::cli::{Cli, Commands, parse_config_params};
+use crate::cli::{Cli, Commands, ConfigSource, parse_config_params};
 use crate::panic::install_panic_hook;
 
 /// A configuration validator registered by a module loader.
@@ -189,9 +189,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
 
     match cli.command {
         Commands::Run {
-            config_path,
-            config_params,
-            config_adapter,
+            config,
             verbose,
             #[cfg(windows)]
             service,
@@ -199,9 +197,9 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             #[cfg(not(windows))]
             let service = false;
             run(
-                config_path,
-                config_params,
-                config_adapter,
+                config.path,
+                config.params,
+                config.adapter,
                 verbose,
                 service,
                 loaders,
@@ -209,67 +207,34 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
         }
         #[cfg(unix)]
         Commands::Daemon {
-            config_path,
-            config_params,
-            config_adapter,
+            config,
             verbose,
             pid_file,
         } => {
-            run_daemon(
-                config_path,
-                config_params,
-                config_adapter,
-                verbose,
-                pid_file.as_deref(),
-                loaders,
-            )?;
+            run_daemon(config, verbose, pid_file.as_deref(), loaders)?;
         }
-        Commands::Validate {
-            config_path,
-            config_params,
-            config_adapter,
-            json,
-        } => {
+        Commands::Validate { config, json } => {
             if !json && !ferron_core::logging::is_init() {
                 // Without a logger the validation result is still printed to stdout.
                 let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
             }
             validate(
-                config_path,
-                config_params,
-                config_adapter,
-                loaders,
-                json,
-                false,
+                &config, loaders, json, false,
                 true, // Print "all good" when configuration is valid with no diagnostics
             )?;
         }
-        Commands::Doctor {
-            config_path,
-            config_params,
-            config_adapter,
-            json,
-        } => {
+        Commands::Doctor { config, json } => {
             if !json && !ferron_core::logging::is_init() {
                 // Without a logger the validation result is still printed to stdout.
                 let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
             }
             validate(
-                config_path,
-                config_params,
-                config_adapter,
-                loaders,
-                json,
-                true, // Don't filter best practice violations
+                &config, loaders, json, true, // Don't filter best practice violations
                 true, // Print "all good" when configuration is valid with no diagnostics
             )?;
         }
-        Commands::Adapt {
-            config_path,
-            config_params,
-            config_adapter,
-        } => {
-            adapt(config_path, config_params, config_adapter, loaders)?;
+        Commands::Adapt { config } => {
+            adapt(&config, loaders)?;
         }
         #[cfg(windows)]
         Commands::WinService { subcommand } => {
@@ -288,9 +253,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
 
 #[cfg(unix)]
 fn run_daemon(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: ConfigSource,
     verbose: bool,
     pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
@@ -309,15 +272,7 @@ fn run_daemon(
     }
 
     log_info!("Validating configuration before daemonizing...");
-    let loaders = validate(
-        config_path.clone(),
-        config_params.clone(),
-        config_adapter.clone(),
-        loaders,
-        false,
-        false,
-        false,
-    )?;
+    let loaders = validate(&config, loaders, false, false, false)?;
     log_info!("Configuration validation successful");
 
     if let Some(pid_path) = pid_file
@@ -359,9 +314,9 @@ fn run_daemon(
 
     log_info!("Starting web server as daemon...");
     run(
-        config_path,
-        config_params,
-        config_adapter,
+        config.path,
+        config.params,
+        config.adapter,
         verbose,
         false,
         loaders,
@@ -374,9 +329,12 @@ fn run_daemon(
 fn winservice(subcommand: WinServiceCommands) -> Result<(), Box<dyn std::error::Error>> {
     match subcommand {
         WinServiceCommands::Install {
-            config_path,
-            config_params,
-            config_adapter,
+            config:
+                ConfigSource {
+                    path: config_path,
+                    params: config_params,
+                    adapter: config_adapter,
+                },
             verbose,
         } => {
             let mut args = Vec::new();
@@ -417,9 +375,7 @@ struct ConfigLoadResult {
 }
 
 fn load_config_adapters(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter_name: Option<String>,
+    config: &ConfigSource,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<ConfigLoadResult, Box<dyn std::error::Error>> {
     let mut config_registry: HashMap<&'static str, Box<dyn ConfigurationAdapter>> = HashMap::new();
@@ -427,10 +383,10 @@ fn load_config_adapters(
         loader.register_configuration_adapters(&mut config_registry);
     }
 
-    let mut adapter_name = config_adapter_name;
-    let mut adapter_params = config_params.map_or_default(|s| parse_config_params(&s));
+    let mut adapter_name = config.adapter.as_deref();
+    let mut adapter_params = config.params.as_deref().map_or_default(parse_config_params);
 
-    let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
+    let path = config.path.as_deref().unwrap_or("./ferron.conf");
 
     if adapter_name.is_none()
         && let Some(ext) = std::path::Path::new(&path)
@@ -439,14 +395,14 @@ fn load_config_adapters(
     {
         for (name, adapter) in &config_registry {
             if adapter.file_extension().iter().any(|e| e == &ext) {
-                adapter_name = Some(name.to_string());
+                adapter_name = Some(name);
                 break;
             }
         }
     }
 
     if adapter_params.is_empty() {
-        adapter_params.insert("file".to_string(), path);
+        adapter_params.insert("file".to_string(), path.to_owned());
     }
 
     let adapter_name = adapter_name.ok_or_else(|| {
@@ -456,7 +412,7 @@ fn load_config_adapters(
     })?;
 
     let config_adapter = config_registry
-        .remove(adapter_name.as_str())
+        .remove(adapter_name)
         .ok_or_else(|| anyhow::anyhow!("Configuration adapter not found"))?;
 
     Ok(ConfigLoadResult {
@@ -722,9 +678,7 @@ pub(crate) fn run(
 }
 
 fn validate(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: &ConfigSource,
     loaders: Vec<Box<dyn ModuleLoader>>,
     json: bool,
     doctor: bool,
@@ -734,7 +688,7 @@ fn validate(
         mut loaders,
         config_adapter,
         config_adapter_params,
-    } = load_config_adapters(config_path, config_params, config_adapter, loaders)?;
+    } = load_config_adapters(config, loaders)?;
 
     let mut global_validator_registry = Vec::new();
     let mut per_protocol_validator_registry = HashMap::new();
@@ -812,16 +766,14 @@ fn validate(
 }
 
 fn adapt(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: &ConfigSource,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ConfigLoadResult {
         config_adapter,
         config_adapter_params,
         ..
-    } = load_config_adapters(config_path, config_params, config_adapter, loaders)?;
+    } = load_config_adapters(config, loaders)?;
 
     let (config, _, _) = config_adapter
         .adapt(&config_adapter_params)

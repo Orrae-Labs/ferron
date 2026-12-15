@@ -14,6 +14,27 @@ pub(crate) struct Cli {
     pub command: Commands,
 }
 
+/// Where the configuration comes from: a file, adapter parameters, and the
+/// adapter that reads them.
+#[derive(clap::Args)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ConfigSource {
+    /// Path to the configuration file
+    #[arg(short = 'c', long = "config", value_name = "CONFIG_PATH")]
+    pub path: Option<String>,
+
+    /// Configuration parameters in key=value;key2=value2 format
+    #[arg(long = "config-params", value_name = "CONFIG_PARAMS")]
+    pub params: Option<String>,
+
+    /// Configuration adapter name
+    #[arg(long = "config-adapter", value_name = "CONFIG_ADAPTER")]
+    pub adapter: Option<String>,
+}
+
 #[derive(Subcommand)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -22,17 +43,8 @@ pub(crate) struct Cli {
 pub(crate) enum Commands {
     /// Starts the web server
     Run {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
 
         /// Enable verbose (debug) logging
         #[arg(long = "verbose", short = 'v')]
@@ -46,17 +58,8 @@ pub(crate) enum Commands {
     /// Runs the web server as a Unix daemon (Unix only)
     #[cfg(unix)]
     Daemon {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
 
         /// Enable verbose (debug) logging
         #[arg(long = "verbose", short = 'v')]
@@ -68,17 +71,8 @@ pub(crate) enum Commands {
     },
     /// Validates the web server configuration
     Validate {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
 
         /// Output JSON representation of the configuration
         #[arg(long = "json", short = 'j')]
@@ -86,17 +80,8 @@ pub(crate) enum Commands {
     },
     /// Validates the web server configuration and checks for best practice violations
     Doctor {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
 
         /// Output JSON representation of the configuration
         #[arg(long = "json", short = 'j')]
@@ -104,17 +89,8 @@ pub(crate) enum Commands {
     },
     /// Translates the web server configuration into JSON representation
     Adapt {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
     },
     /// Windows service management (Windows only)
     #[cfg(windows)]
@@ -140,17 +116,8 @@ pub(crate) enum Commands {
 pub(crate) enum WinServiceCommands {
     /// Install the Windows service
     Install {
-        /// Path to the configuration file
-        #[arg(short = 'c', long = "config")]
-        config_path: Option<String>,
-
-        /// Configuration parameters in key=value;key2=value2 format
-        #[arg(long = "config-params")]
-        config_params: Option<String>,
-
-        /// Configuration adapter name
-        #[arg(long = "config-adapter")]
-        config_adapter: Option<String>,
+        #[command(flatten)]
+        config: ConfigSource,
 
         /// Enable verbose (debug) logging
         #[arg(long = "verbose", short = 'v')]
