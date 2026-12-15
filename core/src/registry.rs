@@ -46,7 +46,7 @@
 //! ```
 
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -219,12 +219,6 @@ pub struct StageEntry<C> {
     pub constraints: Vec<StageConstraint>,
 }
 
-/// Name of the stage at `idx`, for ordering. `None` sorts first and does not
-/// occur for indices taken from the same list.
-fn stage_name<C>(stages: &[StageEntry<C>], idx: usize) -> Option<&str> {
-    stages.get(idx).map(|stage| stage.name.as_str())
-}
-
 /// Registry for pipeline stages with DAG-based topological ordering.
 ///
 /// Stages are registered with [`Before`](StageConstraint::Before) /
@@ -291,81 +285,74 @@ impl<C> StageRegistry<C> {
     pub fn get_ordered_factories(&self) -> Vec<StageFactory<C>> {
         let stages = self.stages.read();
 
-        let name_to_idx: HashMap<&str, usize> = stages
+        let stage_by_name: HashMap<&str, (usize, &StageEntry<C>)> = stages
             .iter()
             .enumerate()
-            .map(|(i, stage)| (stage.name.as_str(), i))
+            .map(|(index, stage)| (stage.name.as_str(), (index, stage)))
             .collect();
 
-        let mut graph: HashMap<usize, HashSet<usize>> = HashMap::new();
-        let mut in_degree: HashMap<usize, usize> = HashMap::new();
+        let mut successors: Vec<Vec<(usize, &StageEntry<C>)>> = vec![Vec::new(); stages.len()];
+        let mut in_degree = vec![0_usize; stages.len()];
 
-        for i in 0..stages.len() {
-            in_degree.entry(i).or_insert(0);
-            graph.entry(i).or_default();
-        }
-
-        for (i, stage) in stages.iter().enumerate() {
+        for (index, stage) in stages.iter().enumerate() {
             for constraint in &stage.constraints {
-                match constraint {
+                let (from, to) = match constraint {
                     StageConstraint::Before(other) => {
-                        if let Some(&other_idx) = name_to_idx.get(other.as_str())
-                            && graph.entry(i).or_default().insert(other_idx)
-                        {
-                            *in_degree.entry(other_idx).or_insert(0) += 1;
-                        }
+                        let Some(&other) = stage_by_name.get(other.as_str()) else {
+                            continue;
+                        };
+                        (index, other)
                     }
                     StageConstraint::After(other) => {
-                        if let Some(&other_idx) = name_to_idx.get(other.as_str())
-                            && graph.entry(other_idx).or_default().insert(i)
-                        {
-                            *in_degree.entry(i).or_insert(0) += 1;
-                        }
+                        let Some(&(other_index, _)) = stage_by_name.get(other.as_str()) else {
+                            continue;
+                        };
+                        (other_index, (index, stage))
                     }
+                };
+                if let Some(edges) = successors.get_mut(from)
+                    && let Some(degree) = in_degree.get_mut(to.0)
+                    && !edges.iter().any(|&(existing, _)| existing == to.0)
+                {
+                    edges.push(to);
+                    *degree += 1;
                 }
             }
         }
 
-        // Kahn's algorithm for topological sort
-        let mut queue: Vec<usize> = in_degree
+        // Kahn's algorithm. The queue is kept sorted by name so the order of
+        // unconstrained stages is deterministic.
+        let by_name =
+            |a: &(usize, &StageEntry<C>), b: &(usize, &StageEntry<C>)| a.1.name.cmp(&b.1.name);
+        let mut queue: Vec<(usize, &StageEntry<C>)> = stages
             .iter()
-            .filter(|&(_, &deg)| deg == 0)
-            .map(|(&idx, _)| idx)
+            .enumerate()
+            .zip(&in_degree)
+            .filter(|&(_, &degree)| degree == 0)
+            .map(|(node, _)| node)
             .collect();
+        queue.sort_by(by_name);
 
-        // Sort queue for deterministic order when multiple stages have same priority
-        queue.sort_by(|&a, &b| stage_name(&stages, a).cmp(&stage_name(&stages, b)));
-
-        let mut result = Vec::new();
-
-        while let Some(node) = queue.pop() {
-            result.push(node);
-
-            if let Some(neighbors) = graph.get(&node) {
-                for &neighbor in neighbors {
-                    if let Some(deg) = in_degree.get_mut(&neighbor) {
-                        *deg -= 1;
-                        if *deg == 0 {
-                            queue.push(neighbor);
-                            queue.sort_by(|&a, &b| {
-                                stage_name(&stages, a).cmp(&stage_name(&stages, b))
-                            });
-                        }
+        let mut factories = Vec::with_capacity(stages.len());
+        while let Some((node, stage)) = queue.pop() {
+            factories.push(Arc::clone(&stage.factory));
+            for &neighbor in successors.get(node).into_iter().flatten() {
+                if let Some(degree) = in_degree.get_mut(neighbor.0) {
+                    *degree -= 1;
+                    if *degree == 0 {
+                        queue.push(neighbor);
+                        queue.sort_by(by_name);
                     }
                 }
             }
         }
 
         assert!(
-            result.len() == stages.len(),
+            factories.len() == stages.len(),
             "Cycle detected in pipeline stages. This may be caused by a \
             constraints conflict between two or more stages. Try compiling \
             Ferron with some conflicting modules disabled."
         );
-        let factories = result
-            .into_iter()
-            .filter_map(|idx| stages.get(idx).map(|stage| stage.factory.clone()))
-            .collect();
         drop(stages);
         factories
     }
