@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
 use ferron_core::{config_validator_scoped_key, validate_directive};
@@ -34,10 +34,10 @@ impl AccessVisitor for JsonVisitor {
     }
 
     fn field_f64(&mut self, name: &str, value: f64) {
-        if self.is_enabled(name) {
-            if let Some(n) = serde_json::Number::from_f64(value) {
-                self.inner.insert(name.to_string(), Value::Number(n));
-            }
+        if self.is_enabled(name)
+            && let Some(n) = serde_json::Number::from_f64(value)
+        {
+            self.inner.insert(name.to_string(), Value::Number(n));
         }
     }
 
