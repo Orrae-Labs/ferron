@@ -128,27 +128,20 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             return Ok(());
         };
 
-        if ctx.res.is_none() {
-            ctx.res = Some(HttpResponse::BuiltinError(404, None));
-        }
-
-        if let Some(HttpResponse::Custom(ref mut response)) = ctx.res {
-            let headers = response.headers_mut();
-
+        let headers = match ctx
+            .res
+            .get_or_insert_with(|| HttpResponse::BuiltinError(404, None))
+        {
+            HttpResponse::Custom(response) => Some(response.headers_mut()),
+            HttpResponse::BuiltinError(_, headers) => {
+                Some(headers.get_or_insert_with(http::HeaderMap::new))
+            }
+            HttpResponse::Abort => None,
+        };
+        if let Some(headers) = headers {
             if apply_header_actions(headers, &header_ctx.config.header_actions) {
                 ctx.hide_server = true;
             }
-
-            if let Some(cors) = header_ctx.config.cors.as_ref() {
-                cors::apply_cors_headers(headers, cors, &header_ctx.origin);
-            }
-        } else if let Some(HttpResponse::BuiltinError(_, ref mut maybe_headers)) = ctx.res {
-            let headers = maybe_headers.get_or_insert_with(http::HeaderMap::new);
-
-            if apply_header_actions(headers, &header_ctx.config.header_actions) {
-                ctx.hide_server = true;
-            }
-
             if let Some(cors) = header_ctx.config.cors.as_ref() {
                 cors::apply_cors_headers(headers, cors, &header_ctx.origin);
             }
