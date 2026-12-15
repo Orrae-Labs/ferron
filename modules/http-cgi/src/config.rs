@@ -6,7 +6,7 @@ use ferron_http::HttpContext;
   cgi {
     extension ".php"
     interpreter ".php" php-cgi ...
-    # or interprerter ".php" false
+    # or interpreter ".php" false
     environment "A" "B"
   }
 */

@@ -90,10 +90,7 @@ pub(crate) async fn get_executable(
             command_begin.push(execute_pathbuf.to_string_lossy().to_string());
             Ok(command_begin)
         }
-        _ => {
-            // It's not executable
-            Err(anyhow::anyhow!("The CGI program is not executable"))?
-        }
+        _ => Err(anyhow::anyhow!("The CGI program is not executable"))?,
     }
 }
 

@@ -37,7 +37,6 @@ impl Stage<HttpContext> for CgiInjectStage {
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
         let Some(config) = CgiConfiguration::from_http_ctx(ctx) else {
-            // CGI not configured
             return Ok(true);
         };
 

@@ -60,9 +60,7 @@ impl Stage<HttpFileContext> for CgiStage {
     }
 
     async fn run(&self, ctx: &mut HttpFileContext) -> Result<bool, PipelineError> {
-        // -- check if CGI is applicable
         let Some(config) = CgiConfiguration::from_http_ctx(&ctx.http) else {
-            // CGI not configured
             return Ok(true);
         };
 
@@ -71,18 +69,14 @@ impl Stage<HttpFileContext> for CgiStage {
         }
 
         let Some(mut request) = ctx.http.req.take() else {
-            // Request struct not found
             return Ok(true);
         };
-
-        // -- set environment variables --
 
         // Remove "Proxy" header from the request to prevent "httpoxy" vulnerability
         request
             .headers_mut()
             .remove(http::header::HeaderName::from_static("proxy"));
 
-        // Inject trace context into the request environment
         if let Some(tc) = ctx
             .http
             .get::<ferron_http::trace_context::TraceContextKey>()
@@ -92,7 +86,6 @@ impl Stage<HttpFileContext> for CgiStage {
 
         let env_builder = build_environment(ctx, &request, config.environment).await;
 
-        // -- execute CGI --
         let process_start = Instant::now();
         let executable_params = resolve_executable(&ctx.file_path, &config.interpreters).await?;
 
@@ -151,7 +144,6 @@ impl Stage<HttpFileContext> for CgiStage {
             }
         });
 
-        // CGI response
         let status_code = response.status().as_u16();
         ctx.http.res = Some(HttpResponse::Custom(response));
 
@@ -161,24 +153,19 @@ impl Stage<HttpFileContext> for CgiStage {
     }
 }
 
-/// Unit of the request counters, kept out of `run` because a literal `{request}` next to a
-/// `request` binding looks like a missed format argument.
 const REQUEST_UNIT: &str = "{request}";
 
 /// Returns whether the file is a CGI program: a regular file inside `cgi-bin`, or one with a
 /// configured additional extension.
 fn is_cgi_target(ctx: &HttpFileContext, config: &CgiConfiguration) -> bool {
-    // Get metadata from file handle (CGI doesn't need the handle for streaming)
     let is_file = ctx
         .file
         .as_ref()
         .is_some_and(|file| file.metadata().is_ok_and(|m| m.is_file()));
     if !is_file {
-        // Not a file, skip
         return false;
     }
 
-    // CGI applies in "cgi-bin" or for an additional extension
     ctx.file_path.starts_with(ctx.file_root.join("cgi-bin"))
         || ctx
             .file_path
@@ -259,7 +246,6 @@ async fn build_environment<B>(
         env_builder = env_builder.https();
     }
 
-    // Canonicalize the file path and root if they are relative paths.
     let file_path = absolute_path(&ctx.file_path).await;
     let file_root = absolute_path(&ctx.file_root).await;
 

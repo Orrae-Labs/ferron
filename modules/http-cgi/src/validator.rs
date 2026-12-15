@@ -18,7 +18,6 @@ impl ferron_core::config::validator::ConfigurationValidator for CgiConfiguration
             let mut sub = std::collections::HashSet::new();
             ferron_core::validate_nested!(cgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
 
-            // Manual validation of `interpreter` subdirective...
             if let Some(directives) = cgi.directives.get(stringify!(interpreter)) {
                 sub.insert(stringify!(interpreter).to_string());
                 for directive in directives {
