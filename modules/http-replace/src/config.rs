@@ -49,18 +49,11 @@ fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
     let entries = config.get_entries("replace", true);
 
     for entry in &entries {
-        if entry.args.len() < 2 {
+        let [searched, replacement, ..] = entry.args.as_slice() else {
             continue;
-        }
-
-        let searched = match entry.args.first().and_then(|v| v.as_str()) {
-            Some(s) => s.as_bytes().to_vec(),
-            None => continue,
         };
-
-        let replacement = match entry.args.get(1).and_then(|v| v.as_str()) {
-            Some(s) => s.as_bytes().to_vec(),
-            None => continue,
+        let (Some(searched), Some(replacement)) = (searched.as_str(), replacement.as_str()) else {
+            continue;
         };
 
         let once = entry
@@ -69,8 +62,8 @@ fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
             .is_some_and(|children| children.get_flag("once"));
 
         rules.push(ReplaceRule {
-            searched,
-            replacement,
+            searched: searched.as_bytes().to_vec(),
+            replacement: replacement.as_bytes().to_vec(),
             once,
         });
     }
