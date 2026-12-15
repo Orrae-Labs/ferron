@@ -10,7 +10,7 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use ferron_core::pipeline::{PipelineError, Stage};
 use ferron_core::registry::StageConstraint;
-use ferron_http::access_log::{custom_access_log_fields, CustomAccessLogField};
+use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::span::HttpContextSpanExt;
 use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::{HttpContext, HttpResponse};
@@ -226,43 +226,32 @@ impl HttpResponseStage {
             .map_err(|e| PipelineError::custom(e.to_string()))?;
 
         // Handle redirects (3xx with location)
-        if (300..400).contains(&rule.status_code) {
-            if let Some(location) = &rule.location {
-                let location = rule.regex.as_ref().map_or_else(
-                    || location.clone(),
-                    |regex| regex.replace(request_path, location).to_string(),
-                );
-                let mut headers = HeaderMap::new();
+        if (300..400).contains(&rule.status_code)
+            && let Some(location) = &rule.location
+        {
+            let location = rule.regex.as_ref().map_or_else(
+                || location.clone(),
+                |regex| regex.replace(request_path, location).to_string(),
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                LOCATION,
+                HeaderValue::from_str(&location)
+                    .map_err(|e| PipelineError::custom(e.to_string()))?,
+            );
+
+            if let Some(body) = &rule.body {
+                let body_bytes = Bytes::from(body.clone());
+                let content_length = body_bytes.len();
                 headers.insert(
-                    LOCATION,
-                    HeaderValue::from_str(&location)
-                        .map_err(|e| PipelineError::custom(e.to_string()))?,
+                    http::header::CONTENT_LENGTH,
+                    HeaderValue::from(content_length),
                 );
 
-                if let Some(body) = &rule.body {
-                    let body_bytes = Bytes::from(body.clone());
-                    let content_length = body_bytes.len();
-                    headers.insert(
-                        http::header::CONTENT_LENGTH,
-                        HeaderValue::from(content_length),
-                    );
-
-                    let mut response = Response::builder()
-                        .status(status_code)
-                        .body(
-                            Full::new(body_bytes)
-                                .map_err(|e: std::convert::Infallible| match e {})
-                                .boxed_unsync(),
-                        )
-                        .map_err(|e| PipelineError::custom(e.to_string()))?;
-                    *response.headers_mut() = headers;
-
-                    return Ok(HttpResponse::Custom(response));
-                }
                 let mut response = Response::builder()
                     .status(status_code)
                     .body(
-                        Empty::new()
+                        Full::new(body_bytes)
                             .map_err(|e: std::convert::Infallible| match e {})
                             .boxed_unsync(),
                     )
@@ -271,6 +260,17 @@ impl HttpResponseStage {
 
                 return Ok(HttpResponse::Custom(response));
             }
+            let mut response = Response::builder()
+                .status(status_code)
+                .body(
+                    Empty::new()
+                        .map_err(|e: std::convert::Infallible| match e {})
+                        .boxed_unsync(),
+                )
+                .map_err(|e| PipelineError::custom(e.to_string()))?;
+            *response.headers_mut() = headers;
+
+            return Ok(HttpResponse::Custom(response));
         }
 
         // Non-redirect or redirect without location: return status + optional body
@@ -398,17 +398,17 @@ impl Stage<HttpContext> for EarlyHintsStage {
 
         // Attempt to send 103 Early Hints. If it fails (e.g., not supported on
         // this connection), log a warning and continue the pipeline normally.
-        if let Some(req) = ctx.req.as_mut() {
-            if let Err(e) = zincio_http::send_early_hints(req, headers).await {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Warn,
-                    target: LOG_TARGET,
-                    message: format!("Failed to send 103 Early Hints: {e}"),
-                    summary: "Failed to send 103 Early Hints".into(),
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-            }
+        if let Some(req) = ctx.req.as_mut()
+            && let Err(e) = zincio_http::send_early_hints(req, headers).await
+        {
+            ctx.events.emit(Event::Log(LogEvent {
+                level: LogLevel::Warn,
+                target: LOG_TARGET,
+                message: format!("Failed to send 103 Early Hints: {e}"),
+                summary: "Failed to send 103 Early Hints".into(),
+                attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
+                trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
+            }));
         }
 
         Ok(true)

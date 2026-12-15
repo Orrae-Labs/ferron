@@ -5,8 +5,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use cidr::IpCidr;
-use ferron_core::config::layer::LayeredConfiguration;
 use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::layer::LayeredConfiguration;
 use ferron_http::HttpContext;
 use regex::Regex;
 
@@ -165,20 +165,20 @@ fn parse_abort_config(config: &LayeredConfiguration) -> AbortConfig {
         if entry.get_flag() {
             return AbortConfig { abort: true };
         }
-        if let Some(children) = &entry.children {
-            if children.get_flag("abort") {
-                return AbortConfig { abort: true };
-            }
+        if let Some(children) = &entry.children
+            && children.get_flag("abort")
+        {
+            return AbortConfig { abort: true };
         }
     }
     AbortConfig::default()
 }
 
 fn parse_ip_from_value(value: &ServerConfigurationValue) -> Option<IpCidr> {
-    if let Some(s) = value.as_str() {
-        if let Ok(cidr) = s.parse::<IpCidr>() {
-            return Some(cidr);
-        }
+    if let Some(s) = value.as_str()
+        && let Ok(cidr) = s.parse::<IpCidr>()
+    {
+        return Some(cidr);
     }
     None
 }
@@ -262,20 +262,23 @@ fn parse_status_rules(
 
             if let Some(regex_str) = children.get_value("regex").and_then(|v| v.as_str()) {
                 // Cached regex
-                if let Some(re) = engine.compiled_regexes.get(regex_str) {
-                    regex = Some(re.clone());
-                } else {
-                    match Regex::new(regex_str) {
-                        Ok(re) => {
-                            let re = Arc::new(re);
-                            engine
-                                .compiled_regexes
-                                .insert(regex_str.to_string(), re.clone());
-                            regex = Some(re);
-                        }
-                        Err(_) => {
-                            // Skip rules with invalid regex
-                            continue;
+                match engine.compiled_regexes.get(regex_str) {
+                    Some(re) => {
+                        regex = Some(re.clone());
+                    }
+                    _ => {
+                        match Regex::new(regex_str) {
+                            Ok(re) => {
+                                let re = Arc::new(re);
+                                engine
+                                    .compiled_regexes
+                                    .insert(regex_str.to_string(), re.clone());
+                                regex = Some(re);
+                            }
+                            Err(_) => {
+                                // Skip rules with invalid regex
+                                continue;
+                            }
                         }
                     }
                 }
@@ -301,13 +304,13 @@ fn parse_early_hints_config(config: &LayeredConfiguration) -> EarlyHintsConfig {
 
     for entry in &early_hints_entries {
         // Collect `link` directives from child block
-        if let Some(children) = &entry.children {
-            if let Some(link_entries) = children.directives.get("link") {
-                for link_entry in link_entries {
-                    for arg in &link_entry.args {
-                        if let Some(link_value) = arg.as_str() {
-                            links.push(link_value.to_string());
-                        }
+        if let Some(children) = &entry.children
+            && let Some(link_entries) = children.directives.get("link")
+        {
+            for link_entry in link_entries {
+                for arg in &link_entry.args {
+                    if let Some(link_value) = arg.as_str() {
+                        links.push(link_value.to_string());
                     }
                 }
             }
