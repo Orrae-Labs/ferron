@@ -272,11 +272,18 @@ mod tests {
 
     #[test]
     fn invalid_user_names_are_rejected() {
-        for user in ["", "1abc", "a b", "a{b", "match", "true", "in"] {
-            let credential = format!("{user}:$argon2id$hash");
-            let result = generate_config(&cli(&["-c", &credential]));
-            assert!(result.is_err(), "{user:?} was accepted");
-        }
+        let rejected_count = ["", "1abc", "a b", "a{b", "match", "true", "in"]
+            .iter()
+            .map(|user| {
+                let credential = format!("{user}:$argon2id$hash");
+                let error = generate_config(&cli(&["-c", &credential])).unwrap_err();
+                assert!(
+                    error.contains("Credential 1 has an invalid user name"),
+                    "{user:?}: {error}"
+                );
+            })
+            .count();
+        assert_eq!(rejected_count, 7);
     }
 
     #[test]
