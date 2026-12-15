@@ -12,7 +12,6 @@ use http_body::{Body, Frame};
 use memchr::memmem::Finder;
 use pin_project_lite::pin_project;
 
-/// A struct that can wrap a `Body` to replace contents.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -24,7 +23,6 @@ pub(crate) struct BodyReplacer {
 }
 
 impl BodyReplacer {
-    /// Creates a new body replacer.
     pub(crate) fn new(searched: &[u8], replacement: &[u8], once: bool) -> Self {
         Self {
             searched: Arc::new(searched.to_vec()),
@@ -33,7 +31,6 @@ impl BodyReplacer {
         }
     }
 
-    /// Wraps a `Body` to replace contents.
     pub(crate) fn wrap<B>(&self, body: B) -> ReplaceBody<B>
     where
         B: Body,
@@ -51,10 +48,6 @@ impl BodyReplacer {
 }
 
 pin_project! {
-    /// A `Body` with replaced content.
-    ///
-    /// This struct wraps an inner body stream and performs byte-level
-    /// string replacement on data frames as they are polled.
     pub struct ReplaceBody<B> {
         searched: Arc<Vec<u8>>,
         replacement: Arc<Vec<u8>>,
@@ -88,7 +81,6 @@ where
             Poll::Ready(Some(Ok(frame))) => frame,
             Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
             Poll::Ready(None) => {
-                // Flush any remaining buffer
                 if let Some(buffer) = this.buffer.take() {
                     return Poll::Ready(Some(Ok(Frame::data(Bytes::from(buffer)))));
                 }
@@ -115,7 +107,6 @@ where
         let data_len = data.remaining();
         let data_bytes = data.copy_to_bytes(data_len);
 
-        // If we've already replaced once and once=true, pass through, after any buffered bytes.
         if (*this.replaced && *this.once) || this.searched.is_empty() {
             return match this.buffer.take() {
                 Some(buffer) if !buffer.is_empty() => {
@@ -131,7 +122,6 @@ where
         let mut replaced = Vec::with_capacity(data_len);
         let finder = Finder::new(this.searched.as_slice());
 
-        // Combine buffer with current data
         let combined_bytes = if let Some(buffer) = this.buffer.take() {
             let mut combined_bytes = BytesMut::with_capacity(buffer.len() + data_len);
             combined_bytes.put_slice(&buffer);
@@ -181,7 +171,6 @@ where
 mod tests {
     use super::*;
 
-    // Helper function to collect all data from a body
     async fn collect_body_bytes<B>(body: B) -> Result<Vec<u8>, B::Error>
     where
         B: Body + Unpin,
@@ -200,7 +189,6 @@ mod tests {
         Ok(result)
     }
 
-    // Simple test body that yields data in chunks
     struct TestBody {
         chunks: Vec<Bytes>,
         current: usize,

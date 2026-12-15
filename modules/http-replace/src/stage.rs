@@ -36,7 +36,6 @@ struct ReplaceState {
     config: ReplaceConfig,
 }
 
-/// Pipeline stage for HTTP response body string replacement.
 #[derive(Default)]
 pub struct HttpReplaceStage;
 
@@ -46,10 +45,6 @@ impl HttpReplaceStage {
         Self
     }
 
-    /// Apply replacement rules to a response body.
-    ///
-    /// Wraps the response body with a chain of `BodyReplacer` instances,
-    /// one for each configured replace rule.
     fn apply_replacement(
         response: http::Response<UnsyncBoxBody<Bytes, io::Error>>,
         rules: &[ReplaceRule],
@@ -59,7 +54,9 @@ impl HttpReplaceStage {
         // Remove Content-Length since body size will change
         parts.headers.remove(CONTENT_LENGTH);
 
-        // Apply replacement by chaining BodyReplacer wrappers
+        // FIXME: the docs say rules apply in configuration order, each seeing the output of the
+        // ones before it. Wrapping in reverse makes the last rule run first, so each rule sees the
+        // output of the rules after it instead.
         let mut wrapped_body = body;
         for rule in rules.iter().rev() {
             let replacer = BodyReplacer::new(&rule.searched, &rule.replacement, rule.once);
@@ -69,7 +66,6 @@ impl HttpReplaceStage {
         http::Response::from_parts(parts, wrapped_body)
     }
 
-    /// Check if the response MIME type matches any of the filter types.
     fn matches_mime_type(
         content_type: Option<&http::HeaderValue>,
         filter_types: &[String],
@@ -117,10 +113,8 @@ impl Stage<HttpContext> for HttpReplaceStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
-        // Parse configuration and store for run_inverse()
         let config = ReplaceConfig::from_http_context(ctx);
 
-        // Only continue if there are replacement rules configured
         if config.rules.is_empty() {
             return Ok(true);
         }
@@ -132,7 +126,6 @@ impl Stage<HttpContext> for HttpReplaceStage {
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        // Retrieve configuration from extensions
         let Some(state) = ctx.extensions.remove::<ReplaceStateKey>() else {
             return Ok(());
         };
@@ -144,7 +137,6 @@ impl Stage<HttpContext> for HttpReplaceStage {
             return Ok(());
         }
 
-        // Only process Custom responses
         let response = match ctx.res.take() {
             Some(HttpResponse::Custom(resp)) => resp,
             Some(res) => {
@@ -160,7 +152,6 @@ impl Stage<HttpContext> for HttpReplaceStage {
             }
         };
 
-        // Skip if response has Content-Encoding (compressed data)
         if response.headers().contains_key(CONTENT_ENCODING) {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.replace.skipped_compressed",
@@ -202,7 +193,6 @@ impl Stage<HttpContext> for HttpReplaceStage {
             return Ok(());
         }
 
-        // Apply replacement
         let mut replaced_response = Self::apply_replacement(response, &config.rules);
 
         if !config.preserve_last_modified {

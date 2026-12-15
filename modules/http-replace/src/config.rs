@@ -3,36 +3,30 @@
 use ferron_core::config::layer::LayeredConfiguration;
 use ferron_http::HttpContext;
 
+const DEFAULT_FILTER_TYPE: &str = "text/html";
+
 /// A single replace rule for string replacement in response bodies.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ReplaceRule {
-    /// The byte sequence to search for.
     pub searched: Vec<u8>,
-    /// The byte sequence to replace with.
     pub replacement: Vec<u8>,
-    /// Whether to replace only the first occurrence.
     pub once: bool,
 }
 
-/// Parsed configuration for the http-replace module.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ReplaceConfig {
-    /// List of replace rules to apply in order.
     pub rules: Vec<ReplaceRule>,
-    /// Whether to preserve the Last-Modified header.
     pub preserve_last_modified: bool,
-    /// MIME types to process for replacement.
     pub filter_types: Vec<String>,
 }
 
 impl ReplaceConfig {
-    /// Parse all http-replace directives from the layered configuration.
     pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
         let rules = parse_replace_rules(config);
         let preserve_last_modified = config.get_flag("replace_last_modified", true);
@@ -50,13 +44,11 @@ impl ReplaceConfig {
     }
 }
 
-/// Parse `replace` directives from configuration.
 fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
     let mut rules = Vec::new();
     let entries = config.get_entries("replace", true);
 
     for entry in &entries {
-        // Need at least 2 arguments: searched and replacement
         if entry.args.len() < 2 {
             continue;
         }
@@ -86,7 +78,6 @@ fn parse_replace_rules(config: &LayeredConfiguration) -> Vec<ReplaceRule> {
     rules
 }
 
-/// Parse `replace_filter_types` directive.
 fn parse_replace_filter_types(config: &LayeredConfiguration) -> Vec<String> {
     let mut filter_types = Vec::new();
     let entries = config.get_entries("replace_filter_types", true);
@@ -99,9 +90,8 @@ fn parse_replace_filter_types(config: &LayeredConfiguration) -> Vec<String> {
         }
     }
 
-    // Default to text/html if no filter types specified
     if filter_types.is_empty() {
-        filter_types.push("text/html".to_string());
+        filter_types.push(DEFAULT_FILTER_TYPE.to_string());
     }
 
     filter_types
