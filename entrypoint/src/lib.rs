@@ -209,24 +209,10 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             run_daemon(&config, verbose, pid_file.as_deref(), loaders)?;
         }
         Commands::Validate { config, json } => {
-            if !json && !ferron_core::logging::is_init() {
-                // Without a logger the validation result is still printed to stdout.
-                let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
-            }
-            validate(
-                &config, loaders, json, false,
-                true, // Print "all good" when configuration is valid with no diagnostics
-            )?;
+            check_configuration(&config, loaders, Check::Validate, json)?;
         }
         Commands::Doctor { config, json } => {
-            if !json && !ferron_core::logging::is_init() {
-                // Without a logger the validation result is still printed to stdout.
-                let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
-            }
-            validate(
-                &config, loaders, json, true, // Don't filter best practice violations
-                true, // Print "all good" when configuration is valid with no diagnostics
-            )?;
+            check_configuration(&config, loaders, Check::Doctor, json)?;
         }
         Commands::Adapt { config } => {
             adapt(&config, loaders)?;
@@ -267,7 +253,12 @@ fn run_daemon(
     }
 
     log_info!("Validating configuration before daemonizing...");
-    let loaders = validate(config, loaders, false, false, false)?;
+    let loaders = validate(
+        config,
+        loaders,
+        Check::Validate,
+        Report::Log(CleanResult::Silent),
+    )?;
     log_info!("Configuration validation successful");
 
     if let Some(pid_path) = pid_file
@@ -565,7 +556,7 @@ fn run_configuration_validators(
 
 fn print_validation_result(
     validation_result: ConfigurationValidationResult,
-    print_all_good: bool,
+    clean_result: CleanResult,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let all_good = validation_result.diagnostics.is_empty() && validation_result.valid;
 
@@ -579,8 +570,11 @@ fn print_validation_result(
         ))?;
     }
 
-    if all_good && print_all_good {
-        log_info!("All good! Configuration check passed with no issues.");
+    match clean_result {
+        CleanResult::Announce if all_good => {
+            log_info!("All good! Configuration check passed with no issues.");
+        }
+        CleanResult::Announce | CleanResult::Silent => {}
     }
 
     Ok(())
@@ -639,12 +633,55 @@ pub(crate) fn run(
     Ok(())
 }
 
+/// Which diagnostics a configuration check reports.
+#[derive(Clone, Copy)]
+enum Check {
+    /// Everything except advisory diagnostics (`ferron validate`).
+    Validate,
+    /// Every diagnostic (`ferron doctor`).
+    Doctor,
+}
+
+/// How a configuration check reports its result.
+#[derive(Clone, Copy)]
+enum Report {
+    /// One JSON document on stdout.
+    Json,
+    /// One log line per diagnostic.
+    Log(CleanResult),
+}
+
+/// What the log says about a check that found nothing.
+#[derive(Clone, Copy)]
+enum CleanResult {
+    Announce,
+    Silent,
+}
+
+fn check_configuration(
+    config: &ConfigSource,
+    loaders: Vec<Box<dyn ModuleLoader>>,
+    check: Check,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let report = if json {
+        Report::Json
+    } else {
+        if !ferron_core::logging::is_init() {
+            // Without a logger the validation result is still printed to stdout.
+            let _stdio_logger_failed = ferron_core::logging::init_stdio_logger(LogLevel::Info);
+        }
+        Report::Log(CleanResult::Announce)
+    };
+    validate(config, loaders, check, report)?;
+    Ok(())
+}
+
 fn validate(
     config: &ConfigSource,
     loaders: Vec<Box<dyn ModuleLoader>>,
-    json: bool,
-    doctor: bool,
-    print_all_good: bool,
+    check: Check,
+    report: Report,
 ) -> Result<Vec<Box<dyn ModuleLoader>>, Box<dyn std::error::Error>> {
     let ConfigLoadResult {
         mut loaders,
@@ -663,8 +700,8 @@ fn validate(
 
     let (config, _, _) = {
         let result = config_adapter.adapt(&config_adapter_params);
-        if json {
-            match result {
+        match report {
+            Report::Json => match result {
                 Ok(resultv) => resultv,
                 Err(e) => {
                     let validation_result = ConfigurationValidationResult {
@@ -686,9 +723,10 @@ fn validate(
                     );
                     return Err(ValidationReported.into());
                 }
+            },
+            Report::Log(_) => {
+                result.map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?
             }
-        } else {
-            result.map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?
         }
     };
 
@@ -700,22 +738,24 @@ fn validate(
         &share_scoped_validators(scoped_validator_registry),
     );
 
-    if !doctor {
-        validation_result.drop_advisory_diagnostics();
+    match check {
+        Check::Validate => validation_result.drop_advisory_diagnostics(),
+        Check::Doctor => {}
     }
 
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&validation_result).map_err(|e| anyhow::anyhow!(
-                "Failed to prepare JSON configuration validation result {e}"
-            ))?
-        );
-        if !validation_result.valid {
-            return Err(ValidationReported.into());
+    match report {
+        Report::Json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&validation_result).map_err(|e| anyhow::anyhow!(
+                    "Failed to prepare JSON configuration validation result {e}"
+                ))?
+            );
+            if !validation_result.valid {
+                return Err(ValidationReported.into());
+            }
         }
-    } else {
-        print_validation_result(validation_result, print_all_good)?;
+        Report::Log(clean_result) => print_validation_result(validation_result, clean_result)?,
     }
 
     Ok(loaders)
@@ -948,7 +988,7 @@ fn load_modules_config(
         scoped_validator_registry,
     );
     validation_result.drop_advisory_diagnostics();
-    print_validation_result(validation_result, false)?;
+    print_validation_result(validation_result, CleanResult::Silent)?;
 
     for loader in loaders {
         loader.register_modules(module_registry.clone(), &mut modules, config.clone())?;
