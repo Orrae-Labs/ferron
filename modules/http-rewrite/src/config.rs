@@ -65,10 +65,6 @@ fn metadata_cache() -> &'static MetadataCache {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each bool mirrors one independent on/off option of the `rewrite` block (`directory`, `file`, `last`, `allow_double_slashes`); they are not a hidden state machine"
-)]
 pub(crate) struct RewriteRule {
     /// Compiled regex for matching the request URL.
     pub regex: Arc<Regex>,
@@ -77,21 +73,35 @@ pub(crate) struct RewriteRule {
     /// Optional operator-chosen identifier, surfaced in observability output.
     /// Must be a plain (non-interpolated) string so metric labels stay bounded.
     pub name: Option<String>,
-    /// Whether the rule applies when the path corresponds to a directory.
-    pub is_directory: bool,
-    /// Whether the rule applies when the path corresponds to a file.
-    pub is_file: bool,
-    /// Whether this is the last rule to apply when it matches.
-    pub last: bool,
-    /// Whether double slashes are allowed in the rewritten URL.
-    pub allow_double_slashes: bool,
+    options: RewriteOptions,
 }
 
-impl RewriteRule {
-    const DEFAULT_DIRECTORY: bool = true;
-    const DEFAULT_FILE: bool = true;
-    const DEFAULT_LAST: bool = false;
-    const DEFAULT_ALLOW_DOUBLE_SLASHES: bool = false;
+/// The on/off options of a `rewrite` block.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool mirrors one independent on/off option of the `rewrite` block (`directory`, `file`, `last`, `allow_double_slashes`); they are not a hidden state machine"
+)]
+struct RewriteOptions {
+    /// Whether the rule applies when the path corresponds to a directory.
+    is_directory: bool,
+    /// Whether the rule applies when the path corresponds to a file.
+    is_file: bool,
+    /// Whether this is the last rule to apply when it matches.
+    last: bool,
+    /// Whether double slashes are allowed in the rewritten URL.
+    allow_double_slashes: bool,
+}
+
+impl Default for RewriteOptions {
+    fn default() -> Self {
+        Self {
+            is_directory: true,
+            is_file: true,
+            last: false,
+            allow_double_slashes: false,
+        }
+    }
 }
 
 /// Parse all `rewrite` directives from the layered configuration.
@@ -144,15 +154,10 @@ fn parse_rewrite_entry(
         regex
     };
 
-    let (is_directory, is_file, last, allow_double_slashes) = entry.children.as_ref().map_or(
-        (
-            RewriteRule::DEFAULT_DIRECTORY,
-            RewriteRule::DEFAULT_FILE,
-            RewriteRule::DEFAULT_LAST,
-            RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES,
-        ),
-        parse_rewrite_options,
-    );
+    let options = entry
+        .children
+        .as_ref()
+        .map_or_else(RewriteOptions::default, parse_rewrite_options);
 
     // `name` must be a plain string (interpolated values are rejected by the
     // validator), so it is safe to reuse as a metric label.
@@ -167,43 +172,24 @@ fn parse_rewrite_entry(
         regex,
         replacement,
         name,
-        is_directory,
-        is_file,
-        last,
-        allow_double_slashes,
+        options,
     })
 }
 
-fn parse_rewrite_options(block: &ServerConfigurationBlock) -> (bool, bool, bool, bool) {
-    let is_directory = block
-        .directives
-        .get("directory")
-        .and_then(|e| e.last())
-        .map_or(
-            RewriteRule::DEFAULT_DIRECTORY,
+fn parse_rewrite_options(block: &ServerConfigurationBlock) -> RewriteOptions {
+    let defaults = RewriteOptions::default();
+    let flag = |option: &str, default: bool| {
+        block.directives.get(option).and_then(|e| e.last()).map_or(
+            default,
             ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
-        );
-
-    let is_file = block.directives.get("file").and_then(|e| e.last()).map_or(
-        RewriteRule::DEFAULT_FILE,
-        ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
-    );
-
-    let last = block.directives.get("last").and_then(|e| e.last()).map_or(
-        RewriteRule::DEFAULT_LAST,
-        ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
-    );
-
-    let allow_double_slashes = block
-        .directives
-        .get("allow_double_slashes")
-        .and_then(|e| e.last())
-        .map_or(
-            RewriteRule::DEFAULT_ALLOW_DOUBLE_SLASHES,
-            ferron_core::config::ServerConfigurationDirectiveEntry::get_flag,
-        );
-
-    (is_directory, is_file, last, allow_double_slashes)
+        )
+    };
+    RewriteOptions {
+        is_directory: flag("directory", defaults.is_directory),
+        is_file: flag("file", defaults.is_file),
+        last: flag("last", defaults.last),
+        allow_double_slashes: flag("allow_double_slashes", defaults.allow_double_slashes),
+    }
 }
 
 #[expect(
@@ -295,13 +281,13 @@ pub(crate) async fn apply_rewrite_rules(
     let mut steps = Vec::new();
 
     for (rule_index, rule) in rules.iter().enumerate() {
-        if !rule.allow_double_slashes {
+        if !rule.options.allow_double_slashes {
             while rewritten.contains("//") {
                 rewritten = rewritten.replace("//", "/");
             }
         }
 
-        if (!rule.is_file || !rule.is_directory)
+        if (!rule.options.is_file || !rule.options.is_directory)
             && let Some(root) = root
         {
             let metadata = resolve_path_metadata(&rewritten, root).await;
@@ -310,7 +296,7 @@ pub(crate) async fn apply_rewrite_rules(
                 is_directory,
             } = metadata.unwrap_or_default();
 
-            if (!rule.is_file && is_file) || (!rule.is_directory && is_directory) {
+            if (!rule.options.is_file && is_file) || (!rule.options.is_directory && is_directory) {
                 continue;
             }
         }
@@ -334,7 +320,7 @@ pub(crate) async fn apply_rewrite_rules(
             });
         }
 
-        if rule.last && matched_this_rule {
+        if rule.options.last && matched_this_rule {
             break;
         }
     }
