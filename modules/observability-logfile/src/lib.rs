@@ -71,7 +71,6 @@ impl EventSink for LogFileEventSink {
 struct FileHandle {
     writer: BufWriter<tokio::fs::File>,
     current_size: u64,
-    rotation: Option<RotationConfig>,
 }
 
 /// Manages buffered file handles and flushing
@@ -89,11 +88,7 @@ impl FileWriter {
     }
 
     /// Ensure a file handle exists for the given path
-    async fn ensure_handle(
-        &mut self,
-        path: &str,
-        rotation: Option<RotationConfig>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn ensure_handle(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if !self.handles.contains_key(path) {
             let path_buf: std::path::PathBuf = path.into();
 
@@ -116,7 +111,6 @@ impl FileWriter {
                         FileHandle {
                             writer: BufWriter::with_capacity(131_072, file),
                             current_size,
-                            rotation,
                         },
                     );
                 }
@@ -125,11 +119,6 @@ impl FileWriter {
                     return Err(Box::new(e));
                 }
             }
-        }
-
-        // Update rotation config if it changed
-        if let Some(handle) = self.handles.get_mut(path) {
-            handle.rotation = rotation;
         }
 
         Ok(())
@@ -142,7 +131,7 @@ impl FileWriter {
         content: &[u8],
         rotation: Option<RotationConfig>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.ensure_handle(path, rotation).await?;
+        self.ensure_handle(path).await?;
 
         // Check if rotation is needed
         let needs_rotation = rotation.and_then(|r| r.rotate_size).is_some_and(|rot| {
@@ -177,7 +166,6 @@ impl FileWriter {
                         FileHandle {
                             writer: BufWriter::with_capacity(131_072, file),
                             current_size: 0,
-                            rotation,
                         },
                     );
                 }
