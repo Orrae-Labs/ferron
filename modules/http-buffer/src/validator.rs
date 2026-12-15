@@ -1,13 +1,12 @@
 //! Configuration validator for `buffer_request` and `buffer_response` directives.
 //!
-//! Validates that both directives, if present, contain either an integer
-//! (buffer size in bytes) or `false` (disabled).
+//! Validates that both directives, if present, contain a non-negative
+//! integer buffer size in bytes, where 0 means disabled.
 
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_core::config::validator::ConfigurationValidator;
 use ferron_core::validate_directive;
 
-/// Validator for HTTP buffer configuration blocks.
 #[derive(Default)]
 pub struct HttpBufferConfigurationValidator;
 
