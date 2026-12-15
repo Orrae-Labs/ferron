@@ -16,7 +16,6 @@ use ferron_observability::{
 // Default Enhanced Combined Log Format pattern
 const DEFAULT_ECLF_PATTERN: &str = "%client_ip - %auth_user [%t] \"%method %path_and_query %version\" %status %content_length \"%{Referer}i\" \"%{User-Agent}i\" \"%{Host}i\" \"%trace_id\"";
 
-/// Represents a parsed format token
 #[derive(Debug, Clone, PartialEq)]
 enum FormatToken {
     /// %`field_name` - Access log field
@@ -31,14 +30,12 @@ enum FormatToken {
     Literal(String),
 }
 
-/// Parsed and compiled format pattern
 #[derive(Debug, Clone)]
 struct FormatPattern {
     tokens: Vec<FormatToken>,
 }
 
 impl FormatPattern {
-    /// Parse a format pattern string into tokens
     fn parse(pattern: &str) -> Self {
         let tokens = Self::tokenize(pattern);
         Self { tokens }
@@ -147,7 +144,6 @@ impl FormatPattern {
         }
     }
 
-    /// Format the pattern using the provided field values
     fn format(&self, fields: &HashMap<String, String>, timestamp_format: Option<&str>) -> String {
         let mut output = String::with_capacity(256);
 
@@ -196,7 +192,6 @@ impl FormatPattern {
     }
 }
 
-/// Parse configuration values from the log config block
 fn parse_config(
     log_config: &ferron_core::config::ServerConfigurationBlock,
 ) -> (FormatPattern, Option<String>, Arc<Vec<String>>) {
@@ -234,7 +229,6 @@ fn parse_config(
     (pattern, timestamp_format, enabled_fields)
 }
 
-/// Cache for compiled format patterns to avoid re-parsing
 static PATTERN_CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, FormatPattern>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
@@ -248,7 +242,6 @@ fn get_or_compile_pattern(pattern_str: &str) -> FormatPattern {
     pattern
 }
 
-/// Text visitor that collects fields into a `HashMap`
 struct TextVisitor {
     fields: HashMap<String, String>,
     enabled_fields: Arc<Vec<String>>,
