@@ -128,23 +128,6 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
             return Ok(());
         };
 
-        // Pre-resolve all header values before borrowing ctx.res mutably
-        let resolved_headers: Vec<(usize, String)> = header_ctx
-            .config
-            .header_actions
-            .iter()
-            .enumerate()
-            .filter_map(|(i, action)| {
-                let value = match action {
-                    config::HeaderAction::Append(_, v) | config::HeaderAction::Replace(_, v) => {
-                        Some(v.clone())
-                    }
-                    config::HeaderAction::Remove(_) => None,
-                };
-                value.map(|v| (i, v))
-            })
-            .collect();
-
         if ctx.res.is_none() {
             ctx.res = Some(HttpResponse::BuiltinError(404, None));
         }
@@ -152,11 +135,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
         if let Some(HttpResponse::Custom(ref mut response)) = ctx.res {
             let headers = response.headers_mut();
 
-            if apply_header_actions(
-                headers,
-                &header_ctx.config.header_actions,
-                &resolved_headers,
-            ) {
+            if apply_header_actions(headers, &header_ctx.config.header_actions) {
                 ctx.hide_server = true;
             }
 
@@ -166,11 +145,7 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
         } else if let Some(HttpResponse::BuiltinError(_, ref mut maybe_headers)) = ctx.res {
             let headers = maybe_headers.get_or_insert_with(http::HeaderMap::new);
 
-            if apply_header_actions(
-                headers,
-                &header_ctx.config.header_actions,
-                &resolved_headers,
-            ) {
+            if apply_header_actions(headers, &header_ctx.config.header_actions) {
                 ctx.hide_server = true;
             }
 
@@ -209,20 +184,13 @@ impl ferron_core::pipeline::Stage<HttpContext> for HeadersStage {
     }
 }
 
-/// Applies `actions` to `headers`. `resolved_headers` holds the value of each `Append` and
-/// `Replace` action, keyed by the action's index. A value that is not a valid header value is
-/// skipped.
+/// Applies `actions` to `headers`. A value that is not a valid header value is skipped.
 ///
 /// Returns `true` when an action removes the `Server` header. The HTTP server adds that header
 /// itself, so the caller must set `hide_server` instead.
-fn apply_header_actions(
-    headers: &mut http::HeaderMap,
-    actions: &[config::HeaderAction],
-    resolved_headers: &[(usize, String)],
-) -> bool {
+fn apply_header_actions(headers: &mut http::HeaderMap, actions: &[config::HeaderAction]) -> bool {
     let mut hide_server = false;
-    let mut resolved_iter = resolved_headers.iter().peekable();
-    for (i, action) in actions.iter().enumerate() {
+    for action in actions {
         match action {
             config::HeaderAction::Remove(name) => {
                 if name == http::header::SERVER {
@@ -230,19 +198,13 @@ fn apply_header_actions(
                 }
                 headers.remove(name);
             }
-            config::HeaderAction::Replace(name, _) => {
-                if let Some(header_value) = resolved_iter
-                    .next_if(|(idx, _)| *idx == i)
-                    .and_then(|(_, resolved)| http::HeaderValue::from_str(resolved).ok())
-                {
+            config::HeaderAction::Replace(name, value) => {
+                if let Ok(header_value) = http::HeaderValue::from_str(value) {
                     headers.insert(name.clone(), header_value);
                 }
             }
-            config::HeaderAction::Append(name, _) => {
-                if let Some(header_value) = resolved_iter
-                    .next_if(|(idx, _)| *idx == i)
-                    .and_then(|(_, resolved)| http::HeaderValue::from_str(resolved).ok())
-                {
+            config::HeaderAction::Append(name, value) => {
+                if let Ok(header_value) = http::HeaderValue::from_str(value) {
                     headers.append(name.clone(), header_value);
                 }
             }
@@ -380,4 +342,31 @@ struct HeadersContext {
 
 impl typemap_rev::TypeMapKey for HeadersContext {
     type Value = Self;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::HeaderAction;
+    use http::header::{HeaderName, SERVER};
+
+    #[test]
+    fn header_actions_replace_append_and_remove() {
+        let x_test = HeaderName::from_static("x-test");
+        let mut headers = http::HeaderMap::new();
+        headers.insert(x_test.clone(), http::HeaderValue::from_static("old"));
+        headers.insert(SERVER, http::HeaderValue::from_static("ferron"));
+        let actions = [
+            HeaderAction::Replace(x_test.clone(), "a".to_string()),
+            HeaderAction::Append(x_test.clone(), "b".to_string()),
+            HeaderAction::Remove(SERVER),
+        ];
+
+        let hide_server = apply_header_actions(&mut headers, &actions);
+
+        assert!(hide_server);
+        let values: Vec<_> = headers.get_all(&x_test).iter().collect();
+        assert_eq!(values, ["a", "b"]);
+        assert!(!headers.contains_key(SERVER));
+    }
 }
