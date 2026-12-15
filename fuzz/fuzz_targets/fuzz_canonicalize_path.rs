@@ -102,26 +102,6 @@ fn assert_no_double_encoded_percent(forwarding: &str) {
     );
 }
 
-fn assert_no_excessive_nested_encoding(forwarding: &str) {
-    let bytes = forwarding.as_bytes();
-    let mut i = 0;
-    while i + 4 < bytes.len() {
-        if bytes[i] == b'%'
-            && bytes[i + 1] == b'2'
-            && bytes[i + 2] == b'5'
-            && bytes[i + 3].is_ascii_hexdigit()
-            && bytes[i + 4].is_ascii_hexdigit()
-        {
-            panic!(
-                "forwarding contains excessive nested encoding: {}..{} (should reject %25xx patterns)",
-                i,
-                i + 4
-            );
-        }
-        i += 1;
-    }
-}
-
 fn assert_routing_prefix(routing: &str) {
     assert!(
         routing == "*" || routing.starts_with('/'),
@@ -159,7 +139,6 @@ fn assert_canonicalized_path_valid(routing: &str, forwarding: &str) {
     assert_no_control_chars(forwarding, "forwarding");
     assert_forwarding_uppercase_hex(forwarding);
     assert_routing_no_unreserved_encoding(routing);
-    assert_no_excessive_nested_encoding(forwarding);
     assert_no_double_encoded_percent(forwarding);
 }
 
