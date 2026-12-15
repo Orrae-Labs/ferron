@@ -37,7 +37,7 @@
 //! - Key content is never logged
 
 use aws_lc_rs::cipher::{
-    PaddedBlockDecryptingKey, PaddedBlockEncryptingKey, UnboundCipherKey, AES_256, AES_CBC_IV_LEN,
+    AES_256, AES_CBC_IV_LEN, PaddedBlockDecryptingKey, PaddedBlockEncryptingKey, UnboundCipherKey,
 };
 use aws_lc_rs::hmac::{self, Key as HmacKey};
 use aws_lc_rs::iv::FixedLength;

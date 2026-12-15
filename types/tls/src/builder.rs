@@ -10,13 +10,13 @@ use std::sync::Arc;
 use ferron_core::config::ServerConfigurationBlock;
 
 use crate::config::{
-    build_root_cert_store, TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup,
-    TlsVersion,
+    TlsCipherSuite, TlsClientAuthConfig, TlsCryptoConfig, TlsKxGroup, TlsVersion,
+    build_root_cert_store,
 };
 
 use crate::tickets::{
-    generate_initial_ticket_keys, load_ticket_keys, validate_ticket_keys_file, TicketKey,
-    TicketKeyRotationConfig, TicketKeyRotator,
+    TicketKey, TicketKeyRotationConfig, TicketKeyRotator, generate_initial_ticket_keys,
+    load_ticket_keys, validate_ticket_keys_file,
 };
 
 use rustls::crypto::aws_lc_rs::cipher_suite::{
@@ -24,7 +24,7 @@ use rustls::crypto::aws_lc_rs::cipher_suite::{
 };
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::aws_lc_rs::kx_group::{
-    MLKEM1024, MLKEM768, SECP256R1MLKEM768, SECP384R1MLKEM1024, X25519MLKEM768,
+    MLKEM768, MLKEM1024, SECP256R1MLKEM768, SECP384R1MLKEM1024, X25519MLKEM768,
 };
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::server::danger::ClientCertVerifier;
@@ -76,8 +76,8 @@ pub fn post_quantum_provider() -> CryptoProvider {
 ///
 /// Returns an error if rustls rejects the provider, which only happens if it
 /// is left with no cipher suites or key exchange groups.
-pub fn client_config_builder(
-) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, rustls::Error> {
+pub fn client_config_builder()
+-> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, rustls::Error> {
     rustls::ClientConfig::builder_with_provider(Arc::new(post_quantum_provider()))
         .with_protocol_versions(PROTOCOL_VERSIONS)
 }
@@ -89,8 +89,8 @@ pub fn client_config_builder(
 ///
 /// Returns an error if rustls rejects the provider, which only happens if it
 /// is left with no cipher suites or key exchange groups.
-pub fn server_config_builder(
-) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>, rustls::Error> {
+pub fn server_config_builder()
+-> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>, rustls::Error> {
     rustls::ServerConfig::builder_with_provider(Arc::new(post_quantum_provider()))
         .with_protocol_versions(PROTOCOL_VERSIONS)
 }
@@ -432,10 +432,12 @@ mod tests {
         // AES-128-GCM and AES-256-GCM, plus ChaCha20-Poly1305 outside FIPS builds.
         let expected_suites = if cfg!(feature = "fips") { 2 } else { 3 };
         assert_eq!(provider.cipher_suites.len(), expected_suites);
-        assert!(provider
-            .cipher_suites
-            .iter()
-            .all(|suite| suite.version() == &TLS13));
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .all(|suite| suite.version() == &TLS13)
+        );
     }
 
     #[test]

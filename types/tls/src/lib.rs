@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationHostFilters};
 use rustls::ServerConfig;
-use tokio_rustls::server::TlsStream;
 use tokio_rustls::StartHandshake;
+use tokio_rustls::server::TlsStream;
 
 /// Reusable TLS builder utilities (crypto providers, ticketers, client verifiers).
 pub mod builder;

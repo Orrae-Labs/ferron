@@ -552,39 +552,35 @@ pub fn add_tls_common_best_practice_diagnostics(
         .get("ticket_keys")
         .and_then(|entries| entries.first())
         .filter(|entry| ticket_keys_enabled(entry))
+        && let Some(block) = entry.children.as_ref()
     {
-        if let Some(block) = entry.children.as_ref() {
-            if !ticket_keys_auto_rotate(block) {
-                validator_ctx.add_best_practice_violation(
+        if !ticket_keys_auto_rotate(block) {
+            validator_ctx.add_best_practice_violation(
                     "`ticket_keys` is configured without `auto_rotate`; enable automatic rotation for production session ticket keys",
                     entry_span(entry),
                 );
-            }
+        }
 
-            if let Some((ServerConfigurationValue::Number(max_keys, _), span)) =
-                directive_value(block, "max_keys")
-            {
-                if *max_keys < 2 || *max_keys > 5 {
-                    validator_ctx.add_best_practice_violation(
+        if let Some((ServerConfigurationValue::Number(max_keys, _), span)) =
+            directive_value(block, "max_keys")
+            && (*max_keys < 2 || *max_keys > 5)
+        {
+            validator_ctx.add_best_practice_violation(
                         "`ticket_keys.max_keys` should be between 2 and 5 so rotation keeps overlap without retaining too many old keys",
                         span,
                     );
-                }
-            }
+        }
 
-            if ticket_keys_auto_rotate(block) {
-                if let Some((value, span)) = directive_value(block, "rotation_interval") {
-                    if value
-                        .as_duration()
-                        .is_some_and(|duration| duration > std::time::Duration::from_hours(24))
-                    {
-                        validator_ctx.add_best_practice_violation(
+        if ticket_keys_auto_rotate(block)
+            && let Some((value, span)) = directive_value(block, "rotation_interval")
+            && value
+                .as_duration()
+                .is_some_and(|duration| duration > std::time::Duration::from_hours(24))
+        {
+            validator_ctx.add_best_practice_violation(
                             "`ticket_keys.rotation_interval` is longer than 24 hours; rotate session ticket keys every 12-24 hours in production",
                             span,
                         );
-                    }
-                }
-            }
         }
     }
 }
@@ -602,7 +598,7 @@ pub fn add_tls_common_best_practice_diagnostics(
 /// ```
 #[macro_export]
 macro_rules! validate_tls_common {
-    ($config:expr, $validator_ctx: expr) => {
+    ($config:expr_2021, $validator_ctx: expr_2021) => {
        {
            use ferron_core::config::ServerConfigurationValue;
            use ferron_core::{validate_directive, validate_nested};
