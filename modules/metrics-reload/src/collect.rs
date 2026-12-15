@@ -44,7 +44,9 @@ pub(crate) async fn collect_reload_metrics(
 
         if let Some(error) = &error {
             if event_sink.is_empty() {
-                ferron_core::log_warn!("Can't reload the server, continuing to run with the previous configuration: {error}");
+                ferron_core::log_warn!(
+                    "Can't reload the server, continuing to run with the previous configuration: {error}"
+                );
             } else {
                 event_sink.emit(Event::Log(LogEvent {
                     level: ferron_observability::LogLevel::Warn,
