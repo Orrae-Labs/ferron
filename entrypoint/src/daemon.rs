@@ -177,6 +177,10 @@ pub(crate) fn check_pid_file(path: &str) -> Result<bool> {
         .parse()
         .context(format!("Invalid PID in file: {path}"))?;
 
+    // FIXME: `kill` treats 0 as the caller's process group, -1 as every
+    // process it can signal, and the negation of an existing process group ID
+    // as that group. For those values it succeeds, so the file is reported as
+    // a running daemon.
     // Check if the process is running by sending signal 0
     match kill(Pid::from_raw(pid), None) {
         Ok(()) => Ok(true),
@@ -236,22 +240,68 @@ pub(crate) fn setup_signal_handlers() -> Result<()> {
 mod tests {
     use super::*;
 
+    struct PidFile {
+        path: String,
+        _dir: tempfile::TempDir,
+    }
+
+    impl PidFile {
+        fn in_fresh_dir() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ferron.pid").to_str().unwrap().to_owned();
+            Self { path, _dir: dir }
+        }
+
+        fn containing(content: &str) -> Self {
+            let pid_file = Self::in_fresh_dir();
+            fs::write(&pid_file.path, content).unwrap();
+            pid_file
+        }
+    }
+
     #[test]
     fn test_pid_file_operations() {
-        let temp_dir = std::env::temp_dir();
-        let pid_file = temp_dir.join("ferron_test.pid");
-        let pid_path = pid_file.to_string_lossy();
+        let pid_file = PidFile::in_fresh_dir();
 
-        let _no_stale_pid_file = fs::remove_file(&pid_file);
+        write_pid_file(&pid_file.path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&pid_file.path).unwrap(),
+            format!("{}\n", std::process::id())
+        );
 
-        write_pid_file(&pid_path).unwrap();
+        assert!(check_pid_file(&pid_file.path).unwrap());
 
-        assert!(pid_file.exists());
+        remove_pid_file(&pid_file.path).unwrap();
+        assert!(!Path::new(&pid_file.path).exists());
+    }
 
-        let running = check_pid_file(&pid_path).unwrap();
-        assert!(running);
+    #[test]
+    fn missing_pid_file_is_not_a_running_daemon() {
+        let pid_file = PidFile::in_fresh_dir();
+        assert!(!check_pid_file(&pid_file.path).unwrap());
+    }
 
-        remove_pid_file(&pid_path).unwrap();
-        assert!(!pid_file.exists());
+    #[test]
+    fn pid_of_no_process_is_not_a_running_daemon() {
+        let running = PidFile::containing(&std::process::id().to_string());
+        assert!(check_pid_file(&running.path).unwrap());
+
+        // No process can have this PID: Linux caps pid_max at 2^22
+        // (PID_MAX_LIMIT), and macOS and FreeBSD stop at 99999.
+        let no_process = PidFile::containing(&i32::MAX.to_string());
+        assert!(!check_pid_file(&no_process.path).unwrap());
+    }
+
+    #[test]
+    fn malformed_pid_is_refused() {
+        let valid = PidFile::containing(&format!(" {}\n", std::process::id()));
+        assert!(check_pid_file(&valid.path).unwrap());
+
+        let malformed = PidFile::containing("ferron\n");
+        let error = check_pid_file(&malformed.path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid PID in file: {}", malformed.path)
+        );
     }
 }

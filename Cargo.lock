@@ -1238,6 +1238,7 @@ dependencies = [
  "serde_json",
  "shadow-rs",
  "signal-hook",
+ "tempfile",
  "tikv-jemallocator",
  "tokio",
  "tokio-util",
