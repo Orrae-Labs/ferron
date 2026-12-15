@@ -436,10 +436,10 @@ fn continuation_gaps(source: &str, line: usize, column: usize, arg_count: usize)
             }
             '\\' => {
                 in_bare_token = false;
-                if skip_line_continuation(&mut chars) {
-                    if let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count) {
-                        gaps.insert(arg_idx);
-                    }
+                if skip_line_continuation(&mut chars)
+                    && let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count)
+                {
+                    gaps.insert(arg_idx);
                 }
             }
             '\n' | ';' | '{' | '}' => break,

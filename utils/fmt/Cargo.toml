@@ -1,7 +1,7 @@
 [package]
 name = "ferron-fmt"
 version = "3.0.0-rc.11"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 ferronconf = { version = "0.5.1", features = ["lexer-public"] }
