@@ -35,28 +35,44 @@ pub(crate) struct SourceStatement {
     file: PathBuf,
 }
 
-#[derive(Debug, Clone)]
-struct SnippetDefinition {
-    block: Block,
-    file: PathBuf,
+#[derive(Clone, Copy)]
+struct SnippetDefinition<'a> {
+    name: &'a str,
+    block: &'a Block,
+    file: &'a Path,
 }
 
-#[derive(Debug, Clone, Default)]
-struct TranslationScope {
+#[derive(Default)]
+struct ScopeDefinitions<'a> {
     matchers: FxHashMap<String, ServerConfigurationMatcher>,
-    snippets: FxHashMap<String, SnippetDefinition>,
+    snippets: FxHashMap<&'a str, SnippetDefinition<'a>>,
 }
 
-impl TranslationScope {
-    #[inline]
-    fn extend(&self, local: Self) -> Self {
-        let mut matchers = self.matchers.clone();
-        matchers.extend(local.matchers);
+struct TranslationScope<'p, 'a> {
+    definitions: ScopeDefinitions<'a>,
+    parent: Option<&'p Self>,
+}
 
-        let mut snippets = self.snippets.clone();
-        snippets.extend(local.snippets);
+impl<'a> TranslationScope<'_, 'a> {
+    fn snippet(&self, name: &str) -> Option<SnippetDefinition<'a>> {
+        self.definitions
+            .snippets
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|parent| parent.snippet(name)))
+    }
 
-        Self { matchers, snippets }
+    fn visible_matchers(&self) -> FxHashMap<String, ServerConfigurationMatcher> {
+        let mut matchers = self
+            .parent
+            .map_or_else(FxHashMap::default, Self::visible_matchers);
+        matchers.extend(
+            self.definitions
+                .matchers
+                .iter()
+                .map(|(name, matcher)| (name.clone(), matcher.clone())),
+        );
+        matchers
     }
 }
 
@@ -302,9 +318,12 @@ fn extract_top_level_include_path(directive: &Directive, file: &Path) -> anyhow:
 pub(crate) fn translate_configuration(
     statements: &[SourceStatement],
 ) -> anyhow::Result<ServerConfiguration> {
-    let top_scope = collect_top_level_scope(statements)?;
+    let top_scope = TranslationScope {
+        definitions: collect_top_level_scope(statements)?,
+        parent: None,
+    };
     let mut global = MergedBlock {
-        matchers: top_scope.matchers.clone(),
+        matchers: top_scope.visible_matchers(),
         ..Default::default()
     };
 
@@ -462,8 +481,8 @@ fn group_hosts_by_port(
         .collect::<BTreeMap<_, _>>()
 }
 
-fn collect_top_level_scope(statements: &[SourceStatement]) -> anyhow::Result<TranslationScope> {
-    let mut scope = TranslationScope::default();
+fn collect_top_level_scope(statements: &[SourceStatement]) -> anyhow::Result<ScopeDefinitions<'_>> {
+    let mut scope = ScopeDefinitions::default();
 
     for statement in statements {
         collect_global_scope_from_statement(&statement.statement, &statement.file, &mut scope)?;
@@ -472,10 +491,10 @@ fn collect_top_level_scope(statements: &[SourceStatement]) -> anyhow::Result<Tra
     Ok(scope)
 }
 
-fn collect_global_scope_from_statement(
-    statement: &Statement,
-    file: &Path,
-    scope: &mut TranslationScope,
+fn collect_global_scope_from_statement<'a>(
+    statement: &'a Statement,
+    file: &'a Path,
+    scope: &mut ScopeDefinitions<'a>,
 ) -> anyhow::Result<()> {
     match statement {
         Statement::MatchBlock(match_block) => register_matcher(scope, match_block, file)?,
@@ -491,8 +510,11 @@ fn collect_global_scope_from_statement(
     Ok(())
 }
 
-fn collect_block_scope(statements: &[Statement], file: &Path) -> anyhow::Result<TranslationScope> {
-    let mut scope = TranslationScope::default();
+fn collect_block_scope<'a>(
+    statements: &'a [Statement],
+    file: &'a Path,
+) -> anyhow::Result<ScopeDefinitions<'a>> {
+    let mut scope = ScopeDefinitions::default();
 
     for statement in statements {
         match statement {
@@ -511,7 +533,7 @@ fn collect_block_scope(statements: &[Statement], file: &Path) -> anyhow::Result<
 }
 
 fn register_matcher(
-    scope: &mut TranslationScope,
+    scope: &mut ScopeDefinitions<'_>,
     match_block: &MatchBlock,
     file: &Path,
 ) -> anyhow::Result<()> {
@@ -531,19 +553,20 @@ fn register_matcher(
     Ok(())
 }
 
-fn register_snippet(
-    scope: &mut TranslationScope,
-    snippet_block: &SnippetBlock,
-    file: &Path,
+fn register_snippet<'a>(
+    scope: &mut ScopeDefinitions<'a>,
+    snippet_block: &'a SnippetBlock,
+    file: &'a Path,
 ) -> anyhow::Result<()> {
     let snippet = SnippetDefinition {
-        block: snippet_block.block.clone(),
-        file: file.to_path_buf(),
+        name: &snippet_block.name,
+        block: &snippet_block.block,
+        file,
     };
 
     if scope
         .snippets
-        .insert(snippet_block.name.clone(), snippet)
+        .insert(&snippet_block.name, snippet)
         .is_some()
     {
         anyhow::bail!(
@@ -556,17 +579,19 @@ fn register_snippet(
     Ok(())
 }
 
-fn translate_block(
-    block: &Block,
-    file: &Path,
-    inherited_scope: &TranslationScope,
-    snippet_stack: &mut Vec<String>,
+fn translate_block<'a>(
+    block: &'a Block,
+    file: &'a Path,
+    inherited_scope: &TranslationScope<'_, 'a>,
+    snippet_stack: &mut Vec<&'a str>,
 ) -> anyhow::Result<ServerConfigurationBlock> {
-    let local_scope = collect_block_scope(&block.statements, file)?;
-    let scope = inherited_scope.extend(local_scope);
+    let scope = TranslationScope {
+        definitions: collect_block_scope(&block.statements, file)?,
+        parent: Some(inherited_scope),
+    };
     let mut translated =
         MergedBlock::new(Some(span_from(file, block.span.line, block.span.column)));
-    translated.matchers.clone_from(&scope.matchers);
+    translated.matchers = scope.visible_matchers();
 
     for statement in &block.statements {
         match statement {
@@ -600,24 +625,24 @@ fn translate_block(
     Ok(translated.into_block())
 }
 
-fn merge_directive_into_block(
-    directive: &Directive,
-    file: &Path,
-    scope: &TranslationScope,
+fn merge_directive_into_block<'a>(
+    directive: &'a Directive,
+    file: &'a Path,
+    scope: &TranslationScope<'_, 'a>,
     block: &mut MergedBlock,
-    snippet_stack: &mut Vec<String>,
+    snippet_stack: &mut Vec<&'a str>,
 ) -> anyhow::Result<()> {
     if let Some(snippet) = resolve_snippet_directive(directive, scope, file)? {
-        if snippet_stack.iter().any(|name| name == &snippet.0) {
+        if snippet_stack.contains(&snippet.name) {
             let mut cycle = snippet_stack.clone();
-            cycle.push(snippet.0.clone());
+            cycle.push(snippet.name);
             anyhow::bail!("Snippet cycle detected: {}", cycle.join(" -> "));
         }
 
-        snippet_stack.push(snippet.0);
+        snippet_stack.push(snippet.name);
         block.merge(MergedBlock::from(translate_block(
-            &snippet.1.block,
-            &snippet.1.file,
+            snippet.block,
+            snippet.file,
             scope,
             snippet_stack,
         )?));
@@ -646,11 +671,11 @@ fn merge_directive_into_block(
     Ok(())
 }
 
-fn resolve_snippet_directive(
+fn resolve_snippet_directive<'a>(
     directive: &Directive,
-    scope: &TranslationScope,
+    scope: &TranslationScope<'_, 'a>,
     file: &Path,
-) -> anyhow::Result<Option<(String, SnippetDefinition)>> {
+) -> anyhow::Result<Option<SnippetDefinition<'a>>> {
     if directive.block.is_some() {
         return Ok(None);
     }
@@ -665,11 +690,7 @@ fn resolve_snippet_directive(
 
     let snippet_name = value_to_plain_string(snippet_arg, file, "Snippet references")?;
 
-    Ok(scope
-        .snippets
-        .get(&snippet_name)
-        .cloned()
-        .map(|snippet| (snippet_name, snippet)))
+    Ok(scope.snippet(&snippet_name))
 }
 
 fn translate_host_pattern(host_pattern: &ferronconf::HostPattern) -> HostMergeKey {

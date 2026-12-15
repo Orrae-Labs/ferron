@@ -414,3 +414,52 @@ fn adapt_orders_hosts_wildcard_then_names_then_ips() {
         ]
     );
 }
+
+#[test]
+fn adapt_block_snippet_shadows_top_level_snippet() {
+    // Requirement: a snippet defined inside a block shadows a top-level
+    // snippet with the same name for uses inside that block, and the
+    // top-level snippet still applies elsewhere.
+    let dir = TestDir::new();
+    let main = dir.write(
+        "main.conf",
+        r"
+snippet defaults {
+    header X-Outer 1
+}
+
+inner.example.com {
+    snippet defaults {
+        header X-Inner 1
+    }
+    use defaults
+}
+
+outer.example.com {
+    use defaults
+}
+",
+    );
+
+    let config = adapt_file(&main);
+    let http_ports = config.ports.get("http").expect("http ports should exist");
+    let header_name_of = |host: &str| {
+        let (_, block) = http_ports[0]
+            .hosts
+            .iter()
+            .find(|(filters, _)| filters.host.as_deref() == Some(host))
+            .expect("host should exist");
+        let headers = block.directives.get("header").expect("header should exist");
+        assert_eq!(headers.len(), 1);
+        headers[0].args[0].as_str().map(str::to_string)
+    };
+
+    assert_eq!(
+        header_name_of("inner.example.com").as_deref(),
+        Some("X-Inner")
+    );
+    assert_eq!(
+        header_name_of("outer.example.com").as_deref(),
+        Some("X-Outer")
+    );
+}
