@@ -21,7 +21,6 @@ pub(crate) enum JsonErrorFormat {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct JsonErrorConfig {
-    pub enabled: bool,
     /// Output format (RFC 9457 problem details or simple JSON).
     pub format: JsonErrorFormat,
     /// Base URI for the `type` field in RFC 9457 format. `{status}` is replaced with the HTTP status code.
@@ -33,7 +32,6 @@ pub(crate) struct JsonErrorConfig {
 impl Default for JsonErrorConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             format: JsonErrorFormat::default(),
             type_uri: "about:blank".to_string(),
             trace_id: true,
@@ -42,13 +40,15 @@ impl Default for JsonErrorConfig {
 }
 
 impl JsonErrorConfig {
-    pub(crate) fn from_config(config: &LayeredConfiguration) -> Self {
+    /// Returns `None` when `json_errors` is absent or disabled.
+    pub(crate) fn from_config(config: &LayeredConfiguration) -> Option<Self> {
         let mut result = Self::default();
+        let mut enabled = false;
 
         let entries = config.get_entries("json_errors", true);
 
         for entry in &entries {
-            result.enabled = entry.get_flag();
+            enabled = entry.get_flag();
 
             if let Some(children) = &entry.children {
                 if let Some(format) = children.get_value("format").and_then(|v| v.as_str()) {
@@ -72,6 +72,6 @@ impl JsonErrorConfig {
             }
         }
 
-        result
+        enabled.then_some(result)
     }
 }

@@ -96,10 +96,9 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
             return Ok(true);
         }
 
-        let config = JsonErrorConfig::from_config(&ctx.configuration);
-        if !config.enabled {
+        let Some(config) = JsonErrorConfig::from_config(&ctx.configuration) else {
             return Ok(true);
-        }
+        };
 
         let status = ctx.error_code;
         let description = status_description(status);
