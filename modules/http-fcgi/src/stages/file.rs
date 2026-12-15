@@ -87,8 +87,9 @@ impl FcgiFileStage {
         // so strip it here to avoid double slashes in the env var value.
         let path_info = ctx
             .path_info
-            .clone()
-            .and_then(|p| p.strip_prefix('/').map(std::borrow::ToOwned::to_owned));
+            .as_deref()
+            .and_then(|path_info| path_info.strip_prefix('/'))
+            .map(str::to_owned);
         let env_builder = env_builder
             .server("Ferron".to_string())
             .script_path(file_path, file_root, path_info)
