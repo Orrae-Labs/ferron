@@ -230,7 +230,6 @@ fn emit_drift_check(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
         .load(std::sync::atomic::Ordering::Relaxed);
 
     if is_drift && !was_drift {
-        // Transition: no drift -> drift detected
         event_sink.emit(Event::Log(LogEvent {
             level: ferron_observability::LogLevel::Warn,
             message: "Configuration drift detected: configuration source has changed but has not been reloaded".to_string(),
@@ -241,7 +240,6 @@ fn emit_drift_check(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
 
         }));
     } else if !is_drift && was_drift {
-        // Transition: drift -> no drift (resolved after reload)
         event_sink.emit(Event::Log(LogEvent {
             level: ferron_observability::LogLevel::Info,
             message: "Configuration drift resolved: configuration has been reloaded".to_string(),
