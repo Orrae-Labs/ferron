@@ -27,7 +27,7 @@ pub struct DnsRecord {
     pub record_type: DnsRecordType,
     /// Record value (e.g. `"1.2.3.4"` for A records).
     pub value: String,
-    /// Time-to-live in seconds. Must be >= the client's [`DnsClient::minimum_ttl`].
+    /// Time-to-live in seconds.
     pub ttl: u32,
 }
 
@@ -119,8 +119,6 @@ impl std::error::Error for DnsProviderError {}
 #[async_trait]
 pub trait DnsClient: Send + Sync {
     /// Returns the minimum TTL (in seconds) allowed by this DNS provider.
-    ///
-    /// Any [`DnsRecord::ttl`] below this value will be rejected.
     fn minimum_ttl(&self) -> u32;
 
     /// Creates or updates a DNS record.
