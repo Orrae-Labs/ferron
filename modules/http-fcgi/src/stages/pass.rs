@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
-use crate::config::FcgiConfiguration;
+use crate::config::{FcgiConfiguration, Mode};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -34,12 +34,12 @@ impl FcgiPassStage {
         ctx: &mut HttpContext,
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
-        if !config.pass {
+        if let Mode::Scripts { extensions } = &config.mode {
             // Not pass
 
             if ctx.configuration.get_entry("index", false).is_none() {
                 // Inject default index extensions
-                let index_files = default_index_files(&config.extensions);
+                let index_files = default_index_files(extensions);
                 if !index_files.is_empty() {
                     let mut directives = FxHashMap::default();
                     directives.insert(

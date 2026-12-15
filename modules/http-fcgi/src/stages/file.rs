@@ -6,7 +6,7 @@ use ferron_http::HttpFileContext;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
-use crate::config::FcgiConfiguration;
+use crate::config::{FcgiConfiguration, Mode};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -30,20 +30,16 @@ impl FcgiFileStage {
         ctx: &mut HttpFileContext,
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
-        if config.pass {
+        let Mode::Scripts { extensions } = &config.mode else {
             // Pass
             return Ok(true);
-        }
+        };
 
         if !ctx
             .file_path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| {
-                config
-                    .extensions
-                    .contains(&format!(".{}", e.to_lowercase()))
-            })
+            .is_some_and(|e| extensions.contains(&format!(".{}", e.to_lowercase())))
         {
             // FastCGI not applicable for this file extension
             return Ok(true);

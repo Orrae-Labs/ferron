@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::ProxyBody;
-use crate::client::{ClientError, FcgiClient};
+use crate::client::{ClientError, FcgiClient, LocalLimitId};
 use crate::util::{SendWrapBody, TrackedBody};
 
 /// Unit of the request counters, kept out of the stages because a literal `{request}` next to a
@@ -133,7 +133,7 @@ pub(super) async fn execute(
     if let Some(limit) = backend.local_limit {
         client.set_local_limit(backend_url, limit).await;
     }
-    let local_limit = client.get_local_limit(backend_url).await;
+    let local_limit_id = client.local_limit_id(backend_url).await;
 
     let request_start = Instant::now();
 
@@ -142,7 +142,7 @@ pub(super) async fn execute(
         http,
         backend_url,
         &backend,
-        local_limit,
+        local_limit_id,
         request,
         env_builder,
     )
@@ -189,12 +189,12 @@ async fn send_request(
     http: &mut HttpContext,
     backend_url: &str,
     backend: &Backend<'_>,
-    local_limit: Option<usize>,
+    local_limit_id: Option<LocalLimitId>,
     request: HttpRequest,
     env_builder: cegla_fcgi::client::CgiBuilder,
 ) -> Result<Option<Response<ProxyBody>>, PipelineError> {
     let mut conn_item = match client
-        .get_connection(backend_url, backend.keepalive, local_limit)
+        .get_connection(backend_url, backend.keepalive, local_limit_id)
         .await
     {
         Ok(conn) => conn,

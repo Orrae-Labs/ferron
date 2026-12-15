@@ -128,8 +128,17 @@ pub(crate) struct FcgiClient {
     /// Global connection limit
     global_limit: usize,
     /// Per-upstream local limits
-    local_limits: Arc<RwLock<HashMap<String, usize>>>,
+    local_limit_ids: Arc<RwLock<HashMap<String, LocalLimitId>>>,
 }
+
+/// Index of a per-backend connection limit in the pool, as `connpool::Pool::set_local_limit`
+/// returns it; not the limit itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct LocalLimitId(usize);
 
 impl FcgiClient {
     /// Create a new `FastCGI` client.
@@ -137,7 +146,7 @@ impl FcgiClient {
         Self {
             pool: Arc::new(connpool::Pool::new(global_limit)),
             global_limit,
-            local_limits: Arc::new(RwLock::new(HashMap::new())),
+            local_limit_ids: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -163,12 +172,15 @@ impl FcgiClient {
         &self,
         url: &str,
         keep_alive: bool,
-        local_limit: Option<usize>,
+        local_limit_id: Option<LocalLimitId>,
     ) -> Result<ConnpoolItem, ClientError> {
         // Try to get from pool first
         let mut item = self
             .pool
-            .pull_with_wait_local_limit(url.to_string(), local_limit)
+            .pull_with_wait_local_limit(
+                url.to_string(),
+                local_limit_id.map(|LocalLimitId(index)| index),
+            )
             .await;
         if let Some(inner) = item.inner_mut() {
             // Check if connection is closed
@@ -193,16 +205,17 @@ impl FcgiClient {
 
     /// Set local connection limit for a specific upstream.
     pub(crate) async fn set_local_limit(&self, url: &str, limit: usize) {
-        let mut limits = self.local_limits.write().await;
-        if let std::collections::hash_map::Entry::Vacant(e) = limits.entry(url.to_string()) {
-            e.insert(self.pool.set_local_limit(limit));
+        let mut local_limit_ids = self.local_limit_ids.write().await;
+        if let std::collections::hash_map::Entry::Vacant(e) = local_limit_ids.entry(url.to_string())
+        {
+            e.insert(LocalLimitId(self.pool.set_local_limit(limit)));
         }
     }
 
     /// Get local connection limit for a specific upstream.
-    pub(crate) async fn get_local_limit(&self, url: &str) -> Option<usize> {
-        let limits = self.local_limits.read().await;
-        limits.get(url).copied()
+    pub(crate) async fn local_limit_id(&self, url: &str) -> Option<LocalLimitId> {
+        let local_limit_ids = self.local_limit_ids.read().await;
+        local_limit_ids.get(url).copied()
     }
 }
 
@@ -211,7 +224,7 @@ impl Clone for FcgiClient {
         Self {
             pool: self.pool.clone(),
             global_limit: self.global_limit,
-            local_limits: self.local_limits.clone(),
+            local_limit_ids: self.local_limit_ids.clone(),
         }
     }
 }
