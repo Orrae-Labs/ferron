@@ -159,27 +159,29 @@ impl Stage<HttpContext> for HttpBufferStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<bool, PipelineError> {
+        let request_directive = ctx
+            .configuration
+            .get_value("buffer_request", true)
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number);
+        let response_directive = ctx
+            .configuration
+            .get_value("buffer_response", true)
+            .and_then(ferron_core::config::ServerConfigurationValue::as_number);
+
         let request_buffer_size = parse_buffer_size(
-            ctx.configuration
-                .get_value("buffer_request", true)
-                .and_then(ferron_core::config::ServerConfigurationValue::as_number),
+            request_directive,
             "Invalid `buffer_request` directive value",
         )?;
-
         let response_buffer_size = parse_buffer_size(
-            ctx.configuration
-                .get_value("buffer_response", true)
-                .and_then(ferron_core::config::ServerConfigurationValue::as_number),
+            response_directive,
             "Invalid `buffer_response` directive value",
         )?;
 
-        let capacity = request_buffer_size
-            .map_or(0, NonZeroUsize::get)
-            .max(response_buffer_size.map_or(0, NonZeroUsize::get));
-        ctx.get_span_attributes().insert(
-            "ferron.buffer.capacity",
-            TraceAttributeValue::I64(i64::try_from(capacity).unwrap_or(i64::MAX)),
-        );
+        let capacity = request_directive
+            .unwrap_or(0)
+            .max(response_directive.unwrap_or(0));
+        ctx.get_span_attributes()
+            .insert("ferron.buffer.capacity", TraceAttributeValue::I64(capacity));
 
         if let Some(max_size) = request_buffer_size {
             if ctx.req.as_ref().is_some_and(|req| {
