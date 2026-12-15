@@ -1,22 +1,40 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::signed_delta;
-
-use ferron_core::cast::{u64_to_f64, usize_to_f64};
+use ferron_core::cast::usize_to_f64;
 use ferron_observability::{
     CompositeEventSink, Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
 };
-use windows::Win32::Foundation::{FILETIME, HANDLE};
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
+cfg_select! {
+    target_os = "linux" => {
+        mod linux;
+        use self::linux::read_process_state;
+    }
+    windows => {
+        mod windows;
+        use self::windows::read_process_state;
+    }
+}
+
+/// Signed difference `current - previous` of two gauge readings, saturating at
+/// the `i64` bounds instead of wrapping.
+fn signed_delta(current: u64, previous: u64) -> i64 {
+    if current >= previous {
+        i64::try_from(current - previous).unwrap_or(i64::MAX)
+    } else {
+        i64::try_from(previous - current).map_or(i64::MIN, |decrease| -decrease)
+    }
+}
+
+/// Tracks the previous state of process metrics for delta calculations.
 struct ProcessState {
     instant: Instant,
     previous_cpu_user_time: f64,
     previous_cpu_system_time: f64,
     previous_rss: u64,
     previous_vms: u64,
+    previous_fds_open: usize,
 }
 
 impl Default for ProcessState {
@@ -27,82 +45,29 @@ impl Default for ProcessState {
             previous_cpu_system_time: 0.0,
             previous_rss: 0,
             previous_vms: 0,
+            previous_fds_open: 0,
         }
     }
 }
 
+/// A point-in-time snapshot of process metrics.
 struct ProcessStateSnapshot {
     cpu_user_time: f64,
     cpu_system_time: f64,
-    working_set: u64,
-    pagefile_usage: u64,
+    rss: u64,
+    vms: u64,
+    /// `None` on platforms without a Unix file descriptor count.
+    fds_open: Option<usize>,
 }
 
-fn filetime_to_seconds(ft: FILETIME) -> f64 {
-    let total_100ns = u64::from(ft.dwHighDateTime) << 32 | u64::from(ft.dwLowDateTime);
-    u64_to_f64(total_100ns) / 10_000_000.0
-}
-
-fn read_process_state() -> Option<ProcessStateSnapshot> {
-    // SAFETY: `GetCurrentProcess` takes no arguments and returns a pseudo
-    // handle for the calling process; it cannot fail and needs no cleanup.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
-    let process_handle: HANDLE = unsafe { GetCurrentProcess() };
-
-    let mut creation_time = FILETIME::default();
-    let mut exit_time = FILETIME::default();
-    let mut kernel_time = FILETIME::default();
-    let mut user_time = FILETIME::default();
-
-    // SAFETY: `process_handle` is the current-process pseudo handle, which is
-    // always valid, and each out pointer is a live, writable local `FILETIME`
-    // that outlives the call.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
-    let times_result = unsafe {
-        GetProcessTimes(
-            process_handle,
-            &raw mut creation_time,
-            &raw mut exit_time,
-            &raw mut kernel_time,
-            &raw mut user_time,
-        )
-    };
-    if let Err(e) = times_result {
-        ferron_core::log_debug!("GetProcessTimes failed: {}", e);
-        return None;
-    }
-
-    let user_seconds = filetime_to_seconds(user_time);
-    let kernel_seconds = filetime_to_seconds(kernel_time);
-
-    let Ok(pmc_size) = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()) else {
-        // The struct is a few dozen bytes, so this branch is never taken.
-        ferron_core::log_debug!("PROCESS_MEMORY_COUNTERS size does not fit in u32");
-        return None;
-    };
-    let mut pmc = PROCESS_MEMORY_COUNTERS::default();
-    // SAFETY: `process_handle` is the current-process pseudo handle, `pmc` is a
-    // live, writable `PROCESS_MEMORY_COUNTERS`, and `pmc_size` is its exact size.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
-    let memory_result = unsafe { GetProcessMemoryInfo(process_handle, &raw mut pmc, pmc_size) };
-    if let Err(e) = memory_result {
-        ferron_core::log_debug!("GetProcessMemoryInfo failed: {}", e);
-        return None;
-    }
-
-    Some(ProcessStateSnapshot {
-        cpu_user_time: user_seconds,
-        cpu_system_time: kernel_seconds,
-        working_set: u64::try_from(pmc.WorkingSetSize).unwrap_or(u64::MAX),
-        pagefile_usage: u64::try_from(pmc.PagefileUsage).unwrap_or(u64::MAX),
-    })
-}
-
+/// Runs the background process metrics collection loop.
+///
+/// Collects metrics every 1 second and emits them through the composite event sink.
 #[expect(
     clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+    reason = "`pub(super)` is the narrowest scope that reaches the caller in the crate root; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn collect_process_metrics(
+pub(super) async fn collect_process_metrics(
     event_sink: Arc<CompositeEventSink>,
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
@@ -122,17 +87,26 @@ pub(crate) async fn collect_process_metrics(
 
         let cpu_user_time_increase = snapshot.cpu_user_time - state.previous_cpu_user_time;
         let cpu_system_time_increase = snapshot.cpu_system_time - state.previous_cpu_system_time;
+        let fd_increase = snapshot.fds_open.map(|fds_open| {
+            let increase = signed_delta(
+                u64::try_from(fds_open).unwrap_or(u64::MAX),
+                u64::try_from(state.previous_fds_open).unwrap_or(u64::MAX),
+            );
+            state.previous_fds_open = fds_open;
+            increase
+        });
         state.previous_cpu_user_time = snapshot.cpu_user_time;
         state.previous_cpu_system_time = snapshot.cpu_system_time;
 
-        let rss_diff = signed_delta(snapshot.working_set, state.previous_rss);
-        let vms_diff = signed_delta(snapshot.pagefile_usage, state.previous_vms);
-        state.previous_rss = snapshot.working_set;
-        state.previous_vms = snapshot.pagefile_usage;
+        let rss_diff = signed_delta(snapshot.rss, state.previous_rss);
+        let vms_diff = signed_delta(snapshot.vms, state.previous_vms);
+        state.previous_rss = snapshot.rss;
+        state.previous_vms = snapshot.vms;
 
         let elapsed = state.instant.elapsed().as_secs_f64();
         state.instant = Instant::now();
 
+        // Avoid division by zero (shouldn't happen with 1s interval, but be safe)
         if elapsed <= 0.0 {
             continue;
         }
@@ -143,25 +117,40 @@ pub(crate) async fn collect_process_metrics(
 
         emit_metrics(
             &event_sink,
-            cpu_user_time_increase,
-            cpu_system_time_increase,
-            cpu_user_utilization,
-            cpu_system_utilization,
-            rss_diff,
-            vms_diff,
+            &MetricDeltas {
+                cpu_user_time_increase,
+                cpu_system_time_increase,
+                cpu_user_utilization,
+                cpu_system_utilization,
+                rss_diff,
+                vms_diff,
+                fd_increase,
+            },
         );
     }
 }
 
-fn emit_metrics(
-    event_sink: &CompositeEventSink,
+/// Values computed for one collection interval.
+struct MetricDeltas {
     cpu_user_time_increase: f64,
     cpu_system_time_increase: f64,
     cpu_user_utilization: f64,
     cpu_system_utilization: f64,
     rss_diff: i64,
     vms_diff: i64,
-) {
+    fd_increase: Option<i64>,
+}
+
+fn emit_metrics(event_sink: &CompositeEventSink, deltas: &MetricDeltas) {
+    let &MetricDeltas {
+        cpu_user_time_increase,
+        cpu_system_time_increase,
+        cpu_user_utilization,
+        cpu_system_utilization,
+        rss_diff,
+        vms_diff,
+        fd_increase,
+    } = deltas;
     event_sink.emit(Event::Metric(MetricEvent {
         name: "process.cpu.time",
         attributes: vec![("cpu.mode", MetricAttributeValue::String("user".to_string()))],
@@ -233,4 +222,34 @@ fn emit_metrics(
         description: Some("The amount of committed virtual memory."),
         trace_context: None,
     }));
+
+    if let Some(fd_increase) = fd_increase {
+        event_sink.emit(Event::Metric(MetricEvent {
+            name: "process.unix.file_descriptor.count",
+            attributes: vec![],
+            ty: MetricType::UpDownCounter,
+            value: MetricValue::I64(fd_increase),
+            unit: Some("{file_descriptor}"),
+            description: Some("Number of unix file descriptors in use by the process."),
+            trace_context: None,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signed_delta;
+
+    #[test]
+    fn signed_delta_is_the_difference_inside_i64() {
+        assert_eq!(signed_delta(10, 3), 7);
+        assert_eq!(signed_delta(3, 10), -7);
+        assert_eq!(signed_delta(5, 5), 0);
+    }
+
+    #[test]
+    fn signed_delta_saturates_instead_of_wrapping() {
+        assert_eq!(signed_delta(u64::MAX, 0), i64::MAX);
+        assert_eq!(signed_delta(0, u64::MAX), i64::MIN);
+    }
 }
