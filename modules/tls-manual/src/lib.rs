@@ -154,17 +154,11 @@ impl Provider<TlsContext> for TlsManualProvider {
 /// Returns an error when the file cannot be read or holds invalid PEM.
 pub fn load_certs(filename: &str) -> std::io::Result<Vec<CertificateDer<'static>>> {
     let mut certfile = std::fs::File::open(filename)?;
-    CertificateDer::pem_reader_iter(&mut certfile)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| match e {
-            rustls_pki_types::pem::Error::Io(err) => err,
-            other @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
-            | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
-            | rustls_pki_types::pem::Error::Base64Decode(_)
-            | rustls_pki_types::pem::Error::NoItemsFound
-            | rustls_pki_types::pem::Error::SectionTooLarge
-            | _) => std::io::Error::other(other),
-        })
+    match CertificateDer::pem_reader_iter(&mut certfile).collect::<Result<Vec<_>, _>>() {
+        Ok(certs) => Ok(certs),
+        Err(rustls_pki_types::pem::Error::Io(err)) => Err(err),
+        Err(err) => Err(std::io::Error::other(err)),
+    }
 }
 
 /// Loads a private key from file
