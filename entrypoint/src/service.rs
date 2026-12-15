@@ -6,7 +6,9 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::cli::ConfigSource;
 use ferron_core::loader::ModuleLoader;
+use ferron_core::logging::LogLevel;
 use windows_service::{
     define_windows_service,
     service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStatus, ServiceType},
@@ -14,11 +16,7 @@ use windows_service::{
     service_dispatcher,
 };
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) const SERVICE_NAME: &str = "Ferron";
+const SERVICE_NAME: &str = "Ferron";
 
 const SERVICE_DISPLAY_NAME: &str = "Ferron web server";
 
@@ -27,9 +25,7 @@ const SERVICE_DESCRIPTION: &str =
 
 /// Command-line parameters passed from `run_service` to the service thread.
 struct ServiceParams {
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: ConfigSource,
     verbose: bool,
 }
 
@@ -45,19 +41,23 @@ static MODULE_LOADERS: parking_lot::Mutex<Option<Vec<Box<dyn ModuleLoader>>>> =
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn run_service(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: ConfigSource,
     verbose: bool,
     loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let log_level = if verbose {
+        LogLevel::Debug
+    } else {
+        LogLevel::Info
+    };
+    ferron_core::logging::init_service_logger(SERVICE_NAME, log_level)?;
+    ferron_core::log_info!(
+        "Starting {} in Windows service mode",
+        env!("CARGO_PKG_NAME")
+    );
+
     // The dispatcher starts the service once per process, so the cell is empty here.
-    let _params_already_set = PARAMS.set(ServiceParams {
-        config_path,
-        config_params,
-        config_adapter,
-        verbose,
-    });
+    let _params_already_set = PARAMS.set(ServiceParams { config, verbose });
     *MODULE_LOADERS.lock() = Some(loaders);
 
     define_windows_service!(ffi_service_entry, service_main);
@@ -145,14 +145,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let server_result = crate::run(
-        params.config_path.clone(),
-        params.config_params.clone(),
-        params.config_adapter.clone(),
-        params.verbose,
-        false,
-        module_loaders,
-    );
+    let server_result = crate::run(&params.config, params.verbose, module_loaders);
 
     if let Err(e) = server_result {
         ferron_core::log_error!("Server error: {}", e);

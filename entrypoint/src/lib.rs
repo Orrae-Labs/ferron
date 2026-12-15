@@ -194,16 +194,11 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             #[cfg(windows)]
             service,
         } => {
-            #[cfg(not(windows))]
-            let service = false;
-            run(
-                config.path,
-                config.params,
-                config.adapter,
-                verbose,
-                service,
-                loaders,
-            )?;
+            #[cfg(windows)]
+            if service {
+                return service::run_service(config, verbose, loaders);
+            }
+            run(&config, verbose, loaders)?;
         }
         #[cfg(unix)]
         Commands::Daemon {
@@ -211,7 +206,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
             verbose,
             pid_file,
         } => {
-            run_daemon(config, verbose, pid_file.as_deref(), loaders)?;
+            run_daemon(&config, verbose, pid_file.as_deref(), loaders)?;
         }
         Commands::Validate { config, json } => {
             if !json && !ferron_core::logging::is_init() {
@@ -253,7 +248,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), Box<dyn std::er
 
 #[cfg(unix)]
 fn run_daemon(
-    config: ConfigSource,
+    config: &ConfigSource,
     verbose: bool,
     pid_file: Option<&str>,
     loaders: Vec<Box<dyn ModuleLoader>>,
@@ -272,7 +267,7 @@ fn run_daemon(
     }
 
     log_info!("Validating configuration before daemonizing...");
-    let loaders = validate(&config, loaders, false, false, false)?;
+    let loaders = validate(config, loaders, false, false, false)?;
     log_info!("Configuration validation successful");
 
     if let Some(pid_path) = pid_file
@@ -313,14 +308,7 @@ fn run_daemon(
     log_info!("Signal handlers installed (SIGINT, SIGTERM -> shutdown, SIGHUP -> reload)");
 
     log_info!("Starting web server as daemon...");
-    run(
-        config.path,
-        config.params,
-        config.adapter,
-        verbose,
-        false,
-        loaders,
-    )?;
+    run(config, verbose, loaders)?;
 
     Ok(())
 }
@@ -566,19 +554,9 @@ fn print_validation_result(
     Ok(())
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(
-        clippy::needless_pass_by_value,
-        reason = "on Windows `config_adapter` moves into `service::run_service`"
-    )
-)]
 pub(crate) fn run(
-    config_path: Option<String>,
-    config_params: Option<String>,
-    config_adapter: Option<String>,
+    config: &ConfigSource,
     verbose: bool,
-    service: bool,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let log_level = if verbose {
@@ -586,27 +564,6 @@ pub(crate) fn run(
     } else {
         LogLevel::Info
     };
-
-    #[cfg(windows)]
-    {
-        if service {
-            ferron_core::logging::init_service_logger(service::SERVICE_NAME, log_level)?;
-            ferron_core::log_info!(
-                "Starting {} in Windows service mode",
-                env!("CARGO_PKG_NAME")
-            );
-
-            return service::run_service(
-                config_path,
-                config_params,
-                config_adapter,
-                verbose,
-                loaders,
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = service; // silence unused variable warning
 
     if !ferron_core::logging::is_init() {
         ferron_core::logging::init_stdio_logger(log_level)?;
@@ -632,10 +589,10 @@ pub(crate) fn run(
     }
     let registry = registry_builder.build();
 
-    let mut config_adapter_name = config_adapter.as_deref();
-    let mut config_adapter_params = config_params.map_or_default(|s| parse_config_params(&s));
+    let mut config_adapter_name = config.adapter.as_deref();
+    let mut config_adapter_params = config.params.as_deref().map_or_default(parse_config_params);
 
-    let path = config_path.unwrap_or_else(|| "./ferron.conf".to_string());
+    let path = config.path.as_deref().unwrap_or("./ferron.conf");
 
     if config_adapter_name.is_none()
         && let Some(ext) = std::path::Path::new(&path)
@@ -651,7 +608,7 @@ pub(crate) fn run(
     }
 
     if config_adapter_params.is_empty() {
-        config_adapter_params.insert("file".to_string(), path);
+        config_adapter_params.insert("file".to_string(), path.to_owned());
     }
 
     let config_adapter_name = config_adapter_name.ok_or_else(|| {
