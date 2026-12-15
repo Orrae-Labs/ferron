@@ -30,8 +30,9 @@ impl FcgiFileStage {
         ctx: &mut HttpFileContext,
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
-        let Mode::Scripts { extensions } = &config.mode else {
-            return Ok(true);
+        let extensions = match &config.mode {
+            Mode::Pass => return Ok(true),
+            Mode::Scripts { extensions } => extensions,
         };
 
         if !ctx

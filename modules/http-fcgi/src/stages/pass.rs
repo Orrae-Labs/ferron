@@ -34,34 +34,39 @@ impl FcgiPassStage {
         ctx: &mut HttpContext,
         config: FcgiConfiguration,
     ) -> Result<bool, PipelineError> {
-        if let Mode::Scripts { extensions } = &config.mode {
-            if ctx.configuration.get_entry("index", false).is_none() {
-                let index_files = default_index_files(extensions);
-                if !index_files.is_empty() {
-                    let mut directives = FxHashMap::default();
-                    directives.insert(
-                        "index".to_string(),
-                        vec![ServerConfigurationDirectiveEntry {
-                            args: index_files
-                                .into_iter()
-                                .map(|index_file| {
-                                    ServerConfigurationValue::String(index_file.to_string(), None)
-                                })
-                                .collect(),
-                            children: None,
+        match &config.mode {
+            Mode::Pass => {}
+            Mode::Scripts { extensions } => {
+                if ctx.configuration.get_entry("index", false).is_none() {
+                    let index_files = default_index_files(extensions);
+                    if !index_files.is_empty() {
+                        let mut directives = FxHashMap::default();
+                        directives.insert(
+                            "index".to_string(),
+                            vec![ServerConfigurationDirectiveEntry {
+                                args: index_files
+                                    .into_iter()
+                                    .map(|index_file| {
+                                        ServerConfigurationValue::String(
+                                            index_file.to_string(),
+                                            None,
+                                        )
+                                    })
+                                    .collect(),
+                                children: None,
+                                span: None,
+                            }],
+                        );
+                        let block = ServerConfigurationBlock {
+                            directives: Arc::new(directives),
+                            matchers: FxHashMap::default(),
                             span: None,
-                        }],
-                    );
-                    let block = ServerConfigurationBlock {
-                        directives: Arc::new(directives),
-                        matchers: FxHashMap::default(),
-                        span: None,
-                    };
-                    ctx.configuration.add_layer(Arc::new(block));
+                        };
+                        ctx.configuration.add_layer(Arc::new(block));
+                    }
                 }
+                return Ok(true);
             }
-
-            return Ok(true);
         }
 
         let Some(mut request) = ctx.req.take() else {

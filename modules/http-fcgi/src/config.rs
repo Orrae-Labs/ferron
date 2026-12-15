@@ -139,7 +139,6 @@ impl FcgiConfiguration {
     }
 }
 
-/// Collects the `extension` arguments of an `fcgi` block, lowercased.
 fn configured_extensions(cgi_children: &ServerConfigurationBlock) -> HashSet<String> {
     cgi_children
         .directives
