@@ -19,7 +19,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use typemap_rev::TypeMapKey;
 
 use crate::body_replacer::BodyReplacer;
-use crate::config::{ReplaceConfig, ReplaceRule};
+use crate::config::{MimeFilter, ReplaceConfig, ReplaceRule};
 
 /// Metric unit for counters that count responses (a UCUM annotation, not a format argument).
 const RESPONSE_UNIT: &str = "{response}";
@@ -68,7 +68,7 @@ impl HttpReplaceStage {
 
     fn matches_mime_type(
         content_type: Option<&http::HeaderValue>,
-        filter_types: &[String],
+        mime_filter: &MimeFilter,
     ) -> bool {
         let Some(ct) = content_type else {
             return false;
@@ -78,13 +78,7 @@ impl HttpReplaceStage {
         let ct_str = String::from_utf8_lossy(ct.as_bytes());
         let mime_type = ct_str.split(';').next().unwrap_or(&ct_str).trim();
 
-        for filter in filter_types {
-            if filter == "*" || filter == mime_type {
-                return true;
-            }
-        }
-
-        false
+        mime_filter.matches(mime_type)
     }
 }
 
@@ -173,7 +167,7 @@ impl Stage<HttpContext> for HttpReplaceStage {
         }
 
         let content_type = response.headers().get(CONTENT_TYPE);
-        if !Self::matches_mime_type(content_type, &config.filter_types) {
+        if !Self::matches_mime_type(content_type, &config.mime_filter) {
             ctx.events.emit(Event::Metric(MetricEvent {
                 name: "ferron.replace.skipped_mime",
                 attributes: vec![],
@@ -390,7 +384,7 @@ mod tests {
         let mut ctx = make_context(Some(HttpResponse::Custom(response)), directives.clone());
 
         let mut config = ReplaceConfig::from_config(&make_layered_config(directives));
-        config.filter_types = vec!["text/html".to_string()];
+        config.mime_filter = MimeFilter::Only(vec!["text/html".to_string()]);
         ctx.extensions
             .insert::<ReplaceStateKey>(ReplaceState { config });
 
