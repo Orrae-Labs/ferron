@@ -10,19 +10,16 @@ use chrono::{DateTime, Local};
 use ferron_core::cast::u64_to_f64;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
-use ferron_http::HttpRequest;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::util::anti_xss::anti_xss;
-use ferron_http::{HttpFileContext, HttpResponse, format_page};
-use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
-};
-use http::{HeaderValue, Method, Response, StatusCode, header};
-use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Empty, Full};
+use ferron_http::{HttpFileContext, format_page};
+use ferron_observability::TraceAttributeValue;
+use http::{Method, Response, StatusCode, header};
+use http_body_util::{BodyExt, Full};
+
+use super::reply::{Reply, empty_body, method_reply, respond};
 
 pub struct DirectoryListingStage;
 
@@ -99,40 +96,13 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
         );
 
         let method = request.method().clone();
-
-        if method == Method::OPTIONS {
-            let response = Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header(header::ALLOW, "GET, HEAD, POST, OPTIONS")
-                .body(Empty::new().map_err(|never| match never {}).boxed_unsync());
-            respond_built(ctx, request, response, 204, "options");
-            return Ok(StageOutcome::Stop);
-        }
-
-        if method != Method::GET && method != Method::HEAD && method != Method::POST {
-            let mut allow_headers = http::HeaderMap::new();
-            allow_headers.insert(
-                header::ALLOW,
-                HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
-            );
-            respond(
-                ctx,
-                request,
-                HttpResponse::BuiltinError(405, Some(allow_headers)),
-                405,
-                "method_not_allowed",
-            );
+        if let Some(reply) = method_reply(&method) {
+            respond(ctx, request, reply);
             return Ok(StageOutcome::Stop);
         }
 
         if !ctx.http.configuration.get_flag("directory_listing", false) {
-            respond(
-                ctx,
-                request,
-                HttpResponse::BuiltinError(403, None),
-                403,
-                "listing_disabled",
-            );
+            respond(ctx, request, Reply::builtin(403, None, "listing_disabled"));
             return Ok(StageOutcome::Stop);
         }
 
@@ -165,63 +135,16 @@ impl Stage<HttpFileContext> for DirectoryListingStage {
             .header(header::CONTENT_TYPE, "text/html")
             .header(header::CONTENT_LENGTH, html.len());
 
-        let response = if method == Method::HEAD {
-            builder.body(Empty::new().map_err(|never| match never {}).boxed_unsync())
+        let body = if method == Method::HEAD {
+            empty_body()
         } else {
-            builder.body(
-                Full::new(Bytes::from(html))
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
-            )
+            Full::new(Bytes::from(html))
+                .map_err(|never| match never {})
+                .boxed_unsync()
         };
 
-        respond_built(ctx, request, response, 200, "listing");
+        respond(ctx, request, Reply::custom(builder, body, "listing"));
         Ok(StageOutcome::Stop)
-    }
-}
-
-/// Stores the response and the request in the context, sets the status
-/// span attribute, and emits the metric.
-fn respond(
-    ctx: &mut HttpFileContext,
-    request: HttpRequest,
-    response: HttpResponse,
-    status_code: u16,
-    outcome: &'static str,
-) {
-    ctx.http.req = Some(request);
-    ctx.http.res = Some(response);
-    ctx.get_span_attributes().insert(
-        "http.response.status_code",
-        TraceAttributeValue::I64(i64::from(status_code)),
-    );
-    emit_listing_response_metric(ctx, status_code, outcome);
-}
-
-/// Like [`respond`], for a built response; a response whose builder
-/// rejected a header becomes a 500.
-fn respond_built(
-    ctx: &mut HttpFileContext,
-    request: HttpRequest,
-    response: http::Result<Response<UnsyncBoxBody<Bytes, io::Error>>>,
-    status_code: u16,
-    outcome: &'static str,
-) {
-    match response {
-        Ok(response) => respond(
-            ctx,
-            request,
-            HttpResponse::Custom(response),
-            status_code,
-            outcome,
-        ),
-        Err(_) => respond(
-            ctx,
-            request,
-            HttpResponse::BuiltinError(500, None),
-            500,
-            "internal_error",
-        ),
     }
 }
 
@@ -246,27 +169,6 @@ async fn read_description(path: &Path, root: &Path, symlink_mode: SymlinkMode) -
         read_buf.truncate(read);
         buf.extend(read_buf);
     }
-}
-
-fn emit_listing_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: &'static str) {
-    ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.static.responses",
-        attributes: vec![
-            (
-                "http.response.status_code",
-                MetricAttributeValue::I64(i64::from(status_code)),
-            ),
-            (
-                "ferron.static.outcome",
-                MetricAttributeValue::StaticStr(outcome),
-            ),
-        ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
-        unit: Some("{response}"),
-        description: Some("Number of static file responses by outcome."),
-        trace_context: current_event_trace_context(&ctx.http),
-    }));
 }
 
 fn file_icon(ext: Option<&str>) -> &'static str {

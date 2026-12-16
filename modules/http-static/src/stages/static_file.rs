@@ -1,31 +1,25 @@
 //! Static file serving stage with streaming I/O and optional zerocopy.
 
 use std::collections::BTreeSet;
-use std::io;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use ferron_core::config::ServerConfigurationValue;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferron_core::registry::StageConstraint;
 use ferron_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferron_http::file_descriptor::{ReusedFile, SymlinkMode};
 use ferron_http::span::HttpContextSpanExt;
-use ferron_http::trace_context::current_event_trace_context;
 use ferron_http::util::parse_q_value_header_grouped::parse_q_value_header_grouped;
-use ferron_http::{HttpFileContext, HttpRequest, HttpResponse};
-use ferron_observability::{
-    Event, MetricAttributeValue, MetricEvent, MetricType, MetricValue, TraceAttributeValue,
-};
+use ferron_http::{HttpFileContext, HttpRequest};
+use ferron_observability::TraceAttributeValue;
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderValue};
 use http::response::Builder;
 use http::{HeaderMap, Method, Response, StatusCode};
 use http_body::Frame;
-use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Empty, StreamBody};
+use http_body_util::{BodyExt, StreamBody};
 
 use crate::util::compression::{
     Compression, ContentCoding, NON_COMPRESSIBLE_FILE_EXTENSIONS, PREFERRED_CONTENT_ENCODING,
@@ -37,6 +31,7 @@ mod dictionary;
 use ferron_compression_dictionary::{MatchPattern, USE_AS_DICTIONARY};
 
 use self::dictionary::{SelectedDelta, SkipReason, delta_request, open_delta};
+use super::reply::{Reply, ResponseBody, empty_body, method_reply, respond};
 use crate::util::etag::{
     build_etag_header_map, build_last_modified_header_map, construct_etag, if_none_match_lists,
     not_modified_etag, split_etag_request,
@@ -47,8 +42,6 @@ use crate::util::multipart_byterange::MultipartByterangeBody;
 use crate::util::range::{RangeParseError, parse_range_header};
 use crate::util::zerocopy::{ZerocopyFd, install_zerocopy, zerocopy_fd};
 
-type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
-
 pub struct StaticFileStage;
 
 impl Default for StaticFileStage {
@@ -56,81 +49,6 @@ impl Default for StaticFileStage {
     fn default() -> Self {
         Self
     }
-}
-
-fn emit_static_response_metric(ctx: &HttpFileContext, status_code: u16, outcome: &'static str) {
-    ctx.http.events.emit(Event::Metric(MetricEvent {
-        name: "ferron.static.responses",
-        attributes: vec![
-            (
-                "http.response.status_code",
-                MetricAttributeValue::I64(i64::from(status_code)),
-            ),
-            (
-                "ferron.static.outcome",
-                MetricAttributeValue::StaticStr(outcome),
-            ),
-        ],
-        ty: MetricType::Counter,
-        value: MetricValue::U64(1),
-        unit: Some("{response}"),
-        description: Some("Number of static file responses by outcome."),
-        trace_context: current_event_trace_context(&ctx.http),
-    }));
-}
-
-/// A finished static file response, with the status and outcome that the
-/// metric and the span record.
-struct Reply {
-    response: HttpResponse,
-    status: u16,
-    outcome: &'static str,
-}
-
-impl Reply {
-    /// A built-in error page with optional extra headers.
-    const fn builtin(status: u16, headers: Option<HeaderMap>, outcome: &'static str) -> Self {
-        Self {
-            response: HttpResponse::BuiltinError(status, headers),
-            status,
-            outcome,
-        }
-    }
-
-    /// The answer for a response whose builder rejected a header.
-    const fn build_failure() -> Self {
-        Self::builtin(500, None, "internal_error")
-    }
-
-    /// Builds a custom response, or the 500 reply if a header is invalid.
-    fn custom(builder: Builder, body: ResponseBody, status: u16, outcome: &'static str) -> Self {
-        builder.body(body).map_or_else(
-            |_| Self::build_failure(),
-            |response| Self {
-                response: HttpResponse::Custom(response),
-                status,
-                outcome,
-            },
-        )
-    }
-}
-
-/// Stores the reply and the request in the context, emits the metric, and
-/// sets the status span attribute.
-#[inline]
-fn respond(ctx: &mut HttpFileContext, request: HttpRequest, reply: Reply) {
-    ctx.http.req = Some(request);
-    ctx.http.res = Some(reply.response);
-    emit_static_response_metric(ctx, reply.status, reply.outcome);
-    ctx.get_span_attributes().insert(
-        "http.response.status_code",
-        TraceAttributeValue::I64(i64::from(reply.status)),
-    );
-}
-
-/// An empty response body.
-fn empty_body() -> ResponseBody {
-    Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
 /// Adds the configured `Cache-Control` value; a value that is not a valid
@@ -307,24 +225,8 @@ async fn serve(
     modified: Option<SystemTime>,
 ) -> Result<Reply, PipelineError> {
     let method = request.method();
-    if method == Method::OPTIONS {
-        let builder = Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .header(header::ALLOW, "GET, HEAD, POST, OPTIONS");
-        return Ok(Reply::custom(builder, empty_body(), 204, "options"));
-    }
-
-    if method != Method::GET && method != Method::HEAD && method != Method::POST {
-        let mut allow_headers = HeaderMap::new();
-        allow_headers.insert(
-            header::ALLOW,
-            HeaderValue::from_static("GET, HEAD, POST, OPTIONS"),
-        );
-        return Ok(Reply::builtin(
-            405,
-            Some(allow_headers),
-            "method_not_allowed",
-        ));
+    if let Some(reply) = method_reply(method) {
+        return Ok(reply);
     }
 
     let rep = Representation::read(ctx, length, modified);
@@ -372,7 +274,7 @@ async fn serve(
     let builder = full_response_builder(ctx, request, &rep, &variant);
 
     if is_head {
-        return Ok(Reply::custom(builder, empty_body(), 200, "head"));
+        return Ok(Reply::custom(builder, empty_body(), "head"));
     }
 
     full_body_reply(ctx, builder, file, variant, rep.length).await
@@ -637,7 +539,7 @@ fn delta_if_none_match_reply(
     {
         builder = builder.header(header::CACHE_CONTROL, cache_control_value);
     }
-    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+    Some(Reply::custom(builder, empty_body(), "not_modified"))
 }
 
 /// Evaluates If-None-Match against the file's `ETag`.
@@ -664,7 +566,7 @@ fn if_none_match_reply(
         .header(header::ETAG, &full_etag)
         .header(header::VARY, rep.vary.clone());
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
-    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+    Some(Reply::custom(builder, empty_body(), "not_modified"))
 }
 
 /// Evaluates If-Modified-Since. A date that does not parse is ignored
@@ -686,7 +588,7 @@ fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<
         .header(header::VARY, rep.vary.clone());
     let builder = with_last_modified(builder, rep.modified);
     let builder = with_cache_control(builder, rep.cache_control.as_deref());
-    Some(Reply::custom(builder, empty_body(), 304, "not_modified"))
+    Some(Reply::custom(builder, empty_body(), "not_modified"))
 }
 
 /// What a `Range` request gets.
@@ -792,7 +694,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
                 )
                 .boxed_unsync()
             };
-            Reply::custom(builder, body, 206, "partial_content")
+            Reply::custom(builder, body, "partial_content")
         }
         RangePlan::Single { start, end } => {
             let content_len = end - start + 1;
@@ -815,7 +717,7 @@ fn range_reply(plan: RangePlan, file: ReusedFile, rep: Representation, is_head: 
                 StreamBody::new(FileStream::new(file, start, Some(end + 1)).map_ok(Frame::data))
                     .boxed_unsync()
             };
-            Reply::custom(builder, body, 206, "partial_content")
+            Reply::custom(builder, body, "partial_content")
         }
     }
 }
@@ -915,12 +817,10 @@ fn full_response_builder(
             // representation does not get a 304 for this body.
             Variant::Delta(delta) => construct_etag(&delta_etag_opaque(etag, delta), None, true),
             Variant::Original(compression) => {
-                let etag_suffix = compression.etag_suffix().unwrap_or("");
-                format!("W/\"{etag}{etag_suffix}\"")
+                construct_etag(etag, compression.header_value(), true)
             }
             Variant::Precompressed { coding, .. } => {
-                let coding = coding.token();
-                format!("W/\"{etag}-precompress-{coding}\"")
+                construct_etag(&format!("{etag}-precompress"), Some(coding.token()), true)
             }
         };
         builder = builder.header(header::ETAG, full_etag);
@@ -1020,11 +920,7 @@ async fn full_body_reply(
     };
     // zincio-http's zerocopy bypasses the body entirely, using sendfile_exact.
     install_zerocopy(&mut response, send_fd);
-    Ok(Reply {
-        response: HttpResponse::Custom(response),
-        status: 200,
-        outcome: "full",
-    })
+    Ok(Reply::from_response(response, "full"))
 }
 
 /// A streaming body over the first `length` bytes of `file`.

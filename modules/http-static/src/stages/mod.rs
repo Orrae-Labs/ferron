@@ -2,6 +2,7 @@
 
 mod error_page;
 mod listing;
+mod reply;
 mod static_file;
 
 pub use error_page::ErrorPageStage;

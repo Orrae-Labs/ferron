@@ -78,18 +78,6 @@ impl Compression {
             _ => None,
         }
     }
-
-    /// Returns the `ETag` suffix for this compression.
-    #[inline]
-    pub(crate) const fn etag_suffix(self) -> Option<&'static str> {
-        match self {
-            Self::Gzip => Some("-gzip"),
-            Self::Brotli => Some("-br"),
-            Self::Deflate => Some("-deflate"),
-            Self::Zstd => Some("-zstd"),
-            Self::Identity => None,
-        }
-    }
 }
 
 /// A content coding other than identity.
