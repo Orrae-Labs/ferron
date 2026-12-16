@@ -67,11 +67,6 @@ impl EventSink for StatsdEventSink {
     }
 }
 
-/// Parse the `StatsD` backend configuration from a `ServerConfigurationBlock`
-fn parse_statsd_config(config: &ServerConfigurationBlock) -> StatsdBackendConfig {
-    StatsdBackendConfig::parse_config(config)
-}
-
 /// Format the full metric name by prepending the configured prefix.
 fn format_metric_name(event: &MetricEvent, config: &StatsdBackendConfig) -> String {
     config.prefix.as_ref().map_or_else(
@@ -300,7 +295,7 @@ async fn run_statsd_consumer(
             .observability_event_queue_len
             .fetch_sub(1, Ordering::Relaxed);
 
-        let config = parse_statsd_config(&msg.log_config);
+        let config = StatsdBackendConfig::parse_config(&msg.log_config);
 
         // (Re)create the connected UDP socket when the target address changes.
         let needs_socket = match sender.as_ref() {
