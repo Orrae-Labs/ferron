@@ -64,10 +64,10 @@ use crate::transport::client::{ExportResult, OtlpTransport};
 const METRIC_SCOPE: &str = "ferron";
 
 /// A stored exemplar: one sample measurement that carried a trace context.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct StoredExemplar {
-    trace_id: Vec<u8>,
-    span_id: Vec<u8>,
+    trace_id: [u8; 16],
+    span_id: [u8; 8],
     time: u64,
     value: Scalar,
 }
@@ -304,7 +304,7 @@ impl Series {
     #[inline]
     fn export(&self, now: u64) -> (String, String, String, SeriesPoint) {
         let attributes = self.attributes.clone();
-        let exemplars = self.exemplar.iter().cloned().map(exemplar_proto).collect();
+        let exemplars = self.exemplar.iter().copied().map(exemplar_proto).collect();
         let point = match &self.aggregate {
             Aggregate::Sum { value, monotonic } => SeriesPoint::Sum {
                 monotonic: *monotonic,
@@ -369,8 +369,8 @@ fn exemplar_proto(
     crate::proto::opentelemetry::proto::metrics::v1::Exemplar {
         filtered_attributes: Vec::new(),
         time_unix_nano: exemplar.time,
-        span_id: exemplar.span_id,
-        trace_id: exemplar.trace_id,
+        span_id: exemplar.span_id.to_vec(),
+        trace_id: exemplar.trace_id.to_vec(),
         value: Some(match exemplar.value {
             Scalar::Double(v) => exemplar::Value::AsDouble(v),
             Scalar::Int(v) => exemplar::Value::AsInt(v),

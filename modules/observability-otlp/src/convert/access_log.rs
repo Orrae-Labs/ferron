@@ -93,8 +93,8 @@ pub(crate) fn build_access_log_record(
             decode_span_id(&trace_context.span_id),
         )
     {
-        trace_id = t;
-        span_id = s;
+        trace_id = t.to_vec();
+        span_id = s.to_vec();
         flags = u32::from(trace_context.sampled.unwrap_or(false));
     }
 

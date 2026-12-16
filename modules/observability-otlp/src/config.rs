@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -50,7 +51,7 @@ pub(crate) struct SignalConfig {
     /// Batch flush interval override for logs/traces (`export_interval`).
     pub export_interval: Option<Duration>,
     /// Batch size override for logs/traces (`export_batch_size`).
-    pub export_batch_size: Option<usize>,
+    pub export_batch_size: Option<NonZeroUsize>,
     /// Metrics collection interval override (`read_interval`).
     pub read_interval: Option<Duration>,
     /// Compress export requests with gzip (`gzip`).
@@ -166,9 +167,8 @@ impl SignalConfig {
         let export_batch_size = children
             .get_value("export_batch_size")
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-            // A negative size used to wrap to a huge value; it now saturates to
-            // `usize::MAX` the same way on every pointer width.
-            .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+            // A negative size, or one beyond `usize` on this target, saturates.
+            .and_then(|n| usize::try_from(n).map_or(Some(NonZeroUsize::MAX), NonZeroUsize::new));
 
         let read_interval = children
             .get_value("read_interval")

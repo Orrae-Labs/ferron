@@ -228,8 +228,8 @@ fn resolve_parent(
         Some(Parent::ById {
             trace_id, span_id, ..
         }) => Some(ParentRef {
-            trace_id: decode_trace_id(trace_id.as_bytes())?,
-            span_id: decode_span_id(span_id.as_bytes())?,
+            trace_id: decode_trace_id(trace_id.as_bytes())?.to_vec(),
+            span_id: decode_span_id(span_id.as_bytes())?.to_vec(),
         }),
         None => None,
     }
@@ -244,8 +244,8 @@ struct ParentRef {
 /// dropped.
 #[inline]
 fn build_link(link: &SpanLink) -> Option<span::Link> {
-    let trace_id = decode_trace_id(link.trace_id.as_bytes())?;
-    let span_id = decode_span_id(link.span_id.as_bytes())?;
+    let trace_id = decode_trace_id(link.trace_id.as_bytes())?.to_vec();
+    let span_id = decode_span_id(link.span_id.as_bytes())?.to_vec();
     let attributes: Vec<KeyValue> = link
         .attributes
         .iter()

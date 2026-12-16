@@ -47,6 +47,7 @@ pub mod fuzz {
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -487,7 +488,9 @@ impl Drop for OtlpObservabilityModule {
 #[inline]
 fn batch_config(signal: &SignalConfig) -> BatchConfig {
     BatchConfig {
-        batch_size: signal.export_batch_size.unwrap_or(DEFAULT_BATCH_SIZE),
+        batch_size: signal
+            .export_batch_size
+            .map_or(DEFAULT_BATCH_SIZE, NonZeroUsize::get),
         interval: signal.export_interval.unwrap_or(DEFAULT_FLUSH_INTERVAL),
         ..BatchConfig::default()
     }

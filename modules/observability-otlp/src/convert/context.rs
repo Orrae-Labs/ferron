@@ -9,8 +9,8 @@ use crate::proto::opentelemetry::proto::trace::v1::Span;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
-    decode_hex_id(hex_ascii, 16)
+pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<[u8; 16]> {
+    decode_hex_id(hex_ascii)
 }
 
 /// Decode a 16-char hex-ASCII span ID into its 8 raw bytes.
@@ -20,18 +20,15 @@ pub(crate) fn decode_trace_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn decode_span_id(hex_ascii: &[u8]) -> Option<Vec<u8>> {
-    decode_hex_id(hex_ascii, 8)
+pub(crate) fn decode_span_id(hex_ascii: &[u8]) -> Option<[u8; 8]> {
+    decode_hex_id(hex_ascii)
 }
 
 #[inline]
-fn decode_hex_id(hex_ascii: &[u8], expected_len: usize) -> Option<Vec<u8>> {
-    let s = std::str::from_utf8(hex_ascii).ok()?;
-    if s.len() != expected_len * 2 {
-        return None;
-    }
-    let bytes = hex::decode(s).ok()?;
-    if bytes.iter().all(|byte| *byte == 0) {
+fn decode_hex_id<const N: usize>(hex_ascii: &[u8]) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    hex::decode_to_slice(hex_ascii, &mut bytes).ok()?;
+    if bytes == [0; N] {
         // Zero IDs are invalid in OTLP.
         return None;
     }
@@ -53,8 +50,8 @@ pub(super) struct RequestedIds {
 #[must_use]
 pub(super) fn parse_requested_ids(trace_context: &EventTraceContext) -> RequestedIds {
     RequestedIds {
-        trace_id: decode_trace_id(&trace_context.trace_id).and_then(|v| v.try_into().ok()),
-        span_id: decode_span_id(&trace_context.span_id).and_then(|v| v.try_into().ok()),
+        trace_id: decode_trace_id(&trace_context.trace_id),
+        span_id: decode_span_id(&trace_context.span_id),
     }
 }
 
