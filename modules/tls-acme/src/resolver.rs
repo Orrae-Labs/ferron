@@ -32,19 +32,19 @@ pub enum AcmeResolverInner {
 /// Used as the inner resolver in `TlsAcmeResolver`.
 #[derive(Debug)]
 pub struct AcmeResolver {
-    pub(crate) certified_key_lock: AcmeResolverInner,
+    pub(crate) source: AcmeResolverInner,
     on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
 }
 
 impl AcmeResolver {
-    /// Creates a new `AcmeResolver` from a certified key lock.
+    /// Creates a new `AcmeResolver` from its certificate source.
     #[must_use]
     pub const fn new(
-        certified_key_lock: AcmeResolverInner,
+        source: AcmeResolverInner,
         on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
     ) -> Self {
         Self {
-            certified_key_lock,
+            source,
             on_demand_tx,
         }
     }
@@ -53,7 +53,7 @@ impl AcmeResolver {
 impl ResolvesServerCert for AcmeResolver {
     fn resolve(&self, client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let server_name_string = client_hello.server_name().map(String::from);
-        let certified_key_option = match &self.certified_key_lock {
+        let certified_key_option = match &self.source {
             AcmeResolverInner::Eager(i) => i.try_read().ok().and_then(|g| g.clone()),
             AcmeResolverInner::OnDemand(i) => i
                 .try_read()
@@ -121,7 +121,7 @@ impl TlsAcmeResolver {
     /// Creates a new `TlsAcmeResolver`.
     ///
     /// # Arguments
-    /// * `certified_key_lock` - Lock for the ACME-obtained certified key.
+    /// * `source` - Where the resolver finds the ACME-obtained certified key.
     /// * `tls_alpn_01_resolvers` - Optional shared list of TLS-ALPN-01 data locks.
     /// * `serving` - ALPN, OCSP and session ticket settings.
     /// * `on_demand_tx` - On-demand request channel and port, in on-demand mode.
@@ -133,14 +133,14 @@ impl TlsAcmeResolver {
             rustls::ServerConfig,
             rustls::server::WantsServerCert,
         >,
-        certified_key_lock: AcmeResolverInner,
+        source: AcmeResolverInner,
         tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
         serving: TlsServingOptions,
         on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, u16)>,
         error_message: Arc<parking_lot::RwLock<Option<String>>>,
         challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
     ) -> Self {
-        let acme_resolver = Arc::new(AcmeResolver::new(certified_key_lock, on_demand_tx));
+        let acme_resolver = Arc::new(AcmeResolver::new(source, on_demand_tx));
         let TlsServingOptions {
             alpn_protocols,
             ocsp_handle,
