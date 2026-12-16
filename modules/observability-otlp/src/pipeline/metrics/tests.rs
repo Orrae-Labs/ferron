@@ -302,12 +302,12 @@ fn gauges_and_histograms_refuse_other_instruments() {
         MetricValue::U64(1)
     ));
     assert!(apply(&mut gauge, &MetricType::Gauge, MetricValue::I64(-4)));
-    assert!(matches!(
+    std::assert_matches!(
         gauge,
         Aggregate::Gauge {
             value: Scalar::Int(-4)
         }
-    ));
+    );
 
     let mut histogram = Aggregate::Histogram(HistogramAgg::Explicit(ExplicitHistogram::new()));
     assert!(!apply(

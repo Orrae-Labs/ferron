@@ -459,15 +459,12 @@ mod tests {
 
         let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
-        assert!(
-            matches!(
-                &result,
-                ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
-                    code: tonic::Code::ResourceExhausted,
-                    ..
-                }))
-            ),
-            "unexpected result: {result:?}"
+        std::assert_matches!(
+            result,
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
+                code: tonic::Code::ResourceExhausted,
+                ..
+            }))
         );
         assert_eq!(state.call_count.load(Ordering::SeqCst), 1);
     }
@@ -479,15 +476,12 @@ mod tests {
 
         let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
-        assert!(
-            matches!(
-                &result,
-                ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
-                    code: tonic::Code::InvalidArgument,
-                    ..
-                }))
-            ),
-            "unexpected result: {result:?}"
+        std::assert_matches!(
+            result,
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
+                code: tonic::Code::InvalidArgument,
+                ..
+            }))
         );
         assert_eq!(state.call_count.load(Ordering::SeqCst), 1);
     }

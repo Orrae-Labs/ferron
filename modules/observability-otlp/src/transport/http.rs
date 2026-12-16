@@ -554,10 +554,10 @@ mod tests {
 
         let result = signal.export(&request, &test_retry()).await;
 
-        assert!(matches!(
+        std::assert_matches!(
             result,
             ExportResult::Failure(ExportFailure::Permanent(FailureReason::Encode { .. }))
-        ));
+        );
     }
 
     #[tokio::test]
@@ -687,15 +687,12 @@ mod tests {
 
         let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
-        assert!(
-            matches!(
-                &result,
-                ExportResult::Failure(ExportFailure::Permanent(FailureReason::HttpStatus {
-                    status: StatusCode::BAD_REQUEST,
-                    ..
-                }))
-            ),
-            "unexpected result: {result:?}"
+        std::assert_matches!(
+            result,
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::HttpStatus {
+                status: StatusCode::BAD_REQUEST,
+                ..
+            }))
         );
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
@@ -722,12 +719,9 @@ mod tests {
 
         let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
-        assert!(
-            matches!(
-                &result,
-                ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge))
-            ),
-            "unexpected result: {result:?}"
+        std::assert_matches!(
+            result,
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge))
         );
     }
 
