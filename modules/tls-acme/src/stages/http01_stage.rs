@@ -11,7 +11,7 @@ use ferron_http::{HttpContext, HttpResponse};
 use http::Response;
 use http_body_util::{BodyExt, Full};
 
-use crate::challenge::http01::find_key_authorization;
+use crate::challenge::http01::{ACME_CHALLENGE_PATH_PREFIX, find_key_authorization};
 use crate::get_or_init_task_state;
 
 /// Stage that handles HTTP-01 ACME challenge requests.
@@ -45,34 +45,22 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
             return Ok(StageOutcome::Continue);
         };
 
-        let path = req.uri().path();
-
-        if !path.starts_with("/.well-known/acme-challenge/") {
+        let Some(token) = req.uri().path().strip_prefix(ACME_CHALLENGE_PATH_PREFIX) else {
             return Ok(StageOutcome::Continue);
-        }
+        };
 
         // Look up the key authorization from the shared ACME state:
         // first in-memory locks, then challenge files published by peers.
         let task_state = get_or_init_task_state();
-        let key_authorization = {
+        let in_memory = {
             let resolvers = task_state.http_01_resolvers.read().await;
-            find_key_authorization(path, &resolvers)
+            find_key_authorization(token, &resolvers)
         };
-        let key_authorization = if let Some(ka) = key_authorization {
-            Some(ka)
+        let key_authorization = if in_memory.is_some() {
+            in_memory
         } else {
-            let token = path
-                .strip_prefix(crate::challenge::http01::ACME_CHALLENGE_PATH_PREFIX)
-                .unwrap_or("");
             let dirs = task_state.active_challenge_cache_dirs().await;
-            let mut found = None;
-            for dir in &dirs {
-                if let Some(ka) = crate::challenge_sync::load_http01_challenge(dir, token).await {
-                    found = Some(ka);
-                    break;
-                }
-            }
-            found
+            load_published_key_authorization(&dirs, token).await
         };
 
         if let Some(key_authorization) = key_authorization {
@@ -98,4 +86,24 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
         // No matching token found, let the pipeline continue (could eventually 404)
         Ok(StageOutcome::Continue)
     }
+}
+
+/// Returns the key authorization for `token` from the first challenge cache
+/// directory in `dirs` that has a challenge file published for it.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
+async fn load_published_key_authorization(
+    dirs: &[std::path::PathBuf],
+    token: &str,
+) -> Option<String> {
+    for dir in dirs {
+        if let Some(key_authorization) =
+            crate::challenge_sync::load_http01_challenge(dir, token).await
+        {
+            return Some(key_authorization);
+        }
+    }
+    None
 }
