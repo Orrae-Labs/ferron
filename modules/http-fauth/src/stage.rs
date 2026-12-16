@@ -448,15 +448,12 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             Ok(cfgs) if cfgs.is_empty() => return Ok(StageOutcome::Continue), // No forwarded auth configured
             Ok(cfgs) => cfgs,
             Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("fauth: configuration error: {e}"),
-                    summary: "Forwarded auth configuration error".into(),
-                    target: "ferron-http-fauth",
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.res = Some(ferron_http::HttpResponse::BuiltinError(500, None));
+                respond_internal_error(
+                    ctx,
+                    format!("fauth: configuration error: {e}"),
+                    "Forwarded auth configuration error",
+                    e.to_string(),
+                );
                 return Ok(StageOutcome::Stop);
             }
         };

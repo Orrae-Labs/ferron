@@ -167,6 +167,57 @@ fn no_verification_tls_config() -> Result<Arc<ClientConfig>, rustls::Error> {
     ))
 }
 
+/// How an HTTP connection runs over an established stream.
+enum Transport {
+    Plain,
+    Tls {
+        host: String,
+        config: Arc<ClientConfig>,
+    },
+}
+
+impl Transport {
+    /// TLS to `host` with `verified_config`, or without server certificate verification when
+    /// `no_verification` is set.
+    fn tls(
+        host: String,
+        no_verification: bool,
+        verified_config: Arc<ClientConfig>,
+    ) -> Result<Self, rustls::Error> {
+        let config = if no_verification {
+            no_verification_tls_config()?
+        } else {
+            verified_config
+        };
+        Ok(Self::Tls { host, config })
+    }
+}
+
+/// Runs the HTTP handshake over `stream`, wrapped in TLS when `transport` asks for it; ALPN picks
+/// HTTP/2 or HTTP/1.1 over TLS, and plain streams use HTTP/1.1.
+async fn handshake_over<S>(
+    stream: S,
+    transport: Transport,
+) -> Result<SendRequestWrapper, Box<dyn std::error::Error + Send + Sync>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+{
+    let (host, tls_config) = match transport {
+        Transport::Plain => return http1_handshake(ZincioIo::new(stream)).await,
+        Transport::Tls { host, config } => (host, config),
+    };
+    let tls_stream = tokio_rustls::TlsConnector::from(tls_config)
+        .with_alpn(vec![b"http/1.1".to_vec(), b"h2".to_vec()])
+        .connect(host.try_into()?, stream)
+        .await?;
+
+    if tls_stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+        http2_handshake(ZincioIo::new(tls_stream)).await
+    } else {
+        http1_handshake(ZincioIo::new(tls_stream)).await
+    }
+}
+
 /// Establish a new connection to the authentication backend.
 #[expect(
     clippy::future_not_send,
@@ -178,46 +229,29 @@ async fn establish_connection(
     tls_config: Arc<ClientConfig>,
 ) -> Result<ConnpoolItemInner, Box<dyn std::error::Error + Send + Sync>> {
     let uri: Uri = url.parse()?;
+    let https = uri.scheme_str() == Some("https");
 
-    // For HTTPS, use TLS connector
-    if uri.scheme_str() == Some("https") {
-        let hostname = uri
-            .host()
-            .ok_or_else(|| anyhow::anyhow!("missing host"))?
-            .to_owned();
-        let port = uri.port_u16().unwrap_or(443);
-        let addr = format!("{hostname}:{port}");
-        let stream = zincio::net::TcpStream::connect(addr).await?.into_poll()?;
-
-        let tls_config = if no_verification {
-            no_verification_tls_config()?
-        } else {
-            // Use the default config with verification
-            tls_config
-        };
-        let tls_stream = tokio_rustls::TlsConnector::from(tls_config)
-            .with_alpn(vec![b"http/1.1".to_vec(), b"h2".to_vec()])
-            .connect(hostname.try_into()?, stream)
-            .await?;
-
-        let wrapper = if tls_stream.get_ref().1.alpn_protocol() == Some(b"h2") {
-            http2_handshake(ZincioIo::new(tls_stream)).await?
-        } else {
-            http1_handshake(ZincioIo::new(tls_stream)).await?
-        };
-
-        Ok(ConnpoolItemInner { client: wrapper })
+    let (host, default_port) = if https {
+        (
+            uri.host().ok_or_else(|| anyhow::anyhow!("missing host"))?,
+            443,
+        )
     } else {
-        // For HTTP, connect directly
-        let host = uri.host().ok_or("Missing host in URI")?;
-        let port = uri.port_u16().unwrap_or(80);
-        let addr = format!("{host}:{port}");
-        let stream = zincio::net::TcpStream::connect(addr).await?.into_poll()?;
+        (uri.host().ok_or("Missing host in URI")?, 80)
+    };
+    let port = uri.port_u16().unwrap_or(default_port);
+    let stream = zincio::net::TcpStream::connect(format!("{host}:{port}"))
+        .await?
+        .into_poll()?;
 
-        let wrapper = http1_handshake(ZincioIo::new(stream)).await?;
-
-        Ok(ConnpoolItemInner { client: wrapper })
-    }
+    let transport = if https {
+        Transport::tls(host.to_owned(), no_verification, tls_config)?
+    } else {
+        Transport::Plain
+    };
+    Ok(ConnpoolItemInner {
+        client: handshake_over(stream, transport).await?,
+    })
 }
 
 /// Shared state for the forwarded authentication client.
@@ -290,36 +324,21 @@ impl ForwardedAuthClient {
                     .into_poll()?;
 
                 let url: Uri = url.parse()?;
-
-                if url.scheme_str() == Some("https") {
-                    let hostname = url
-                        .host()
-                        .ok_or_else(|| anyhow::anyhow!("missing host"))?
-                        .to_owned();
-                    let tls_config = if no_verification {
-                        no_verification_tls_config()?
-                    } else {
-                        // Use the default config with verification
-                        self.tls_config.clone()
-                    };
-                    let tls_stream = tokio_rustls::TlsConnector::from(tls_config)
-                        .with_alpn(vec![b"http/1.1".to_vec(), b"h2".to_vec()])
-                        .connect(hostname.try_into()?, stream)
-                        .await?;
-
-                    let wrapper = if tls_stream.get_ref().1.alpn_protocol() == Some(b"h2") {
-                        http2_handshake(ZincioIo::new(tls_stream)).await?
-                    } else {
-                        http1_handshake(ZincioIo::new(tls_stream)).await?
-                    };
-
-                    Ok(ConnpoolItemInner { client: wrapper })
+                let transport = if url.scheme_str() == Some("https") {
+                    Transport::tls(
+                        url.host()
+                            .ok_or_else(|| anyhow::anyhow!("missing host"))?
+                            .to_owned(),
+                        no_verification,
+                        self.tls_config.clone(),
+                    )?
                 } else {
-                    // For HTTP over Unix socket, connect directly
-                    let wrapper = http1_handshake(ZincioIo::new(stream)).await?;
+                    Transport::Plain
+                };
 
-                    Ok(ConnpoolItemInner { client: wrapper })
-                }
+                Ok(ConnpoolItemInner {
+                    client: handshake_over(stream, transport).await?,
+                })
             }
         } else {
             establish_connection(url, no_verification, self.tls_config.clone()).await

@@ -43,8 +43,77 @@ enum RequestHeaderEdit {
     Remove(HeaderName),
 }
 
-/// Parse a single `request_header` entry, supporting `+Name` (append), `-Name` (remove), and
-/// bare `Name` (replace) forms.
+/// The name argument of a `request_header` entry: `+Name` appends, `-Name` removes, and a bare
+/// `Name` replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum RequestHeaderSpec<'spec> {
+    Add(&'spec str),
+    Replace(&'spec str),
+    Remove(&'spec str),
+}
+
+/// A `request_header` name that is not a valid HTTP header name.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InvalidRequestHeaderName {
+    name: String,
+    source: http::header::InvalidHeaderName,
+}
+
+impl std::fmt::Display for InvalidRequestHeaderName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Invalid header name '{}': {}", self.name, self.source)
+    }
+}
+
+impl std::error::Error for InvalidRequestHeaderName {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl<'spec> RequestHeaderSpec<'spec> {
+    pub(crate) fn parse(spec: &'spec str) -> Self {
+        match (spec.strip_prefix('+'), spec.strip_prefix('-')) {
+            (Some(name), _) => Self::Add(name),
+            (None, Some(name)) => Self::Remove(name),
+            (None, None) => Self::Replace(spec),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'spec str {
+        match self {
+            Self::Add(name) | Self::Replace(name) | Self::Remove(name) => name,
+        }
+    }
+
+    pub(crate) const fn needs_value(self) -> bool {
+        match self {
+            Self::Add(_) | Self::Replace(_) => true,
+            Self::Remove(_) => false,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Returns [`InvalidRequestHeaderName`] when the name is not a valid header name.
+    pub(crate) fn header_name(self) -> Result<HeaderName, InvalidRequestHeaderName> {
+        let name = self.name();
+        HeaderName::from_str(name).map_err(|source| InvalidRequestHeaderName {
+            name: name.to_owned(),
+            source,
+        })
+    }
+}
+
+/// Parse a single `request_header` entry.
 fn parse_request_header_entry(
     entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ctx: &ferron_http::HttpContext,
@@ -57,34 +126,24 @@ fn parse_request_header_entry(
         .as_str()
         .ok_or("request_header name must be a string")?;
 
-    match first_arg.chars().next() {
-        Some('+') => {
-            let name = &first_arg[1..];
+    let spec = RequestHeaderSpec::parse(first_arg);
+    match spec {
+        RequestHeaderSpec::Add(_) => {
             let value = entry
                 .args
                 .get(1)
                 .and_then(|v| v.as_string_with_interpolations(ctx))
                 .ok_or("request_header +Name requires a value")?;
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            Ok(RequestHeaderEdit::Add(header_name, value))
+            Ok(RequestHeaderEdit::Add(spec.header_name()?, value))
         }
-        Some('-') => {
-            let name = &first_arg[1..];
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            Ok(RequestHeaderEdit::Remove(header_name))
-        }
-        _ => {
-            let name = first_arg;
+        RequestHeaderSpec::Remove(_) => Ok(RequestHeaderEdit::Remove(spec.header_name()?)),
+        RequestHeaderSpec::Replace(_) => {
             let value = entry
                 .args
                 .get(1)
                 .and_then(|v| v.as_string_with_interpolations(ctx))
                 .ok_or("request_header Name requires a value")?;
-            let header_name = HeaderName::from_str(name)
-                .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            Ok(RequestHeaderEdit::Replace(header_name, value))
+            Ok(RequestHeaderEdit::Replace(spec.header_name()?, value))
         }
     }
 }
@@ -236,4 +295,51 @@ fn parse_auth_to_block(
             .and_then(|m| Method::from_str(&m.to_ascii_uppercase()).ok())
             .unwrap_or(Method::GET),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_header_spec_reads_the_leading_sign() {
+        assert_eq!(
+            RequestHeaderSpec::parse("+X-A"),
+            RequestHeaderSpec::Add("X-A")
+        );
+        assert_eq!(
+            RequestHeaderSpec::parse("-X-A"),
+            RequestHeaderSpec::Remove("X-A")
+        );
+        assert_eq!(
+            RequestHeaderSpec::parse("X-A"),
+            RequestHeaderSpec::Replace("X-A")
+        );
+        assert_eq!(RequestHeaderSpec::parse("+"), RequestHeaderSpec::Add(""));
+        assert_eq!(RequestHeaderSpec::parse(""), RequestHeaderSpec::Replace(""));
+    }
+
+    #[test]
+    fn request_header_spec_only_remove_takes_no_value() {
+        assert!(RequestHeaderSpec::Add("X-A").needs_value());
+        assert!(RequestHeaderSpec::Replace("X-A").needs_value());
+        assert!(!RequestHeaderSpec::Remove("X-A").needs_value());
+    }
+
+    #[test]
+    fn request_header_spec_reports_an_invalid_name() {
+        assert_eq!(
+            RequestHeaderSpec::parse("+X-A").header_name().unwrap(),
+            HeaderName::from_static("x-a")
+        );
+        let error = RequestHeaderSpec::parse("-bad name")
+            .header_name()
+            .unwrap_err();
+        assert_eq!(error.name, "bad name");
+        let message = error.to_string();
+        assert!(
+            message.starts_with("Invalid header name 'bad name': "),
+            "{message}"
+        );
+    }
 }

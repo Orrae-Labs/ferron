@@ -7,9 +7,8 @@ use ferron_core::config::{
 };
 use ferron_core::{check_unused_subdirectives, validate_directive, validate_nested};
 use std::collections::HashMap;
-use std::str::FromStr;
 
-use http::header::HeaderName;
+use crate::config::RequestHeaderSpec;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -128,18 +127,11 @@ fn validate_request_header(
                 ConfigurationValidationError::from("The header name must be a string")
                     .with_span(entry_span(entry))
             })?;
-            let (name, needs_value) = match first.chars().next() {
-                Some('+') => (&first[1..], true),
-                Some('-') => (&first[1..], false),
-                _ => (first, true),
-            };
-            HeaderName::from_str(name).map_err(|parse_err| {
-                ConfigurationValidationError::from(format!(
-                    "Invalid header name '{name}': {parse_err}"
-                ))
-                .with_span(entry_span(entry))
+            let spec = RequestHeaderSpec::parse(first);
+            spec.header_name().map_err(|error| {
+                ConfigurationValidationError::from(error.to_string()).with_span(entry_span(entry))
             })?;
-            if needs_value
+            if spec.needs_value()
                 && entry
                     .args
                     .get(1)
