@@ -50,7 +50,7 @@ pub(crate) use resource::{build_resource, build_scope};
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use traces::{end_span, start_span};
+pub(crate) use traces::convert_trace_event;
 
 /// Convert a [`SystemTime`] into UNIX epoch nanoseconds.
 #[inline]

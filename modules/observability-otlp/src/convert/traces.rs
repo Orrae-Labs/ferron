@@ -33,24 +33,83 @@ fn span_flags(trace_context: Option<&EventTraceContext>) -> u32 {
     }
 }
 
-/// Handle a `TraceEvent::StartSpan`: build the proto span and track it in the
-/// correlation context so `Parent::ByKey` and `EndSpan` can resolve it.
+/// Apply one trace event to the correlation context.
 ///
-/// Returns the span evicted from the correlation context when the LRU cache
-/// overflows (finished with an error status so it is not silently lost).
+/// Returns the span that left the context: the span an `EndSpan` finishes,
+/// or the span a `StartSpan` evicts when the LRU cache overflows.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn start_span(
+pub(crate) fn convert_trace_event(
     event: &TraceEvent,
     correlation: &mut CorrelationContext,
     promotions: &[BaggageKeyPromotion],
     control_plane_metadata: Option<&Arc<BTreeMap<String, String>>>,
     now: SystemTime,
 ) -> Option<Span> {
-    let TraceEvent::StartSpan {
+    match event {
+        TraceEvent::StartSpan {
+            key,
+            name,
+            parent,
+            trace_context,
+            builder_attributes,
+            attributes,
+            links,
+            control_plane_metadata: event_metadata,
+        } => start_span(
+            &SpanStart {
+                key,
+                name,
+                parent: parent.as_ref(),
+                trace_context: trace_context.as_ref(),
+                builder_attributes,
+                attributes,
+                links,
+                // Prefer event-level metadata over provider-level metadata.
+                control_plane_metadata: event_metadata.as_ref().or(control_plane_metadata),
+            },
+            correlation,
+            promotions,
+            now,
+        ),
+        TraceEvent::EndSpan {
+            key,
+            error,
+            attributes,
+            ..
+        } => end_span(key, error.as_deref(), attributes, correlation, now),
+    }
+}
+
+/// The fields of a `TraceEvent::StartSpan`, with the event-level and
+/// provider-level control plane metadata already resolved.
+struct SpanStart<'event> {
+    key: &'event str,
+    name: &'event str,
+    parent: Option<&'event Parent>,
+    trace_context: Option<&'event EventTraceContext>,
+    builder_attributes: &'event [(Cow<'static, str>, TraceAttributeValue)],
+    attributes: &'event [(&'static str, TraceAttributeValue)],
+    links: &'event [SpanLink],
+    control_plane_metadata: Option<&'event Arc<BTreeMap<String, String>>>,
+}
+
+/// Build the proto span and track it in the correlation context so
+/// `Parent::ByKey` and `EndSpan` can resolve it.
+///
+/// Returns the span evicted from the correlation context when the LRU cache
+/// overflows (finished with an error status so it is not silently lost).
+#[inline]
+fn start_span(
+    start: &SpanStart<'_>,
+    correlation: &mut CorrelationContext,
+    promotions: &[BaggageKeyPromotion],
+    now: SystemTime,
+) -> Option<Span> {
+    let SpanStart {
         key,
         name,
         parent,
@@ -58,14 +117,11 @@ pub(crate) fn start_span(
         builder_attributes,
         attributes,
         links,
-        control_plane_metadata: event_metadata,
-    } = event
-    else {
-        return None;
-    };
+        control_plane_metadata,
+    } = *start;
 
-    let requested = trace_context.as_ref().map(parse_requested_ids);
-    let parent_ref = resolve_parent(correlation, parent.as_ref());
+    let requested = trace_context.map(parse_requested_ids);
+    let parent_ref = resolve_parent(correlation, parent);
 
     let trace_id: Vec<u8> = requested.as_ref().and_then(|r| r.trace_id).map_or_else(
         || {
@@ -87,9 +143,7 @@ pub(crate) fn start_span(
     for (key, value) in builder_attributes {
         attrs.push(trace_kv(key.clone(), value));
     }
-    // Prefer event-level metadata over provider-level metadata.
-    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata);
-    if let Some(metadata) = effective_metadata {
+    if let Some(metadata) = control_plane_metadata {
         for (attr_key, value) in metadata.iter() {
             attrs.push(kv(
                 format!("ferron.control_plane.{attr_key}"),
@@ -101,13 +155,13 @@ pub(crate) fn start_span(
         attrs.push(trace_kv(Cow::Borrowed(*key), value));
     }
     // Promote configured baggage keys into span attributes.
-    if let Some(baggage_str) = trace_context.as_ref().and_then(|c| c.baggage.as_deref()) {
+    if let Some(baggage_str) = trace_context.and_then(|c| c.baggage.as_deref()) {
         for attr in baggage::extract_promoted_keys(baggage_str, promotions, SignalSet::TRACES) {
             attrs.push(kv(attr.attribute_name, any_string(attr.value)));
         }
     }
 
-    let kind = if name.as_ref() == "ferron.request" {
+    let kind = if name == "ferron.request" {
         span::SpanKind::Server as i32
     } else {
         span::SpanKind::Internal as i32
@@ -123,7 +177,6 @@ pub(crate) fn start_span(
         // partially sampled trace; dropping it makes every trace-derived total
         // report only the sampled fraction.
         trace_state: trace_context
-            .as_ref()
             .and_then(|tc| tc.tracestate.clone())
             .unwrap_or_default(),
         parent_span_id,
@@ -138,12 +191,12 @@ pub(crate) fn start_span(
         links: span_links,
         dropped_links_count: 0,
         status: None,
-        flags: span_flags(trace_context.as_ref()),
+        flags: span_flags(trace_context),
     };
 
     let stored = StoredSpan {
         span,
-        baggage: trace_context.as_ref().and_then(|c| c.baggage.clone()),
+        baggage: trace_context.and_then(|c| c.baggage.clone()),
     };
     correlation
         .insert_span(key.to_string(), stored)
@@ -157,30 +210,18 @@ pub(crate) fn start_span(
         })
 }
 
-/// Handle a `TraceEvent::EndSpan`: finish the tracked span and return it.
+/// Finish the tracked span stored under `key` and return it.
 ///
 /// The span start time is the `StartSpan` ingestion time, the end time is
 /// the `EndSpan` ingestion time (never before the start time).
 #[inline]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn end_span(
-    event: &TraceEvent,
+fn end_span(
+    key: &str,
+    error: Option<&str>,
+    attributes: &[(&'static str, TraceAttributeValue)],
     correlation: &mut CorrelationContext,
     now: SystemTime,
 ) -> Option<Span> {
-    let TraceEvent::EndSpan {
-        key,
-        error,
-        attributes,
-        ..
-    } = event
-    else {
-        return None;
-    };
-
     let mut stored = correlation.remove_span(key)?;
     for (key, value) in attributes {
         stored
@@ -190,7 +231,7 @@ pub(crate) fn end_span(
     }
     if let Some(error_desc) = error {
         stored.span.status = Some(Status {
-            message: error_desc.clone(),
+            message: error_desc.to_owned(),
             code: status::StatusCode::Error as i32,
         });
     }

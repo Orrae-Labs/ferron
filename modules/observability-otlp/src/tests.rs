@@ -13,7 +13,7 @@ use crate::config::LogStyle;
 use crate::convert::CorrelationContext;
 use crate::convert::{
     OtelAccessAttributeVisitor, build_access_log_record, build_log_record, build_resource,
-    end_span, metric_key_values, nanos, sanitize_label_value, start_span,
+    convert_trace_event, metric_key_values, nanos, sanitize_label_value,
 };
 use crate::proto::opentelemetry::proto::common::v1::any_value::Value;
 use crate::proto::opentelemetry::proto::common::v1::{AnyValue, KeyValue};
@@ -122,7 +122,7 @@ fn correlation_context_tracks_active_spans() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut ctx, &[], None, now());
+    convert_trace_event(&event, &mut ctx, &[], None, now());
 
     let (trace_id, span_id, baggage) = ctx
         .get_parent_ids("ferron.request_handler")
@@ -160,7 +160,7 @@ fn start_span_stores_span_with_attributes() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("test.span").expect("span stored");
     assert_eq!(span.name, "test.span");
@@ -208,7 +208,7 @@ fn start_span_ferron_request_uses_server_kind() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("ferron.request").unwrap();
     assert_eq!(span.kind, span::SpanKind::Server as i32);
@@ -235,7 +235,7 @@ fn start_span_carries_tracestate_for_extrapolation() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(span.trace_state, "ot=0.1");
@@ -261,7 +261,7 @@ fn start_span_flags_follow_the_sampling_decision() {
             links: vec![],
             control_plane_metadata: None,
         };
-        start_span(&event, &mut correlation, &[], None, now());
+        convert_trace_event(&event, &mut correlation, &[], None, now());
         correlation.get_span("test.span").unwrap().flags
     };
 
@@ -291,7 +291,7 @@ fn start_span_without_tracestate_leaves_trace_state_empty() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(span.trace_state, "");
@@ -317,7 +317,7 @@ fn start_span_uses_requested_trace_and_span_ids() {
         control_plane_metadata: None,
     };
     // Zero IDs are invalid: the span must fall back to generated IDs.
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
     let span = correlation.get_span("test.span").unwrap();
     assert_ne!(span.trace_id, vec![0u8; 16]);
     assert_ne!(span.span_id, vec![0u8; 8]);
@@ -339,7 +339,7 @@ fn start_span_uses_requested_trace_and_span_ids() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(span.trace_id, hex::decode(TRACE_ID_HEX).unwrap());
     assert_eq!(span.span_id, hex::decode(SPAN_ID_HEX).unwrap());
@@ -349,7 +349,7 @@ fn start_span_uses_requested_trace_and_span_ids() {
 #[test]
 fn start_span_child_by_key_inherits_trace_and_parent() {
     let mut correlation = CorrelationContext::new();
-    start_span(
+    convert_trace_event(
         &start_event("parent.span"),
         &mut correlation,
         &[],
@@ -368,7 +368,7 @@ fn start_span_child_by_key_inherits_trace_and_parent() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&child, &mut correlation, &[], None, later());
+    convert_trace_event(&child, &mut correlation, &[], None, later());
 
     let span = correlation.get_span("child.span").unwrap();
     assert_eq!(span.trace_id, parent.trace_id);
@@ -394,7 +394,7 @@ fn start_span_child_by_id_sets_parent_span_id() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&child, &mut correlation, &[], None, now());
+    convert_trace_event(&child, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("child.span").unwrap();
     assert_eq!(span.trace_id, hex::decode(TRACE_ID_HEX).unwrap());
@@ -435,7 +435,7 @@ fn start_span_promotes_baggage_per_signal() {
         links: vec![],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &promotions, None, now());
+    convert_trace_event(&event, &mut correlation, &promotions, None, now());
 
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(
@@ -477,7 +477,7 @@ fn start_span_includes_links_and_drops_malformed_ones() {
         ],
         control_plane_metadata: None,
     };
-    start_span(&event, &mut correlation, &[], None, now());
+    convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("test.span").unwrap();
     assert_eq!(span.links.len(), 1);
@@ -496,7 +496,7 @@ fn start_span_includes_control_plane_metadata() {
         "tenant".to_string(),
         "acme".to_string(),
     )])));
-    start_span(
+    convert_trace_event(
         &start_event("test.span"),
         &mut correlation,
         &[],
@@ -516,7 +516,7 @@ fn start_span_includes_control_plane_metadata() {
         "region".to_string(),
         "eu".to_string(),
     )])));
-    start_span(
+    convert_trace_event(
         &start_event("test.span"),
         &mut correlation,
         &[],
@@ -533,7 +533,7 @@ fn start_span_includes_control_plane_metadata() {
 #[test]
 fn end_span_merges_attributes_and_error() {
     let mut correlation = CorrelationContext::new();
-    start_span(
+    convert_trace_event(
         &start_event("test.span"),
         &mut correlation,
         &[],
@@ -548,7 +548,8 @@ fn end_span_merges_attributes_and_error() {
         attributes: vec![("http.response.status_code", TraceAttributeValue::I64(500))],
         control_plane_metadata: None,
     };
-    let span = end_span(&end_event, &mut correlation, later()).expect("finished span");
+    let span = convert_trace_event(&end_event, &mut correlation, &[], None, later())
+        .expect("finished span");
 
     assert_eq!(span.start_time_unix_nano, nanos(now()));
     assert_eq!(span.end_time_unix_nano, nanos(later()));
@@ -565,7 +566,7 @@ fn end_span_merges_attributes_and_error() {
 #[test]
 fn end_span_without_error_keeps_status_unset() {
     let mut correlation = CorrelationContext::new();
-    start_span(
+    convert_trace_event(
         &start_event("test.span"),
         &mut correlation,
         &[],
@@ -580,7 +581,8 @@ fn end_span_without_error_keeps_status_unset() {
         attributes: vec![("http.response.status_code", TraceAttributeValue::I64(200))],
         control_plane_metadata: None,
     };
-    let span = end_span(&end_event, &mut correlation, now()).expect("finished span");
+    let span =
+        convert_trace_event(&end_event, &mut correlation, &[], None, now()).expect("finished span");
     assert!(span.status.is_none(), "no error means unset status");
 }
 
@@ -594,13 +596,16 @@ fn end_span_on_unknown_key_does_nothing() {
         attributes: vec![],
         control_plane_metadata: None,
     };
-    assert!(end_span(&end_event, &mut correlation, now()).is_none());
+    // Requirement: an `EndSpan` for a key never started finishes nothing and
+    // never starts a span.
+    assert!(convert_trace_event(&end_event, &mut correlation, &[], None, now()).is_none());
+    assert!(correlation.get_span("unknown.span").is_none());
 }
 
 #[test]
 fn end_span_never_before_start_time() {
     let mut correlation = CorrelationContext::new();
-    start_span(
+    convert_trace_event(
         &start_event("test.span"),
         &mut correlation,
         &[],
@@ -615,21 +620,9 @@ fn end_span_never_before_start_time() {
         attributes: vec![],
         control_plane_metadata: None,
     };
-    let span = end_span(&end_event, &mut correlation, now()).expect("finished span");
+    let span =
+        convert_trace_event(&end_event, &mut correlation, &[], None, now()).expect("finished span");
     assert_eq!(span.end_time_unix_nano, span.start_time_unix_nano);
-}
-
-#[test]
-fn start_span_with_end_event_is_noop() {
-    let mut correlation = CorrelationContext::new();
-    let end_event = TraceEvent::EndSpan {
-        key: Cow::Borrowed("test.span"),
-        name: Cow::Borrowed("test.span"),
-        error: None,
-        attributes: vec![],
-        control_plane_metadata: None,
-    };
-    assert!(start_span(&end_event, &mut correlation, &[], None, now()).is_none());
 }
 
 #[test]
@@ -647,7 +640,7 @@ fn correlation_context_evicts_oldest_span() {
             links: vec![],
             control_plane_metadata: None,
         };
-        evicted = start_span(&event, &mut correlation, &[], None, now());
+        evicted = convert_trace_event(&event, &mut correlation, &[], None, now());
     }
     let evicted = evicted.expect("first span evicted on overflow");
     assert_eq!(evicted.name, "test.span");

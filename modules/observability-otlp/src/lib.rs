@@ -63,12 +63,12 @@ use ferron_observability::module::{
 };
 use ferron_observability::{
     CompositeEventSink, Event, EventSink, LogAttributeValue, LogEvent, LogLevel,
-    ObservabilityContext, TraceEvent, build_composite_sink,
+    ObservabilityContext, build_composite_sink,
 };
 
 use crate::config::{OtlpBackendConfig, SignalConfig};
 use crate::convert::{
-    CorrelationContext, build_access_log_record, build_log_record, end_span, start_span,
+    CorrelationContext, build_access_log_record, build_log_record, convert_trace_event,
 };
 use crate::pipeline::logs::{LogExporter, LogPipeline};
 use crate::pipeline::metrics::{MetricExporter, MetricPipeline};
@@ -342,17 +342,13 @@ fn route_event(
             }
         }
         Event::Trace(trace_event) => {
-            let now = SystemTime::now();
-            let finished = match trace_event {
-                TraceEvent::StartSpan { .. } => start_span(
-                    trace_event,
-                    &mut trace.correlation,
-                    &trace.baggage_promotions,
-                    trace.control_plane_metadata.as_ref(),
-                    now,
-                ),
-                TraceEvent::EndSpan { .. } => end_span(trace_event, &mut trace.correlation, now),
-            };
+            let finished = convert_trace_event(
+                trace_event,
+                &mut trace.correlation,
+                &trace.baggage_promotions,
+                trace.control_plane_metadata.as_ref(),
+                SystemTime::now(),
+            );
             if let Some(span) = finished
                 && let Some(pipeline) = &trace.pipeline
             {
