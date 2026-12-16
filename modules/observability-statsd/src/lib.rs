@@ -3,6 +3,7 @@
 mod config;
 mod validator;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::net::SocketAddr;
@@ -133,18 +134,12 @@ fn format_tags(
     let mut tags: Vec<(String, String)> = Vec::new();
 
     for (key, value) in &event.attributes {
-        let rendered = match value {
-            MetricAttributeValue::String(s) => s.clone(),
-            MetricAttributeValue::StaticStr(s) => (*s).to_string(),
-            MetricAttributeValue::Bool(b) => {
-                if *b {
-                    "true".to_string()
-                } else {
-                    "false".to_string()
-                }
-            }
-            MetricAttributeValue::I64(i) => i.to_string(),
-            MetricAttributeValue::F64(f) => f.to_string(),
+        let rendered: Cow<'_, str> = match value {
+            MetricAttributeValue::String(s) => Cow::Borrowed(s),
+            MetricAttributeValue::StaticStr(s) => Cow::Borrowed(s),
+            MetricAttributeValue::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
+            MetricAttributeValue::I64(i) => Cow::Owned(i.to_string()),
+            MetricAttributeValue::F64(f) => Cow::Owned(f.to_string()),
         };
         tags.push((key.to_string(), sanitize_tag_value(&rendered)));
     }
