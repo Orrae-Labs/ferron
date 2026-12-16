@@ -37,35 +37,38 @@ pub(crate) fn build_https_connector() -> Result<
     std::io::Error,
 > {
     let mut root_store = rustls::RootCertStore::empty();
-    let mut found_any = false;
 
-    match rustls_native_certs::load_native_certs() {
+    // FIXME: when loading reports any error, the native certificates that did
+    // load are discarded too, leaving only webpki-roots.
+    let native_added = match rustls_native_certs::load_native_certs() {
         cert_result if !cert_result.errors.is_empty() => {
             ferron_core::log_warn!(
                 "native root CA certificate loading errors: {:?}",
                 cert_result.errors
             );
+            0
         }
         cert_result if cert_result.certs.is_empty() => {
             ferron_core::log_warn!("no native root CA certificates found");
+            0
         }
-        cert_result => {
-            for cert in cert_result.certs {
-                match root_store.add(cert) {
-                    Err(err) => {
+        cert_result => cert_result
+            .certs
+            .into_iter()
+            .filter_map(|cert| {
+                root_store
+                    .add(cert)
+                    .inspect_err(|err| {
                         ferron_core::log_warn!("native certificate parsing failed: {:?}", err);
-                    }
-                    _ => {
-                        found_any = true;
-                    }
-                }
-            }
-        }
-    }
+                    })
+                    .ok()
+            })
+            .count(),
+    };
 
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    if !found_any {
+    if native_added == 0 {
         ferron_core::log_warn!("using webpki-roots as fallback (no native root CAs available)");
     }
 
