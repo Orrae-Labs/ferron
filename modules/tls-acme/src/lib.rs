@@ -252,46 +252,17 @@ fn spawn_retirement(runtime: &Runtime, state: Arc<AcmeTaskState>, previous: Acti
     });
 }
 
-/// Global `AcmeTaskState` holder with interior mutability for the event sink.
-struct GlobalTaskState {
-    inner: std::sync::OnceLock<Arc<AcmeTaskState>>,
-    event_sink: parking_lot::Mutex<Option<Arc<ferron_observability::CompositeEventSink>>>,
-}
-
-impl GlobalTaskState {
-    const fn new() -> Self {
-        Self {
-            inner: std::sync::OnceLock::new(),
-            event_sink: parking_lot::Mutex::new(None),
-        }
-    }
-
-    fn set_event_sink(&self, event_sink: Arc<ferron_observability::CompositeEventSink>) {
-        *self.event_sink.lock() = Some(event_sink);
-    }
-
-    fn get_or_init(&self) -> Arc<AcmeTaskState> {
-        let state = self
-            .inner
-            .get_or_init(|| Arc::new(AcmeTaskState::new()))
-            .clone();
-        let event_sink = self.event_sink.lock().clone();
-        if let Some(event_sink) = event_sink {
-            state.set_event_sink(event_sink);
-        }
-        state
-    }
-}
-
-static GLOBAL_TASK_STATE: GlobalTaskState = GlobalTaskState::new();
+static GLOBAL_TASK_STATE: std::sync::OnceLock<Arc<AcmeTaskState>> = std::sync::OnceLock::new();
 
 /// Set the event sink for the ACME module. Call during module initialization.
 pub fn set_event_sink(event_sink: Arc<ferron_observability::CompositeEventSink>) {
-    GLOBAL_TASK_STATE.set_event_sink(event_sink);
+    get_or_init_task_state().set_event_sink(event_sink);
 }
 
 fn get_or_init_task_state() -> Arc<AcmeTaskState> {
-    GLOBAL_TASK_STATE.get_or_init()
+    GLOBAL_TASK_STATE
+        .get_or_init(|| Arc::new(AcmeTaskState::new()))
+        .clone()
 }
 
 /// ACME TLS provider.
