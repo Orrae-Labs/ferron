@@ -223,6 +223,7 @@ async fn establish_connection(
 }
 
 /// Shared state for the forwarded authentication client.
+#[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -374,17 +375,6 @@ impl ForwardedAuthClient {
     pub(crate) async fn get_local_limit(&self, upstream_url: &str) -> Option<usize> {
         let limits = self.local_limits.read().await;
         limits.get(upstream_url).copied()
-    }
-}
-
-impl Clone for ForwardedAuthClient {
-    fn clone(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-            tls_config: self.tls_config.clone(),
-            idle_timeout: self.idle_timeout,
-            local_limits: self.local_limits.clone(),
-        }
     }
 }
 
