@@ -238,7 +238,11 @@ impl HttpSignal {
                 return ExportResult::Failure {
                     retryable: match err {
                         ClientError::TooLargeResponse => false,
-                        ClientError::Transport(_) => true,
+                        // FIXME: a TLS certificate verification failure is a
+                        // `Request` error and is retried like a refused connection.
+                        ClientError::Timeout | ClientError::Request(_) | ClientError::Body(_) => {
+                            true
+                        }
                     },
                     retry_after: None,
                     message: err.to_string(),

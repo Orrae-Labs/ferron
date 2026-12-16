@@ -149,8 +149,12 @@ fn build_https_connector(
 pub(super) enum ClientError {
     /// The response body exceeded the configured size cap.
     TooLargeResponse,
-    /// Transport-level failure (connect, TLS, timeout, body read).
-    Transport(String),
+    /// No response arrived within the client timeout.
+    Timeout,
+    /// The request failed before a response arrived (connect, TLS, protocol).
+    Request(hyper_util::client::legacy::Error),
+    /// The response body could not be read.
+    Body(Box<dyn Error + Send + Sync>),
 }
 
 impl std::fmt::Display for ClientError {
@@ -158,12 +162,23 @@ impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLargeResponse => write!(f, "OTLP response body exceeds the size cap"),
-            Self::Transport(message) => write!(f, "{message}"),
+            Self::Timeout => write!(f, "OTLP request timed out"),
+            Self::Request(err) => write!(f, "{err}"),
+            Self::Body(err) => write!(f, "{err}"),
         }
     }
 }
 
-impl std::error::Error for ClientError {}
+impl std::error::Error for ClientError {
+    #[inline]
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::TooLargeResponse | Self::Timeout => None,
+            Self::Request(err) => err.source(),
+            Self::Body(err) => err.source(),
+        }
+    }
+}
 
 /// Hyper-based HTTP client shared by all OTLP HTTP signal transports.
 ///
@@ -200,8 +215,9 @@ impl HyperOtelClient {
     /// # Errors
     ///
     /// Returns [`ClientError::TooLargeResponse`] when the body exceeds
-    /// `max_response_size`, and [`ClientError::Transport`] when the request
-    /// times out, fails, or its body cannot be read.
+    /// `max_response_size`, [`ClientError::Timeout`] when no response
+    /// arrives in time, [`ClientError::Request`] when the request fails, and
+    /// [`ClientError::Body`] when the body cannot be read.
     #[inline]
     pub(super) async fn send(
         &self,
@@ -213,8 +229,8 @@ impl HyperOtelClient {
         let fut = self.inner.request(request);
         let resp = timeout(self.timeout, fut)
             .await
-            .map_err(|_| ClientError::Transport("OTLP request timed out".into()))?
-            .map_err(|err| ClientError::Transport(err.to_string()))?;
+            .map_err(|_| ClientError::Timeout)?
+            .map_err(ClientError::Request)?;
 
         let (parts, body) = resp.into_parts();
         let limited = http_body_util::Limited::new(body, max_response_size);
@@ -227,7 +243,7 @@ impl HyperOtelClient {
                 {
                     ClientError::TooLargeResponse
                 } else {
-                    ClientError::Transport(err.to_string())
+                    ClientError::Body(err)
                 }
             })?
             .to_bytes();
