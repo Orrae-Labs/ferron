@@ -132,7 +132,9 @@ pub(crate) fn parse_forwarded_auth_from_context(
             }
             Some(ServerConfigurationValue::Boolean(false, _)) => return Ok(vec![]), // Disabled
             Some(ServerConfigurationValue::Boolean(true, _)) | None => None,
-            _ => return Err("auth_to backend URL must be a string".into()),
+            Some(ServerConfigurationValue::Number(..) | ServerConfigurationValue::Float(..)) => {
+                return Err("auth_to backend URL must be a string".into());
+            }
         };
 
         let last = match &auth_to_entry.children {
@@ -196,11 +198,18 @@ fn parse_auth_to_children(
         && let Some(entry) = limit_entries.first()
         && let [limit_arg] = entry.args.as_slice()
     {
-        if let ServerConfigurationValue::Number(limit, _) = limit_arg {
-            // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
-            config.connection_limit = Some(usize::try_from(*limit).unwrap_or(usize::MAX));
-        } else if let ServerConfigurationValue::Boolean(false, _) = limit_arg {
-            config.connection_limit = None; // Explicitly disabled
+        match limit_arg {
+            ServerConfigurationValue::Number(limit, _) => {
+                // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
+                config.connection_limit = Some(usize::try_from(*limit).unwrap_or(usize::MAX));
+            }
+            ServerConfigurationValue::Boolean(false, _) => {
+                config.connection_limit = None; // Explicitly disabled
+            }
+            ServerConfigurationValue::String(..)
+            | ServerConfigurationValue::Float(..)
+            | ServerConfigurationValue::Boolean(true, _)
+            | ServerConfigurationValue::InterpolatedString(..) => {}
         }
     }
 
@@ -208,17 +217,24 @@ fn parse_auth_to_children(
         && let Some(entry) = idle_timeout_entries.first()
         && let [timeout_arg] = entry.args.as_slice()
     {
-        if let ServerConfigurationValue::Number(timeout_ms, _) = timeout_arg {
-            // A negative timeout saturates to the longest one, as the old wrapping cast did for -1.
-            config.idle_timeout =
-                Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(u64::MAX));
-        } else if let ServerConfigurationValue::String(timeout_str, _) = timeout_arg {
-            if let Ok(timeout_ms) = timeout_str.parse::<u64>() {
-                config.idle_timeout = Duration::from_millis(timeout_ms);
+        match timeout_arg {
+            ServerConfigurationValue::Number(timeout_ms, _) => {
+                // A negative timeout saturates to the longest one, as the old wrapping cast did for -1.
+                config.idle_timeout =
+                    Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(u64::MAX));
             }
-        } else if let ServerConfigurationValue::Boolean(false, _) = timeout_arg {
-            config.idle_timeout = Duration::from_millis(60_000);
-            // Reset to default
+            ServerConfigurationValue::String(timeout_str, _) => {
+                if let Ok(timeout_ms) = timeout_str.parse::<u64>() {
+                    config.idle_timeout = Duration::from_millis(timeout_ms);
+                }
+            }
+            ServerConfigurationValue::Boolean(false, _) => {
+                config.idle_timeout = Duration::from_millis(60_000);
+                // Reset to default
+            }
+            ServerConfigurationValue::Float(..)
+            | ServerConfigurationValue::Boolean(true, _)
+            | ServerConfigurationValue::InterpolatedString(..) => {}
         }
     }
 
@@ -229,10 +245,16 @@ fn parse_auth_to_children(
     if let Some(copy_entries) = children.directives.get("copy") {
         for entry in copy_entries {
             for arg in &entry.args {
-                if let ServerConfigurationValue::String(header_name, _) = arg
-                    && let Ok(header) = HeaderName::from_str(header_name)
-                {
-                    config.copy_headers.push(header);
+                match arg {
+                    ServerConfigurationValue::String(header_name, _) => {
+                        if let Ok(header) = HeaderName::from_str(header_name) {
+                            config.copy_headers.push(header);
+                        }
+                    }
+                    ServerConfigurationValue::Number(..)
+                    | ServerConfigurationValue::Float(..)
+                    | ServerConfigurationValue::Boolean(..)
+                    | ServerConfigurationValue::InterpolatedString(..) => {}
                 }
             }
         }

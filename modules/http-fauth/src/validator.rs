@@ -44,19 +44,22 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                             ))
                             .with_span(entry_span(directive)));
                         };
-                        if !matches!(
-                            arg,
-                            ServerConfigurationValue::Number(n, _) if *n > 0
-                        ) && !matches!(arg, ServerConfigurationValue::Boolean(false, _))
-                        {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid directive '{}': invalid type",
-                                stringify!(auth_to_concurrent_conns)
-                            ))
-                            .with_span(entry_span(directive)));
-                        }
-                        if matches!(arg, ServerConfigurationValue::Boolean(false, _)) {
-                            concurrent_conns_warn = entry_span(directive);
+                        match arg {
+                            ServerConfigurationValue::Number(limit, _) if *limit > 0 => {}
+                            ServerConfigurationValue::Boolean(false, _) => {
+                                concurrent_conns_warn = entry_span(directive);
+                            }
+                            ServerConfigurationValue::Number(..)
+                            | ServerConfigurationValue::String(..)
+                            | ServerConfigurationValue::Float(..)
+                            | ServerConfigurationValue::Boolean(true, _)
+                            | ServerConfigurationValue::InterpolatedString(..) => {
+                                return Err(ConfigurationValidationError::from(format!(
+                                    "Invalid directive '{}': invalid type",
+                                    stringify!(auth_to_concurrent_conns)
+                                ))
+                                .with_span(entry_span(directive)));
+                            }
                         }
                     }
                 }
