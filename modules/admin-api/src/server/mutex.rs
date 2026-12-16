@@ -24,26 +24,23 @@ impl ListenerMutexGuard {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::future::Future;
+    use std::task::Poll;
 
     use super::*;
 
+    // Requirement: at most one admin listener holds the bind at a time, so a
+    // second `acquire` waits while a guard is alive and completes once the
+    // guard is dropped.
     #[tokio::test]
     async fn test_listener_mutex_guard() {
         let guard = ListenerMutexGuard::acquire().await;
-        let guard_clone = guard.clone();
-        let would_wait = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let ww_clone = would_wait.clone();
-        let next_guard_task = tokio::spawn(async move {
-            let _ = ListenerMutexGuard::acquire().await;
-            assert!(
-                !ww_clone.load(std::sync::atomic::Ordering::Relaxed),
-                "should not wait"
-            );
-        });
-        would_wait.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut next_acquire = std::pin::pin!(ListenerMutexGuard::acquire());
+        let first_poll_is_pending =
+            std::future::poll_fn(|cx| Poll::Ready(next_acquire.as_mut().poll(cx).is_pending()))
+                .await;
+        assert!(first_poll_is_pending);
         drop(guard);
-        drop(guard_clone);
-        next_guard_task.await.unwrap();
+        let _next_guard = next_acquire.await;
     }
 }
