@@ -1,11 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use ferron_http::HttpContext;
 use http_body_util::combinators::UnsyncBoxBody;
-use parking_lot::RwLock;
 
 use crate::client::ForwardedAuthClient;
 use crate::validator::ForwardedAuthenticationConfigurationValidator;
@@ -19,9 +17,6 @@ mod validator;
 
 const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
 const DEFAULT_KEEPALIVE_IDLE_TIMEOUT: u64 = 60000;
-
-static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
-    AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
 /// Body type used for forwarded auth requests.
 type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
@@ -42,13 +37,15 @@ struct ConnpoolItemInner {
 }
 
 pub struct ForwardedAuthenticationModuleLoader {
-    client: RwLock<ForwardedAuthClient>,
+    client: ForwardedAuthClient,
 }
 
 impl Default for ForwardedAuthenticationModuleLoader {
     fn default() -> Self {
         Self {
-            client: RwLock::new(ForwardedAuthClient::new(DEFAULT_CONCURRENT_CONNECTIONS)),
+            // FIXME: `auth_to_concurrent_conns` is validated but never applied. The pool takes its
+            // global capacity only in `connpool::Pool::new`, so it is always this default.
+            client: ForwardedAuthClient::new(DEFAULT_CONCURRENT_CONNECTIONS),
         }
     }
 }
@@ -106,38 +103,10 @@ impl ferron_core::loader::ModuleLoader for ForwardedAuthenticationModuleLoader {
         &mut self,
         registry: ferron_core::registry::RegistryBuilder,
     ) -> ferron_core::registry::RegistryBuilder {
-        let client = Arc::new(self.client.read().clone());
+        let client = Arc::new(self.client.clone());
         registry.with_stage::<HttpContext, _>(move || {
             Arc::new(stage::ForwardedAuthenticationStage::new(client.clone()))
         })
-    }
-
-    fn register_modules(
-        &mut self,
-        _registry: Arc<ferron_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferron_core::Module>>,
-        config: Arc<ferron_core::config::ServerConfiguration>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(limit) = config
-            .global_config
-            .directives
-            .get("auth_to_concurrent_conns")
-            .and_then(|entries| entries.first())
-            .and_then(|e| e.args.first())
-            .and_then(|v: &ferron_core::config::ServerConfigurationValue| v.as_number())
-            && limit > 0
-        {
-            let new_limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let old_limit =
-                GLOBAL_CONCURRENT_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
-            GLOBAL_CONCURRENT_CONNECTIONS.store(new_limit, std::sync::atomic::Ordering::Relaxed);
-
-            if old_limit != new_limit {
-                self.client.write().update_global_limit(new_limit);
-            }
-        }
-
-        Ok(())
     }
 }
 

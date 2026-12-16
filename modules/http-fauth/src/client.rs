@@ -230,8 +230,6 @@ async fn establish_connection(
 pub(crate) struct ForwardedAuthClient {
     /// Connection pool
     pool: Arc<connpool::Pool<ConnpoolKey, ConnpoolItemInner>>,
-    /// Global connection limit
-    global_limit: usize,
     /// TLS client config
     tls_config: Arc<ClientConfig>,
     /// Keep-alive idle timeout
@@ -258,7 +256,6 @@ impl ForwardedAuthClient {
 
         Self {
             pool: Arc::new(connpool::Pool::new(global_limit)),
-            global_limit,
             tls_config,
             idle_timeout: Some(Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT)),
             local_limits: Arc::new(RwLock::new(HashMap::new())),
@@ -360,11 +357,6 @@ impl ForwardedAuthClient {
         Ok(item)
     }
 
-    /// Update global connection limit.
-    pub(crate) const fn update_global_limit(&mut self, new_limit: usize) {
-        self.global_limit = new_limit;
-    }
-
     /// Set local connection limit for a specific upstream.
     pub(crate) async fn set_local_limit(&self, upstream_url: &str, limit: usize) {
         if self.local_limits.read().await.contains_key(upstream_url) {
@@ -389,7 +381,6 @@ impl Clone for ForwardedAuthClient {
     fn clone(&self) -> Self {
         Self {
             pool: self.pool.clone(),
-            global_limit: self.global_limit,
             tls_config: self.tls_config.clone(),
             idle_timeout: self.idle_timeout,
             local_limits: self.local_limits.clone(),

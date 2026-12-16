@@ -1457,7 +1457,6 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "parking_lot",
  "rustls",
  "tokio",
  "tokio-rustls",
