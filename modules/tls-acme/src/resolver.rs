@@ -180,7 +180,7 @@ impl TlsAcmeResolver {
         let dirs = self.challenge_cache_dirs.try_read().ok()?.clone();
         for dir in &dirs {
             if let Some(cert) =
-                crate::challenge_sync::load_tlsalpn01_challenge_cert_zincio(dir, server_name).await
+                crate::challenge_sync::load_tlsalpn01_challenge_cert(dir, server_name).await
             {
                 return Some(cert);
             }

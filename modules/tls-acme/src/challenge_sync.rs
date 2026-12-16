@@ -58,12 +58,6 @@ pub fn shared_cache_dir(config: &crate::config::AcmeConfig) -> Option<PathBuf> {
     config.certificate_cache.cache_dir()
 }
 
-/// Same as [`shared_cache_dir`] but for an on-demand base cache path.
-#[must_use]
-pub fn shared_dir_for_cache_path(cache_path: &Option<PathBuf>) -> Option<PathBuf> {
-    cache_path.clone()
-}
-
 async fn write_shared_file(dir: &Path, key: &str, value: Vec<u8>) {
     AcmeCache::File(dir.to_path_buf())
         .set(key, value)
@@ -85,38 +79,21 @@ pub async fn publish_http01_challenge(dir: &Path, token: &str, key_authorization
 /// Loads HTTP-01 key authorization published by any node.
 ///
 /// Returns `None` on miss, expiry, or corrupt data (treated as a miss so a
-/// single bad file can never break validation).
+/// single bad file can never break validation). Uses `zincio::fs` because
+/// the HTTP-01 stage runs on the primary runtime, which has no Tokio reactor
+/// for `tokio::fs`.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 pub async fn load_http01_challenge(dir: &Path, token: &str) -> Option<String> {
-    let key = get_challenge_http_key(token);
-    let bytes = tokio::fs::read(dir.join(&key)).await.ok()?;
+    let path = dir.join(get_challenge_http_key(token));
+    let bytes = zincio::fs::read(&path).await.ok()?;
+    // FIXME: a corrupt HTTP-01 file is kept here, while a corrupt TLS-ALPN-01
+    // file is removed by its loader; only `prune_expired_challenges` removes it.
     let payload: Http01ChallengeFile = serde_json::from_slice(&bytes).ok()?;
     if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
-        let _best_effort_removal = tokio::fs::remove_file(dir.join(&key)).await;
-        return None;
-    }
-    Some(payload.key_authorization)
-}
-
-/// Sync variant of [`load_http01_challenge`] for request paths running on the
-/// primary (non-Tokio) runtime, where `tokio::fs` would panic.
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
-)]
-pub async fn load_http01_challenge_zincio(dir: &Path, token: &str) -> Option<String> {
-    let key = get_challenge_http_key(token);
-    let bytes = zincio::fs::read(dir.join(&key)).await.ok()?;
-    parse_http01_bytes_zincio(&bytes, dir, &key).await
-}
-
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
-)]
-async fn parse_http01_bytes_zincio(bytes: &[u8], dir: &Path, key: &str) -> Option<String> {
-    let payload: Http01ChallengeFile = serde_json::from_slice(bytes).ok()?;
-    if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
-        let _best_effort_removal = zincio::fs::remove_file(dir.join(key)).await;
+        let _best_effort_removal = zincio::fs::remove_file(&path).await;
         return None;
     }
     Some(payload.key_authorization)
@@ -146,35 +123,19 @@ pub async fn publish_tlsalpn01_challenge(
 }
 
 /// Loads raw TLS-ALPN-01 PEM material published by any node.
-pub async fn load_tlsalpn01_challenge_data(
-    dir: &Path,
-    identifier: &str,
-) -> Option<(String, String)> {
-    let key = get_challenge_tls_key(identifier);
-    let bytes = tokio::fs::read(dir.join(&key)).await.ok()?;
-    if let Some(result) = parse_tlsalpn01_bytes(&bytes) {
-        Some(result)
-    } else {
-        let _best_effort_removal = tokio::fs::remove_file(dir.join(&key)).await;
-        None
-    }
-}
-
-/// Sync variant for request paths running on the primary (non-Tokio) runtime.
+///
+/// Corrupt or expired files are removed and treated as a miss.
 #[expect(
     clippy::future_not_send,
     reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
 )]
-pub async fn load_tlsalpn01_challenge_data_zincio(
-    dir: &Path,
-    identifier: &str,
-) -> Option<(String, String)> {
-    let key = get_challenge_tls_key(identifier);
-    let bytes = zincio::fs::read(dir.join(&key)).await.ok()?;
+async fn load_tlsalpn01_challenge_data(dir: &Path, identifier: &str) -> Option<(String, String)> {
+    let path = dir.join(get_challenge_tls_key(identifier));
+    let bytes = zincio::fs::read(&path).await.ok()?;
     if let Some(result) = parse_tlsalpn01_bytes(&bytes) {
         Some(result)
     } else {
-        let _best_effort_removal = zincio::fs::remove_file(dir.join(&key)).await;
+        let _best_effort_removal = zincio::fs::remove_file(&path).await;
         None
     }
 }
@@ -213,26 +174,18 @@ fn certified_key_from_pems(
 
 /// Loads a TLS-ALPN-01 challenge as a ready `CertifiedKey`.
 ///
-/// Corrupt PEMs are treated as a miss (returns `None`).
+/// Corrupt PEMs are treated as a miss (returns `None`). Uses `zincio::fs`
+/// because TLS handshakes run on the primary runtime, which has no Tokio
+/// reactor for `tokio::fs`.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
+)]
 pub async fn load_tlsalpn01_challenge_cert(
     dir: &Path,
     identifier: &str,
 ) -> Option<Arc<rustls::sign::CertifiedKey>> {
     let (chain_pem, key_pem) = load_tlsalpn01_challenge_data(dir, identifier).await?;
-    certified_key_from_pems(&chain_pem, &key_pem)
-}
-
-/// Sync variant of [`load_tlsalpn01_challenge_cert`] for request paths running
-/// on the primary (non-Tokio) runtime, where `tokio::fs` would panic.
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
-)]
-pub async fn load_tlsalpn01_challenge_cert_zincio(
-    dir: &Path,
-    identifier: &str,
-) -> Option<Arc<rustls::sign::CertifiedKey>> {
-    let (chain_pem, key_pem) = load_tlsalpn01_challenge_data_zincio(dir, identifier).await?;
     certified_key_from_pems(&chain_pem, &key_pem)
 }
 
@@ -285,6 +238,35 @@ pub async fn prune_expired_challenges(dir: &Path) -> usize {
 mod tests {
     use super::*;
 
+    /// Runs a loader on a zincio runtime, as the HTTP-01 stage and the TLS
+    /// handshake do.
+    fn on_zincio<Loaded: 'static>(
+        loader: impl std::future::Future<Output = Loaded> + 'static,
+    ) -> Loaded {
+        zincio::RuntimeBuilder::new()
+            .build()
+            .unwrap()
+            .block_on(loader)
+    }
+
+    fn load_http01(dir: &Path, token: &str) -> Option<String> {
+        let (dir, token) = (dir.to_path_buf(), token.to_string());
+        on_zincio(async move { load_http01_challenge(&dir, &token).await })
+    }
+
+    fn load_tlsalpn01_data(dir: &Path, identifier: &str) -> Option<(String, String)> {
+        let (dir, identifier) = (dir.to_path_buf(), identifier.to_string());
+        on_zincio(async move { load_tlsalpn01_challenge_data(&dir, &identifier).await })
+    }
+
+    fn load_tlsalpn01_cert(
+        dir: &Path,
+        identifier: &str,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        let (dir, identifier) = (dir.to_path_buf(), identifier.to_string());
+        on_zincio(async move { load_tlsalpn01_challenge_cert(&dir, &identifier).await })
+    }
+
     fn unique_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "ferron-acme-challenge-test-{tag}-{}-{}",
@@ -299,16 +281,13 @@ mod tests {
     async fn test_http01_publish_load_remove_roundtrip() {
         let dir = unique_dir("http01");
         tokio::fs::create_dir_all(&dir).await.unwrap();
-        assert_eq!(load_http01_challenge(&dir, "tok").await, None);
+        assert_eq!(load_http01(&dir, "tok"), None);
         publish_http01_challenge(&dir, "tok", "tok.keyauth").await;
-        assert_eq!(
-            load_http01_challenge(&dir, "tok").await,
-            Some("tok.keyauth".to_string())
-        );
+        assert_eq!(load_http01(&dir, "tok"), Some("tok.keyauth".to_string()));
         // Different token is a miss.
-        assert_eq!(load_http01_challenge(&dir, "other").await, None);
+        assert_eq!(load_http01(&dir, "other"), None);
         remove_http01_challenge(&dir, "tok").await;
-        assert_eq!(load_http01_challenge(&dir, "tok").await, None);
+        assert_eq!(load_http01(&dir, "tok"), None);
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -323,15 +302,11 @@ mod tests {
         let chain_pem = cert.pem();
         let key_pem = key_pair.serialize_pem();
         publish_tlsalpn01_challenge(&dir, "example.com", &chain_pem, &key_pem).await;
-        let loaded = load_tlsalpn01_challenge_cert(&dir, "example.com").await;
+        let loaded = load_tlsalpn01_cert(&dir, "example.com");
         assert!(loaded.is_some());
-        assert_eq!(load_tlsalpn01_challenge_data(&dir, "other.com").await, None);
+        assert_eq!(load_tlsalpn01_data(&dir, "other.com"), None);
         remove_tlsalpn01_challenge(&dir, "example.com").await;
-        assert!(
-            load_tlsalpn01_challenge_cert(&dir, "example.com")
-                .await
-                .is_none()
-        );
+        assert!(load_tlsalpn01_cert(&dir, "example.com").is_none());
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -344,7 +319,7 @@ mod tests {
         tokio::fs::write(dir.join(&bad_key), b"not-json")
             .await
             .unwrap();
-        assert_eq!(load_http01_challenge(&dir, "bad").await, None);
+        assert_eq!(load_http01(&dir, "bad"), None);
         // Expired file → miss + removed.
         let payload = Http01ChallengeFile {
             key_authorization: "x".to_string(),
@@ -354,8 +329,19 @@ mod tests {
         tokio::fs::write(dir.join(&exp_key), serde_json::to_vec(&payload).unwrap())
             .await
             .unwrap();
-        assert_eq!(load_http01_challenge(&dir, "exp").await, None);
+        assert_eq!(load_http01(&dir, "exp"), None);
         assert!(!tokio::fs::try_exists(dir.join(&exp_key)).await.unwrap());
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_tlsalpn01_entry_is_a_miss_and_removed() {
+        let dir = unique_dir("tls-corrupt");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let key = get_challenge_tls_key("example.com");
+        tokio::fs::write(dir.join(&key), b"not-json").await.unwrap();
+        assert_eq!(load_tlsalpn01_data(&dir, "example.com"), None);
+        assert!(!tokio::fs::try_exists(dir.join(&key)).await.unwrap());
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -384,10 +370,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert_eq!(
-            load_http01_challenge(&dir, "fresh").await,
-            Some("fresh.auth".to_string())
-        );
+        assert_eq!(load_http01(&dir, "fresh"), Some("fresh.auth".to_string()));
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 }

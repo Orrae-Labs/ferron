@@ -68,9 +68,7 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
             let dirs = task_state.active_challenge_cache_dirs().await;
             let mut found = None;
             for dir in &dirs {
-                if let Some(ka) =
-                    crate::challenge_sync::load_http01_challenge_zincio(dir, token).await
-                {
+                if let Some(ka) = crate::challenge_sync::load_http01_challenge(dir, token).await {
                     found = Some(ka);
                     break;
                 }
