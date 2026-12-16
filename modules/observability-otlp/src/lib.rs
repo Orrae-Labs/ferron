@@ -479,6 +479,9 @@ fn batch_config(signal: &SignalConfig) -> BatchConfig {
     }
 }
 
+// FIXME: the key leaves out the top-level `authorization`, which reaches the
+// transport, and `baggage_promotions`, which each entry keeps. Two
+// configurations that differ only in those share the first one's pipelines.
 #[inline]
 fn config_cache_key(config: &OtlpBackendConfig) -> String {
     let logs_key = config.logs.as_ref().map_or_default(|s| {

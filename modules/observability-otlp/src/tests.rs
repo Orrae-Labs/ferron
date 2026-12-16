@@ -490,16 +490,30 @@ fn start_span_includes_links_and_drops_malformed_ones() {
 
 #[test]
 fn start_span_includes_control_plane_metadata() {
+    // Requirement: event-level metadata replaces provider-level metadata.
     let mut correlation = CorrelationContext::new();
-    let event_metadata = Some(Arc::new(BTreeMap::from([(
-        "tenant".to_string(),
-        "acme".to_string(),
+    let event = TraceEvent::StartSpan {
+        key: Cow::Borrowed("test.span"),
+        name: Cow::Borrowed("test.span"),
+        parent: None,
+        trace_context: None,
+        builder_attributes: vec![],
+        attributes: vec![],
+        links: vec![],
+        control_plane_metadata: Some(Arc::new(BTreeMap::from([(
+            "tenant".to_string(),
+            "acme".to_string(),
+        )]))),
+    };
+    let ignored_provider_metadata = Some(Arc::new(BTreeMap::from([(
+        "region".to_string(),
+        "eu".to_string(),
     )])));
     convert_trace_event(
-        &start_event("test.span"),
+        &event,
         &mut correlation,
         &[],
-        event_metadata.as_ref(),
+        ignored_provider_metadata.as_ref(),
         now(),
     );
 
@@ -508,6 +522,7 @@ fn start_span_includes_control_plane_metadata() {
         str_value(find_attr(&span.attributes, "ferron.control_plane.tenant").unwrap()).unwrap(),
         "acme"
     );
+    assert!(find_attr(&span.attributes, "ferron.control_plane.region").is_none());
 
     // Provider-level metadata applies when the event carries none.
     let mut correlation = CorrelationContext::new();
@@ -626,28 +641,34 @@ fn end_span_never_before_start_time() {
 
 #[test]
 fn correlation_context_evicts_oldest_span() {
+    let start = |i: usize| TraceEvent::StartSpan {
+        key: Cow::Owned(format!("span.{i}")),
+        name: Cow::Owned(format!("span.{i}")),
+        parent: None,
+        trace_context: None,
+        builder_attributes: vec![],
+        attributes: vec![],
+        links: vec![],
+        control_plane_metadata: None,
+    };
+    let capacity = crate::convert::MAX_ACTIVE_SPANS.get();
     let mut correlation = CorrelationContext::new();
-    let mut evicted = None;
-    for i in 0..65537 {
-        let event = TraceEvent::StartSpan {
-            key: Cow::Owned(format!("span.{i}")),
-            name: Cow::Borrowed("test.span"),
-            parent: None,
-            trace_context: None,
-            builder_attributes: vec![],
-            attributes: vec![],
-            links: vec![],
-            control_plane_metadata: None,
-        };
-        evicted = convert_trace_event(&event, &mut correlation, &[], None, now());
+    for i in 0..capacity {
+        assert!(
+            convert_trace_event(&start(i), &mut correlation, &[], None, now()).is_none(),
+            "span.{i} fits within the capacity"
+        );
     }
-    let evicted = evicted.expect("first span evicted on overflow");
-    assert_eq!(evicted.name, "test.span");
+    let evicted = convert_trace_event(&start(capacity), &mut correlation, &[], None, now())
+        .expect("the oldest span is evicted on overflow");
+    assert_eq!(evicted.name, "span.0");
     assert_eq!(
         evicted.status.as_ref().unwrap().code,
         i32::from(status::StatusCode::Error)
     );
     assert_eq!(evicted.end_time_unix_nano, nanos(now()));
+    assert!(correlation.get_span("span.0").is_none());
+    assert!(correlation.get_span("span.1").is_some());
 }
 
 #[test]
@@ -845,6 +866,60 @@ fn dummy_access(proto: &'static str) -> Arc<dyn AccessEvent> {
     })
 }
 
+struct MetadataAccess {
+    metadata: BTreeMap<String, String>,
+}
+
+impl AccessEvent for MetadataAccess {
+    fn protocol(&self) -> &'static str {
+        "http"
+    }
+    fn visit(&self, _visitor: &mut dyn AccessVisitor) {}
+    fn control_plane_metadata(&self) -> Option<&BTreeMap<String, String>> {
+        Some(&self.metadata)
+    }
+}
+
+#[test]
+fn build_access_log_record_prefers_event_control_plane_metadata() {
+    // Requirement: event-level metadata replaces provider-level metadata.
+    let registry = ferron_core::registry::Registry::new();
+    let log_config = Arc::new(ferron_core::config::ServerConfigurationBlock::default());
+    let event: Arc<dyn AccessEvent> = Arc::new(MetadataAccess {
+        metadata: BTreeMap::from([("tenant".to_string(), "acme".to_string())]),
+    });
+    let provider_metadata = Arc::new(BTreeMap::from([("region".to_string(), "eu".to_string())]));
+    let record = build_access_log_record(
+        &event,
+        &log_config,
+        &registry,
+        &[],
+        LogStyle::Modern,
+        Some(&provider_metadata),
+        now(),
+    );
+    assert_eq!(
+        str_value(find_attr(&record.attributes, "ferron.control_plane.tenant").unwrap()).unwrap(),
+        "acme"
+    );
+    assert!(find_attr(&record.attributes, "ferron.control_plane.region").is_none());
+
+    // Provider-level metadata applies when the event carries none.
+    let record = build_access_log_record(
+        &dummy_access("http"),
+        &log_config,
+        &registry,
+        &[],
+        LogStyle::Modern,
+        Some(&provider_metadata),
+        now(),
+    );
+    assert_eq!(
+        str_value(find_attr(&record.attributes, "ferron.control_plane.region").unwrap()).unwrap(),
+        "eu"
+    );
+}
+
 #[test]
 fn build_access_log_record_modern_maps_semantic_conventions() {
     let registry = ferron_core::registry::Registry::new();
@@ -926,8 +1001,8 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     visitor.field_string("method", "GET");
     visitor.field_string("version", "1.1");
     visitor.field_string("scheme", "https");
-    visitor.field_string("client_ip", "203.0.113.1");
-    visitor.field_string("server_ip", "198.51.100.1");
+    visitor.field_string("client_ip", "::ffff:203.0.113.1");
+    visitor.field_string("server_ip", "::ffff:198.51.100.1");
     visitor.field_string("auth_user", "alice");
     visitor.field_u64("client_port", 54321);
     visitor.field_u64("server_port", 443);
@@ -935,9 +1010,12 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     visitor.field_u64("content_length", 1024);
     visitor.field_f64("duration_secs", 0.123);
     visitor.field_string("header_user_agent", "Mozilla/5.0");
-    // Legacy-only fields, should be dropped in modern mode.
+    // Fields only the legacy line format uses; they are dropped, not mapped
+    // to `ferron.custom.*`.
     visitor.field_string("timestamp", "01/Jan/2026:00:00:00 +0000");
     visitor.field_string("trace_id", &"0".repeat(32));
+    // The canonical addresses are the sources of `client.address` and
+    // `server.address`.
     visitor.field_string("client_ip_canonical", "203.0.113.1");
     visitor.field_string("server_ip_canonical", "198.51.100.1");
 
@@ -957,18 +1035,25 @@ fn otel_access_attribute_visitor_maps_to_otel_semantic_conventions() {
     assert!(attrs.contains("http.response.body.size"));
     assert!(attrs.contains("http.server.request.duration"));
     assert!(attrs.contains("http.request.header.user_agent"));
-    // Dropped in modern mode.
-    for key in &[
-        "timestamp",
-        "trace_id",
-        "client_ip_canonical",
-        "server_ip_canonical",
+    for key in [
+        "ferron.custom.timestamp",
+        "ferron.custom.trace_id",
+        "ferron.custom.client_ip",
+        "ferron.custom.server_ip",
     ] {
-        assert!(
-            !attrs.contains(*key),
-            "key {key} should be absent in modern mode"
-        );
+        assert!(!attrs.contains(key), "key {key} should be dropped");
     }
+    // 18 fields visited, 4 dropped.
+    assert_eq!(visitor.attributes.len(), 14);
+    let address = |key: &str| {
+        visitor
+            .attributes
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, value)| str_value(value))
+    };
+    assert_eq!(address("client.address"), Some("203.0.113.1"));
+    assert_eq!(address("server.address"), Some("198.51.100.1"));
 
     // Typed values survive the mapping.
     let status = visitor
@@ -1065,6 +1150,8 @@ fn build_resource_includes_service_and_process_identity() {
     assert!(start_time > 0);
 }
 
+type ConfigChange = fn(&mut crate::config::OtlpBackendConfig);
+
 #[test]
 fn cache_key_distinguishes_tls_verification() {
     use crate::config::{OtlpBackendConfig, SignalConfig};
@@ -1097,10 +1184,73 @@ fn cache_key_distinguishes_tls_verification() {
         crate::config_cache_key(&config(false)),
         crate::config_cache_key(&config(true))
     );
-    assert_eq!(
-        crate::config_cache_key(&config(false)),
-        crate::config_cache_key(&config(false))
-    );
+
+    // Every other field that reaches the transport or a pipeline's settings
+    // must also separate the keys.
+    let field_changes: [(&str, ConfigChange); 24] = [
+        ("service_name", |c| c.service_name = "other".to_string()),
+        ("log_style", |c| c.log_style = LogStyle::Legacy),
+        ("logs", |c| c.logs = None),
+        ("metrics", |c| c.metrics = None),
+        ("traces", |c| c.traces = None),
+        ("logs.endpoint", |c| {
+            c.logs.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+        }),
+        ("logs.protocol", |c| {
+            c.logs.as_mut().unwrap().protocol = "grpc".to_string();
+        }),
+        ("logs.authorization", |c| {
+            c.logs.as_mut().unwrap().authorization = Some("Bearer x".to_string());
+        }),
+        ("logs.export_interval", |c| {
+            c.logs.as_mut().unwrap().export_interval = Some(Duration::from_secs(9));
+        }),
+        ("logs.export_batch_size", |c| {
+            c.logs.as_mut().unwrap().export_batch_size = std::num::NonZeroUsize::new(9);
+        }),
+        ("logs.gzip", |c| c.logs.as_mut().unwrap().gzip = true),
+        ("metrics.endpoint", |c| {
+            c.metrics.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+        }),
+        ("metrics.protocol", |c| {
+            c.metrics.as_mut().unwrap().protocol = "grpc".to_string();
+        }),
+        ("metrics.authorization", |c| {
+            c.metrics.as_mut().unwrap().authorization = Some("Bearer x".to_string());
+        }),
+        ("metrics.read_interval", |c| {
+            c.metrics.as_mut().unwrap().read_interval = Some(Duration::from_secs(9));
+        }),
+        ("metrics.gzip", |c| c.metrics.as_mut().unwrap().gzip = true),
+        ("metrics.exemplars", |c| {
+            c.metrics.as_mut().unwrap().exemplars = Some(false);
+        }),
+        ("metrics.native_histograms", |c| {
+            c.metrics.as_mut().unwrap().native_histograms = Some(false);
+        }),
+        ("traces.endpoint", |c| {
+            c.traces.as_mut().unwrap().endpoint = "https://other:4318".to_string();
+        }),
+        ("traces.protocol", |c| {
+            c.traces.as_mut().unwrap().protocol = "grpc".to_string();
+        }),
+        ("traces.authorization", |c| {
+            c.traces.as_mut().unwrap().authorization = Some("Bearer x".to_string());
+        }),
+        ("traces.export_interval", |c| {
+            c.traces.as_mut().unwrap().export_interval = Some(Duration::from_secs(9));
+        }),
+        ("traces.export_batch_size", |c| {
+            c.traces.as_mut().unwrap().export_batch_size = std::num::NonZeroUsize::new(9);
+        }),
+        ("traces.gzip", |c| c.traces.as_mut().unwrap().gzip = true),
+    ];
+    let base = crate::config_cache_key(&config(false));
+    for (field, change) in field_changes {
+        let mut other = config(false);
+        change(&mut other);
+        assert_ne!(base, crate::config_cache_key(&other), "{field}");
+    }
 }
 
 #[test]

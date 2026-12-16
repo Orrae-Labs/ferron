@@ -80,7 +80,12 @@ pub(super) fn generate_span_id() -> [u8; 8] {
 }
 
 /// Most started spans kept per sink before the oldest is evicted (65536).
-const MAX_ACTIVE_SPANS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(65_535);
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const MAX_ACTIVE_SPANS: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::MIN.saturating_add(65_535);
 
 /// Correlation context: tracks active spans per host sink instance.
 #[expect(
