@@ -89,6 +89,8 @@ pub(crate) fn build_https_connector() -> Result<
         .build())
 }
 
+const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
+
 /// STUB: Intentional FIPS stub behavior documented here. Build a fresh digest context
 /// for the requested hash algorithm, honoring the `fips` feature (which disallows SHA-1).
 /// Under `fips`, `use_sha256` is ignored and SHA-256 is always used; the full
@@ -211,10 +213,7 @@ async fn fetch_ocsp_response_inner(
         .bytes
         .ok_or_else(|| anyhow::anyhow!("No response bytes in OCSP response"))?;
 
-    if response_bytes.r#type
-        != ObjectIdentifier::new(vec![1, 3, 6, 1, 5, 5, 7, 48, 1, 1])
-            .ok_or_else(|| anyhow::anyhow!("Invalid OCSP basic response OID"))?
-    {
+    if response_bytes.r#type != ID_PKIX_OCSP_BASIC {
         return Err(anyhow::anyhow!("Unsupported OCSP response type"));
     }
 
