@@ -132,8 +132,14 @@ mod tests {
 
     #[test]
     fn test_parse_duration_invalid() {
-        assert!(parse_duration("abc").is_err());
-        assert!(parse_duration("").is_err());
+        assert_eq!(
+            parse_duration("abc"),
+            Err("Invalid duration 'abc': invalid float literal".to_string())
+        );
+        assert_eq!(
+            parse_duration(""),
+            Err("Invalid duration '': cannot parse float from empty string".to_string())
+        );
     }
 
     #[test]
@@ -144,23 +150,55 @@ mod tests {
 
     #[test]
     fn test_parse_duration_rejects_negative() {
-        assert!(parse_duration("-1h").is_err());
-        assert!(parse_duration("-30m").is_err());
-        assert!(parse_duration("-10").is_err());
+        assert_eq!(
+            parse_duration("-1h"),
+            Err("Invalid hours '-1h': value is negative".to_string())
+        );
+        assert_eq!(
+            parse_duration("-30m"),
+            Err("Invalid minutes '-30m': value is negative".to_string())
+        );
+        assert_eq!(
+            parse_duration("-10"),
+            Err("Invalid duration '-10': value is negative".to_string())
+        );
     }
 
     #[test]
     fn test_parse_duration_rejects_overflow() {
-        // A value that would overflow u64 seconds when scaled
-        assert!(parse_duration("999999999999999999h").is_err());
-        assert!(parse_duration("999999999999999d").is_err());
-        assert!(parse_duration("99999999999999999999").is_err());
+        // Requirement: a value above 2^63 seconds once scaled is too large.
+        assert_eq!(
+            parse_duration("999999999999999999h"),
+            Err("Invalid hours '999999999999999999h': value is too large".to_string())
+        );
+        assert_eq!(
+            parse_duration("999999999999999d"),
+            Err("Invalid days '999999999999999d': value is too large".to_string())
+        );
+        assert_eq!(
+            parse_duration("99999999999999999999"),
+            Err("Invalid duration '99999999999999999999': value is too large".to_string())
+        );
+        // The paired control: the same digits scale to an accepted value.
+        assert_eq!(
+            parse_duration("999999999999999s"),
+            Ok(Duration::from_secs(999_999_999_999_999))
+        );
     }
 
     #[test]
     fn test_parse_duration_rejects_nan_and_infinity() {
-        assert!(parse_duration("NaNh").is_err());
-        assert!(parse_duration("infinitys").is_err());
-        assert!(parse_duration("-infinitym").is_err());
+        assert_eq!(
+            parse_duration("NaNh"),
+            Err("Invalid hours 'NaNh': value is not finite".to_string())
+        );
+        assert_eq!(
+            parse_duration("infinitys"),
+            Err("Invalid seconds 'infinitys': value is not finite".to_string())
+        );
+        assert_eq!(
+            parse_duration("-infinitym"),
+            Err("Invalid minutes '-infinitym': value is not finite".to_string())
+        );
     }
 }

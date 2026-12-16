@@ -345,6 +345,125 @@ mod tests {
         }
     }
 
+    fn first_args<'a>(entries: &[&'a ServerConfigurationDirectiveEntry]) -> Vec<&'a str> {
+        entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .args
+                    .first()
+                    .and_then(ServerConfigurationValue::as_str)
+            })
+            .collect()
+    }
+
+    fn flag_block(name: &str, value: Option<bool>) -> ServerConfigurationBlock {
+        let mut map = FxHashMap::default();
+        map.insert(
+            name.to_string(),
+            vec![ServerConfigurationDirectiveEntry {
+                args: value
+                    .map(|value| ServerConfigurationValue::Boolean(value, None))
+                    .into_iter()
+                    .collect(),
+                children: None,
+                span: None,
+            }],
+        );
+        ServerConfigurationBlock {
+            directives: Arc::new(map),
+            matchers: FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    /// Resolver layers: [global, wildcard `*`, specific host, location].
+    fn resolver_layers(
+        global: ServerConfigurationBlock,
+        wildcard: ServerConfigurationBlock,
+        host: ServerConfigurationBlock,
+        location: ServerConfigurationBlock,
+    ) -> LayeredConfiguration {
+        let mut layered = LayeredConfiguration::new();
+        layered.add_layer(Arc::new(global));
+        layered.mark_end_of_global_layers();
+        layered.add_layer(Arc::new(wildcard));
+        layered.add_layer(Arc::new(host));
+        layered.mark_current_skip_noinherit();
+        layered.add_layer(Arc::new(location));
+        layered
+    }
+
+    // Requirement: a repeated directive is listed from every layer a lookup
+    // visits, highest priority first, each entry once; without inheritance
+    // the wildcard host is skipped and the global layer still applies.
+    #[test]
+    fn repeated_directive_lists_each_visited_layer_once() {
+        let layered = resolver_layers(
+            make_block(vec![("header", vec!["global"])]),
+            make_block(vec![("header", vec!["wildcard"])]),
+            make_block(vec![("header", vec!["host"])]),
+            make_block(vec![("header", vec!["location"])]),
+        );
+
+        assert_eq!(
+            first_args(&layered.get_entries("header", false)),
+            ["location", "host", "global"]
+        );
+        assert_eq!(
+            first_args(&layered.get_entries("header", true)),
+            ["location", "host", "wildcard", "global"]
+        );
+    }
+
+    // Requirement: `get_entry` returns the last entry of the highest-priority
+    // layer that has the directive, under the same layer rules as `get_entries`.
+    #[test]
+    fn get_entry_follows_the_inheritance_rules() {
+        let layered = resolver_layers(
+            make_block(vec![("root", vec!["/global"])]),
+            make_block(vec![("proxy", vec!["http://wildcard/"])]),
+            make_block(vec![("root", vec!["/first"]), ("root", vec!["/second"])]),
+            make_block(vec![]),
+        );
+
+        assert_eq!(
+            layered
+                .get_entry("root", false)
+                .and_then(|entry| entry.args.first())
+                .and_then(ServerConfigurationValue::as_str),
+            Some("/second")
+        );
+        assert!(layered.get_entry("proxy", false).is_none());
+        assert_eq!(
+            layered
+                .get_entry("proxy", true)
+                .and_then(|entry| entry.args.first())
+                .and_then(ServerConfigurationValue::as_str),
+            Some("http://wildcard/")
+        );
+        assert!(layered.get_entry("missing", true).is_none());
+    }
+
+    // Requirement: a flag is the boolean argument of the entry `get_entry`
+    // finds, `true` when that entry has no argument, `false` when absent.
+    #[test]
+    fn get_flag_reads_the_entry_get_entry_finds() {
+        let layered = resolver_layers(
+            flag_block("global_flag", Some(true)),
+            flag_block("wildcard_flag", Some(true)),
+            flag_block("host_flag", Some(false)),
+            flag_block("bare_flag", None),
+        );
+
+        assert!(layered.get_flag("global_flag", false));
+        assert!(!layered.get_flag("wildcard_flag", false));
+        assert!(layered.get_flag("wildcard_flag", true));
+        assert!(!layered.get_flag("host_flag", false));
+        assert!(layered.get_flag("bare_flag", false));
+        assert!(!layered.get_flag("missing", true));
+    }
+
     #[test]
     fn get_nested_value_finds_directive_inside_sub_block() {
         let block = make_nested_block("http", vec![("timeout", "42s")]);
@@ -464,13 +583,25 @@ mod tests {
 
         // Host-isolated lookups must not leak the wildcard `proxy` into the named host.
         assert!(layered.get_entries("proxy", false).is_empty());
-        assert!(!layered.get_entries("proxy", true).is_empty());
+        assert_eq!(
+            first_args(&layered.get_entries("proxy", true)),
+            ["http://127.0.0.1:3001/"]
+        );
         // Host-chain lookups still see the specific host and its locations.
-        assert!(!layered.get_entries("root", false).is_empty());
-        assert!(!layered.get_entries("index", false).is_empty());
+        assert_eq!(first_args(&layered.get_entries("root", false)), ["wwwroot"]);
+        assert_eq!(
+            first_args(&layered.get_entries("index", false)),
+            ["index.html"]
+        );
         // Global-scope defaults still apply when `inherit` is `false`.
-        assert!(!layered.get_entries("global_only", false).is_empty());
-        assert!(!layered.get_host_chain_entries("root").is_empty());
+        assert_eq!(
+            first_args(&layered.get_entries("global_only", false)),
+            ["yes"]
+        );
+        assert_eq!(
+            first_args(&layered.get_host_chain_entries("root")),
+            ["wwwroot"]
+        );
         assert!(layered.get_host_chain_entries("global_only").is_empty());
         assert!(layered.get_host_chain_entries("proxy").is_empty());
     }
