@@ -1,7 +1,5 @@
 //! Logging and metric emission helpers.
 
-use std::sync::Arc;
-
 use ferron_observability::{
     CompositeEventSink, Event, LogAttributeValue, LogEvent, LogLevel, MetricAttributeValue,
     MetricEvent, MetricType, MetricValue,
@@ -12,23 +10,21 @@ use ferron_observability::{
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_log(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     level: LogLevel,
     summary: &'static str,
     message: String,
     target: &'static str,
     attributes: Vec<(&'static str, LogAttributeValue)>,
 ) {
-    if let Some(sink) = event_sink {
-        sink.emit(Event::Log(LogEvent {
-            level,
-            message,
-            summary: summary.into(),
-            target,
-            attributes,
-            trace_context: None,
-        }));
-    }
+    event_sink.emit(Event::Log(LogEvent {
+        level,
+        message,
+        summary: summary.into(),
+        target,
+        attributes,
+        trace_context: None,
+    }));
 }
 
 #[expect(
@@ -36,7 +32,7 @@ pub(crate) fn emit_log(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn emit_metric(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     name: &'static str,
     value: MetricValue,
     ty: MetricType,
@@ -44,15 +40,13 @@ pub(crate) fn emit_metric(
     description: Option<&'static str>,
     attributes: Vec<(&'static str, MetricAttributeValue)>,
 ) {
-    if let Some(sink) = event_sink {
-        sink.emit(Event::Metric(MetricEvent {
-            name,
-            attributes,
-            ty,
-            value,
-            unit,
-            description,
-            trace_context: None,
-        }));
-    }
+    event_sink.emit(Event::Metric(MetricEvent {
+        name,
+        attributes,
+        ty,
+        value,
+        unit,
+        description,
+        trace_context: None,
+    }));
 }

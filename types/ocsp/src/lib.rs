@@ -16,7 +16,7 @@
 //!
 //! # Usage
 //!
-//! 1. Configure an event sink with `set_event_sink(...)` before startup so logs and metrics can be emitted.
+//! 1. Configure an event sink with `set_event_sink(...)` before startup so stapling metrics can be emitted.
 //! 2. The `ocsp-stapler` module should call `take_ocsp_startup_state()` during its `ModuleLoader` startup
 //!    and spawn the returned receiver task on the module's runtime.
 //! 3. In your TLS provider, call `get_service_handle()` and wrap your resolver:
@@ -88,11 +88,7 @@ fn get_or_init_global() -> &'static GlobalState {
     })
 }
 
-/// Set the event sink for the OCSP service. Call before
-/// `take_ocsp_startup_state`, which reads the sink once.
-///
-/// This allows the OCSP background task to emit log events through the
-/// observability system instead of using `log_*` macros directly.
+/// Set the event sink that `OcspStapler` reports stapled responses to.
 pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
     let state = get_or_init_global();
     *state.event_sink.write() = Some(event_sink);
@@ -108,8 +104,6 @@ pub struct OcspStartupState {
     pub host_map: OcspHostMap,
     /// Cancelled when the service shuts down.
     pub cancel_token: CancellationToken,
-    /// Sink for logs and metrics, if one was set.
-    pub event_sink: Option<Arc<CompositeEventSink>>,
 }
 
 /// Take the startup pieces required to spawn the OCSP background task.
@@ -129,7 +123,6 @@ pub fn take_ocsp_startup_state() -> Result<OcspStartupState, AlreadyInitialized>
         cache: state.cache.clone(),
         host_map: state.host_map.clone(),
         cancel_token: state.cancel_token.clone(),
-        event_sink: state.event_sink.read().clone(),
     })
 }
 

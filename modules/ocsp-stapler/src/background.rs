@@ -51,9 +51,9 @@ pub(crate) async fn background_ocsp_task(
     cache: OcspCache,
     host_map: OcspHostMap,
     cancel_token: CancellationToken,
-    event_sink: Option<Arc<CompositeEventSink>>,
+    event_sink: Arc<CompositeEventSink>,
 ) {
-    let event_sink = event_sink.as_ref();
+    let event_sink = &*event_sink;
     let mut tracked_certs: HashMap<Vec<u8>, TrackedCert> = HashMap::new();
 
     // The connector depends only on the build and the system roots, so a
@@ -164,7 +164,7 @@ impl Phase {
 /// Starts tracking a certificate chain the first time it is seen and schedules
 /// an immediate OCSP fetch for it.
 fn register_chain(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     chain: Vec<CertificateDer<'static>>,
     tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
 ) {
@@ -192,7 +192,7 @@ fn register_chain(
 
 /// Logs a cached OCSP response and records the fetch count and duration.
 fn report_fetch_success(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     cert: &[CertificateDer<'static>],
     host: String,
     duration: f64,
@@ -254,7 +254,7 @@ fn report_fetch_success(
 
 /// Logs that a chain has no usable OCSP responder and records the skipped fetch.
 fn report_fetch_skipped(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     cert: &[CertificateDer<'static>],
     host: String,
 ) {
@@ -281,7 +281,7 @@ fn report_fetch_skipped(
 
 /// Logs a failed OCSP fetch and records the fetch count and duration.
 fn report_fetch_error(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     cert: &[CertificateDer<'static>],
     host: String,
     duration: f64,
@@ -307,7 +307,7 @@ fn report_fetch_error(
 }
 
 fn emit_fetch_count(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     status: &'static str,
     host: String,
     cert_status: Option<&'static str>,
@@ -336,7 +336,7 @@ fn emit_fetch_count(
     );
 }
 
-fn emit_fetch_duration(event_sink: Option<&Arc<CompositeEventSink>>, duration: f64, host: String) {
+fn emit_fetch_duration(event_sink: &CompositeEventSink, duration: f64, host: String) {
     emit_metric(
         event_sink,
         "ferron.ocsp.fetch_duration_seconds",
@@ -349,7 +349,7 @@ fn emit_fetch_duration(event_sink: Option<&Arc<CompositeEventSink>>, duration: f
 }
 
 fn emit_cache_gauges(
-    event_sink: Option<&Arc<CompositeEventSink>>,
+    event_sink: &CompositeEventSink,
     tracked_cert_count: usize,
     stapled_count: usize,
 ) {

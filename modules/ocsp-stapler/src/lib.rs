@@ -44,14 +44,13 @@ impl Module for OcspStaplerModule {
                 cache,
                 host_map,
                 cancel_token,
-                event_sink,
             }) => {
                 runtime.spawn_secondary_task(crate::background::background_ocsp_task(
                     receiver,
                     cache,
                     host_map,
                     cancel_token,
-                    event_sink,
+                    self.event_sink.clone(),
                 ));
             }
             Err(ferron_ocsp::AlreadyInitialized) => {
