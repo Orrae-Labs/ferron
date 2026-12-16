@@ -17,9 +17,6 @@
 ///     ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::String(_, _)
 /// ]);
 ///
-/// // Subdirective with any number of args and type pattern
-/// validate_nested!(block, items, args(?) => [ServerConfigurationValue::String(_, _)]);
-///
 /// // Subdirective with any number of arguments of a specific type
 /// validate_nested!(block, tags, args(*) => [ServerConfigurationValue::String(_, _)]);
 ///
@@ -27,9 +24,6 @@
 /// validate_nested!(block, pool, {
 ///     validate_nested!(pool, size, args(1) => [ServerConfigurationValue::Number(_, _)]);
 /// });
-///
-/// // Subdirective with just existence check
-/// validate_nested!(block, debug);
 ///
 /// // Multiple variations with "or" - subdirective can have one of several signatures
 /// validate_nested!(block, value,
@@ -50,8 +44,8 @@
 ///     | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::Number(_, _)]
 /// );
 ///
-/// // Optional subdirective with any number of arguments of a specific type
-/// validate_nested!(block, tags, optional args(*) => [ServerConfigurationValue::String(_, _)]);
+/// // Optional subdirective with any number of args, positions checked against the patterns
+/// validate_nested!(block, items, optional args(?) => [ServerConfigurationValue::String(_, _)]);
 /// ```
 #[macro_export]
 macro_rules! validate_nested {
@@ -65,11 +59,11 @@ macro_rules! validate_nested {
     };
 
     // Any number of arguments with type pattern validation (array syntax) - must come before args($count:expr)
-    ($block:expr_2021, $name:ident, args(*) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
+    ($block:expr_2021, $name:ident, args(*) => [$pattern:pat $(if $guard:expr_2021)?]) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
                 for (idx, arg) in directive.args.iter().enumerate() {
-                    if !matches!(arg, $($pattern $(if $guard)?)+) {
+                    if !matches!(arg, $pattern $(if $guard)?) {
                         return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
                             "Invalid directive '{}': invalid type for '{}' subdirective at position {}",
@@ -96,15 +90,6 @@ macro_rules! validate_nested {
                 span: directive.span.clone(),
             });
                 }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Single subdirective with any number of args and type patterns (array syntax)
-    ($block:expr_2021, $name:ident, args(?) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
                 $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
             }
         }
@@ -163,33 +148,6 @@ macro_rules! validate_nested {
         }
     };
 
-    // Optional subdirective with no args and block
-    ($block:expr_2021, $name:ident, optional no_args, $body:block) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if !directive.args.is_empty() {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected no arguments in '{}' subdirective",
-                        stringify!($name), stringify!($name)
-                    ).into(),
-                span: $directive.span.clone(),
-            });
-                }
-                let __empty = Default::default();
-                let $name = directive.children.as_ref().unwrap_or(&__empty);
-                $body
-            }
-        }
-    };
-
-    // Subdirective with no children validation (just check existence)
-    ($block:expr_2021, $name:ident) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            let _ = directives;
-        }
-    };
-
     // Optional subdirective - no error if missing, no args
     ($block:expr_2021, $name:ident, optional) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
@@ -220,15 +178,6 @@ macro_rules! validate_nested {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
                 $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Optional subdirective with any number of arguments and type pattern validation
-    ($block:expr_2021, $name:ident, optional args(*) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                $crate::validate_nested!(@check_all_args $block, directive, 0, [$($pattern $(if $guard)?),+], $name);
             }
         }
     };
