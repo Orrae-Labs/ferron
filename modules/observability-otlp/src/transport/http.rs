@@ -61,7 +61,6 @@ impl HttpEncoding {
 
 const USER_AGENT: &str = concat!("Ferron/", env!("CARGO_PKG_VERSION"));
 
-/// Gzip-compress a fully buffered request body.
 #[inline]
 fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {
     use std::io::Write;
@@ -69,9 +68,6 @@ fn gzip_compress(body: &[u8]) -> std::io::Result<Bytes> {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
-    // There could be `async-compression`, but the body is fully buffered,
-    // and `async-compression` would be useful for streams, but redundant for buffered data,
-    // so use `flate2` directly.
     let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
     // Writing into a `Vec` does not fail, so neither call returns an error
     // in practice.

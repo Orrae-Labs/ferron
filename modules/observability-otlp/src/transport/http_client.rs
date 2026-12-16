@@ -18,7 +18,6 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send
     let mut root_store = rustls::RootCertStore::empty();
     let mut found_any = false;
 
-    // Try native certs first
     match rustls_native_certs::load_native_certs() {
         cert_result if !cert_result.errors.is_empty() => {
             ferron_core::log_warn!(
@@ -43,7 +42,6 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send
         }
     }
 
-    // Always add webpki-roots as fallback
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
     if !found_any {

@@ -87,8 +87,6 @@ pub fn hexify_id_fields(value: &mut Value) {
     }
 }
 
-/// Returns true if `s` already looks like [`hexify_id_fields`] output:
-/// non-empty, even length, all ASCII hex digits.
 fn is_already_hexified(s: &str) -> bool {
     !s.is_empty() && s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -105,7 +103,6 @@ mod tests {
         trace::v1::{ResourceSpans, ScopeSpans, Span, Status, span, status},
     };
 
-    /// Decode an uppercase hex string into raw bytes.
     fn hex_bytes(hex: &str) -> Vec<u8> {
         hex::decode(hex).unwrap()
     }

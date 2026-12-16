@@ -248,7 +248,6 @@ pub(crate) struct OtlpTransport {
     retry: RetryConfig,
 }
 
-/// Transport used by a single signal.
 enum SignalTransport<S: Signal> {
     Grpc(GrpcSignal<S>),
     Http(Box<HttpSignal<S>>),
@@ -288,13 +287,11 @@ impl OtlpTransport {
         })
     }
 
-    /// Export a batch of log records.
     #[inline]
     pub(crate) async fn export_logs(&self, request: &ExportLogsServiceRequest) -> ExportResult {
         export_signal(self.logs.as_ref(), request, &self.retry).await
     }
 
-    /// Export a batch of metric data points.
     #[inline]
     pub(crate) async fn export_metrics(
         &self,
@@ -303,7 +300,6 @@ impl OtlpTransport {
         export_signal(self.metrics.as_ref(), request, &self.retry).await
     }
 
-    /// Export a batch of spans.
     #[inline]
     pub(crate) async fn export_traces(&self, request: &ExportTraceServiceRequest) -> ExportResult {
         export_signal(self.traces.as_ref(), request, &self.retry).await
