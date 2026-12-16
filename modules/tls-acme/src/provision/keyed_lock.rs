@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, LazyLock};
 
+// FIXME: these maps are process-wide statics, a second owner of provisioning
+// state; the ACME task state should own them and pass them to provisioning.
 /// Serializes loading, creating, and recreating each cached ACME account.
 pub(super) static ACCOUNT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 /// Serializes orders that share a name, whose challenges would collide.

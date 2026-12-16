@@ -996,7 +996,9 @@ impl ModuleLoader for TlsAcmeModuleLoader {
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
         registry.with_stage::<ferron_http::HttpContext, _>(|| {
-            Arc::new(stages::http01_stage::AcmeHttp01ChallengeStage)
+            Arc::new(stages::http01_stage::AcmeHttp01ChallengeStage::new(
+                get_or_init_task_state(),
+            ))
         })
     }
 

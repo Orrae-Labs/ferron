@@ -3,6 +3,8 @@
 //! Intercepts requests to `/.well-known/acme-challenge/<token>` and serves
 //! the corresponding key authorization from the shared ACME challenge locks.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -11,16 +13,17 @@ use ferron_http::{HttpContext, HttpResponse};
 use http::Response;
 use http_body_util::{BodyExt, Full};
 
+use crate::AcmeTaskState;
 use crate::challenge::http01::{ACME_CHALLENGE_PATH_PREFIX, find_key_authorization};
-use crate::get_or_init_task_state;
 
 /// Stage that handles HTTP-01 ACME challenge requests.
-pub struct AcmeHttp01ChallengeStage;
+pub struct AcmeHttp01ChallengeStage {
+    task_state: Arc<AcmeTaskState>,
+}
 
-impl Default for AcmeHttp01ChallengeStage {
-    #[inline]
-    fn default() -> Self {
-        Self
+impl AcmeHttp01ChallengeStage {
+    pub(crate) const fn new(task_state: Arc<AcmeTaskState>) -> Self {
+        Self { task_state }
     }
 }
 
@@ -50,15 +53,14 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
 
         // Look up the key authorization from the shared ACME state:
         // first in-memory locks, then challenge files published by peers.
-        let task_state = get_or_init_task_state();
         let in_memory = {
-            let resolvers = task_state.http_01_resolvers.read().await;
+            let resolvers = self.task_state.http_01_resolvers.read().await;
             find_key_authorization(token, &resolvers)
         };
         let key_authorization = if in_memory.is_some() {
             in_memory
         } else {
-            let dirs = task_state.active_challenge_cache_dirs().await;
+            let dirs = self.task_state.active_challenge_cache_dirs().await;
             load_published_key_authorization(&dirs, token).await
         };
 
