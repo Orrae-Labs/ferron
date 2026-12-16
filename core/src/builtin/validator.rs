@@ -3,10 +3,9 @@
 //! Validates runtime, `strict_hosts`, TCP, Unix socket, observability, and
 //! control plane directives that are part of the core server.
 
-use crate::config::validator::{ConfigurationValidationError, validate_scoped_block};
+use crate::config::validator::{ConfigurationValidationError, entry_span, validate_scoped_block};
 use crate::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use crate::{validate_directive, validate_nested};
 
@@ -326,18 +325,6 @@ fn directive_has_path_arg(entry: &ServerConfigurationDirectiveEntry) -> bool {
                 | ServerConfigurationValue::InterpolatedString(_, _)
         )
     )
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
 }
 
 #[cfg(unix)]

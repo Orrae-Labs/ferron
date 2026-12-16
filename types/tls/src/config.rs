@@ -4,6 +4,7 @@
 //! [`ServerConfigurationBlock`].
 //! These types are reusable across any TLS resolver provider.
 
+use ferron_core::config::validator::entry_span;
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
@@ -355,23 +356,6 @@ fn load_ca_cert_file(
             | rustls_pki_types::pem::Error::SectionTooLarge
             | _) => std::io::Error::other(err),
         })
-}
-
-fn value_span(value: &ServerConfigurationValue) -> Option<ServerConfigurationSpan> {
-    match value {
-        ServerConfigurationValue::String(_, span)
-        | ServerConfigurationValue::Number(_, span)
-        | ServerConfigurationValue::Float(_, span)
-        | ServerConfigurationValue::Boolean(_, span)
-        | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-    }
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry
-        .span
-        .clone()
-        .or_else(|| entry.args.first().and_then(value_span))
 }
 
 fn directive_value<'a>(

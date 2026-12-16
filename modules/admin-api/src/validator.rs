@@ -1,10 +1,9 @@
 use std::net::SocketAddr;
 
-use ferron_core::config::validator::{ConfigurationValidator, ConfigurationValidatorContext};
-use ferron_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
+use ferron_core::config::validator::{
+    ConfigurationValidator, ConfigurationValidatorContext, entry_span,
 };
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -48,18 +47,6 @@ impl ConfigurationValidator for AdminConfigurationValidator {
 
         Ok(())
     }
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
 }
 
 fn add_admin_best_practice_diagnostics(

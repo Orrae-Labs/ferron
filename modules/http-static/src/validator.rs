@@ -1,6 +1,6 @@
 //! Configuration validator for the HTTP static file module
 
-use ferron_core::config::validator::ConfigurationValidationError;
+use ferron_core::config::validator::{ConfigurationValidationError, entry_span};
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
     ServerConfigurationValue,
@@ -137,16 +137,4 @@ fn first_entry_span(
         .get(directive)
         .and_then(|entries| entries.first())
         .and_then(entry_span)
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
 }

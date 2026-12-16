@@ -55,7 +55,7 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
                 .push(validator_ctx.create_diagnostic(
                     ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
                     format!("Invalid `port` value: must be between 1 and 65535, got {port}"),
-                    value_span(port_value),
+                    port_value.span().cloned(),
                 ));
         }
 
@@ -70,7 +70,7 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
                             format!(
                                 "Invalid `prefix` value: character `{bad}` is not allowed in StatsD metric names"
                             ),
-                            value_span(prefix_value),
+                            prefix_value.span().cloned(),
                         ));
         }
 
@@ -161,17 +161,4 @@ fn validate_baggage_block(
     }
 
     Ok(())
-}
-
-/// Extract the source span from a configuration value, if present.
-fn value_span(
-    value: &ServerConfigurationValue,
-) -> Option<ferron_core::config::ServerConfigurationSpan> {
-    match value {
-        ServerConfigurationValue::String(_, span)
-        | ServerConfigurationValue::Number(_, span)
-        | ServerConfigurationValue::Float(_, span)
-        | ServerConfigurationValue::Boolean(_, span)
-        | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-    }
 }

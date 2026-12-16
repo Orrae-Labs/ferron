@@ -459,13 +459,6 @@ impl MetricUpdate {
     }
 }
 
-fn sanitize_label_value(s: &str) -> String {
-    let s = s.trim();
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
-}
-
 /// Build the label set for one event: its own attributes, promoted W3C
 /// Baggage keys (capped by `tracker`), and control plane metadata.
 fn build_labels(
@@ -491,7 +484,7 @@ fn build_labels(
                     }
                 }
             };
-            (k.replace('.', "_"), sanitize_label_value(&raw))
+            (k.replace('.', "_"), baggage::sanitize_attribute_value(&raw))
         })
         .collect();
 

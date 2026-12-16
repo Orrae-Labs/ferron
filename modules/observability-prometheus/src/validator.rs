@@ -37,13 +37,7 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
             if !addr.ip().is_loopback() && !has_auth_token {
                 validator_ctx.add_best_practice_violation(
                     "`observability.prometheus.endpoint_listen` is not bound to a loopback address and no `endpoint_auth_token` is configured; the metrics endpoint is unauthenticated and should only be reachable through a trusted local or protected management path",
-                    endpoint_listen_value.and_then(|v| match v {
-                        ServerConfigurationValue::String(_, span)
-                        | ServerConfigurationValue::Number(_, span)
-                        | ServerConfigurationValue::Float(_, span)
-                        | ServerConfigurationValue::Boolean(_, span)
-                        | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-                    }),
+                    endpoint_listen_value.and_then(|v| v.span().cloned()),
                 );
             }
         }

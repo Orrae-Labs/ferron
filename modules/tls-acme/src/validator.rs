@@ -1,5 +1,5 @@
 use ferron_core::config::validator::{
-    ConfigurationValidator, ConfigurationValidatorContext, validate_scoped_block,
+    ConfigurationValidator, ConfigurationValidatorContext, entry_span, validate_scoped_block,
 };
 use ferron_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
@@ -99,18 +99,6 @@ fn directive_span(
         .get(name)
         .and_then(|entries| entries.first())
         .and_then(entry_span)
-}
-
-fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
 }
 
 fn flag_enabled(config: &ServerConfigurationBlock, name: &str) -> bool {

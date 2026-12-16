@@ -99,7 +99,7 @@ impl DistinctValueTracker {
         value: &str,
         max_distinct: Option<usize>,
     ) -> Option<String> {
-        let sanitized = sanitize_value(value);
+        let sanitized = sanitize_attribute_value(value);
 
         if let Some(cap) = max_distinct {
             let entry = self.seen.entry(key.to_string()).or_default();
@@ -122,8 +122,9 @@ impl Default for DistinctValueTracker {
     }
 }
 
-/// Sanitize a value: trim, replace control characters.
-fn sanitize_value(s: &str) -> String {
+/// Trims surrounding whitespace and replaces each control character with `?`.
+#[must_use]
+pub fn sanitize_attribute_value(s: &str) -> String {
     let s = s.trim();
     s.chars()
         .map(|c| if c.is_control() { '?' } else { c })

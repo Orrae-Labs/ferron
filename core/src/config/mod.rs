@@ -290,6 +290,18 @@ fn push_unresolved_variable(result: &mut String, var: &str) {
 impl ServerConfigurationValue {
     #[inline]
     #[must_use]
+    pub const fn span(&self) -> Option<&ServerConfigurationSpan> {
+        match self {
+            Self::String(_, span)
+            | Self::Number(_, span)
+            | Self::Float(_, span)
+            | Self::Boolean(_, span)
+            | Self::InterpolatedString(_, span) => span.as_ref(),
+        }
+    }
+
+    #[inline]
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s, _) => Some(s),

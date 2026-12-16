@@ -26,7 +26,6 @@ use serde::Serialize;
 
 use crate::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationSpan,
-    ServerConfigurationValue,
 };
 
 /// A key for scoped configuration validators.
@@ -456,15 +455,10 @@ impl ConfigurationValidationError {
 /// diagnostics.
 #[must_use]
 pub fn entry_span(entry: &ServerConfigurationDirectiveEntry) -> Option<ServerConfigurationSpan> {
-    entry.span.clone().or_else(|| {
-        entry.args.first().and_then(|value| match value {
-            ServerConfigurationValue::String(_, span)
-            | ServerConfigurationValue::Number(_, span)
-            | ServerConfigurationValue::Float(_, span)
-            | ServerConfigurationValue::Boolean(_, span)
-            | ServerConfigurationValue::InterpolatedString(_, span) => span.clone(),
-        })
-    })
+    entry
+        .span
+        .clone()
+        .or_else(|| entry.args.first().and_then(|value| value.span().cloned()))
 }
 
 /// Extract the source location span for the first entry of a named directive.
