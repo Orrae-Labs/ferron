@@ -93,6 +93,29 @@ pub(crate) fn build_https_connector() -> Result<
         .build())
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum FetchOutcome {
+    Stapled(StapledResponse),
+    /// The chain has no issuer certificate or the leaf names no OCSP
+    /// responder.
+    NotApplicable,
+}
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct StapledResponse {
+    pub(crate) response_der: Vec<u8>,
+    /// When to fetch a fresh response: ahead of the earliest `nextUpdate`, or
+    /// 300 seconds from now when no single response carries one.
+    pub(crate) refresh_at: SystemTime,
+    pub(crate) cert_status: Option<rasn_ocsp::CertStatus>,
+}
+
 #[derive(Debug)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -198,7 +221,7 @@ const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
 pub(crate) async fn fetch_ocsp_response(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
-) -> Result<Option<(Vec<u8>, SystemTime, Option<rasn_ocsp::CertStatus>)>, FetchError> {
+) -> Result<FetchOutcome, FetchError> {
     #[cfg(not(feature = "fips"))]
     {
         // RFC 5019 section 2.1.1 requires lightweight OCSP clients to use SHA-1
@@ -216,9 +239,9 @@ async fn fetch_ocsp_response_inner(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
     hash: CertIdHash,
-) -> Result<Option<(Vec<u8>, SystemTime, Option<rasn_ocsp::CertStatus>)>, FetchError> {
+) -> Result<FetchOutcome, FetchError> {
     let [leaf, issuer, ..] = chain else {
-        return Ok(None);
+        return Ok(FetchOutcome::NotApplicable);
     };
 
     let leaf_cert =
@@ -227,7 +250,7 @@ async fn fetch_ocsp_response_inner(
         rasn::der::decode::<rasn_pkix::Certificate>(issuer).map_err(FetchError::ParseIssuer)?;
 
     let Some(ocsp_url) = extract_ocsp_url(&leaf_cert) else {
-        return Ok(None);
+        return Ok(FetchOutcome::NotApplicable);
     };
 
     let req_der =
@@ -305,9 +328,13 @@ async fn fetch_ocsp_response_inner(
         cert_status = Some(single_res.cert_status);
     }
 
-    let next_update =
+    let refresh_at =
         min_next_update.unwrap_or_else(|| SystemTime::now() + Duration::from_secs(300));
-    Ok(Some((response_der, next_update, cert_status)))
+    Ok(FetchOutcome::Stapled(StapledResponse {
+        response_der,
+        refresh_at,
+        cert_status,
+    }))
 }
 
 fn extract_ocsp_url(cert: &rasn_pkix::Certificate) -> Option<String> {

@@ -5,6 +5,7 @@
 //! types crate lightweight and free of networking/parsing dependencies.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -21,7 +22,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::cert;
-use crate::fetch::{FetchError, OcspHttpClient, build_https_connector, fetch_ocsp_response};
+use crate::fetch::{
+    FetchError, FetchOutcome, OcspHttpClient, StapledResponse, build_https_connector,
+    fetch_ocsp_response,
+};
 use crate::telemetry::{emit_log, emit_metric};
 
 /// Logging target used by all events emitted from this module.
@@ -50,8 +54,7 @@ pub(crate) async fn background_ocsp_task(
     event_sink: Option<Arc<CompositeEventSink>>,
 ) {
     let event_sink = event_sink.as_ref();
-    let mut next_updates: HashMap<Vec<u8>, SystemTime> = HashMap::new();
-    let mut known_certs: HashMap<Vec<u8>, Vec<CertificateDer<'static>>> = HashMap::new();
+    let mut tracked_certs: HashMap<Vec<u8>, TrackedCert> = HashMap::new();
 
     // The connector depends only on the build and the system roots, so a
     // failure here does not go away on retry.
@@ -88,54 +91,73 @@ pub(crate) async fn background_ocsp_task(
         };
 
         if let Some(chain) = received_certified_key {
-            register_chain(event_sink, chain, &mut known_certs, &mut next_updates);
+            register_chain(event_sink, chain, &mut tracked_certs);
         }
 
         let now = SystemTime::now();
-        let updates_to_fetch: Vec<Vec<u8>> = next_updates
-            .iter()
-            .filter(|(_, next_update)| **next_update <= now)
-            .map(|(key, _)| key.clone())
-            .collect();
-
-        for key in updates_to_fetch {
-            let Some(cert) = known_certs.get(&key) else {
+        for (key, tracked_cert) in &mut tracked_certs {
+            if !tracked_cert.phase.is_due(now) {
                 continue;
-            };
+            }
+            let cert = &tracked_cert.chain;
             let start = std::time::Instant::now();
             let fetch_result = fetch_ocsp_response(&client, cert).await;
             let duration = start.elapsed().as_secs_f64();
-            let host = host_for_key(&host_map, &key);
-            match fetch_result {
-                Ok(Some((response_der, next_update_time, cert_status))) => {
+            let host = host_for_key(&host_map, key);
+            tracked_cert.phase = match fetch_result {
+                Ok(FetchOutcome::Stapled(StapledResponse {
+                    response_der,
+                    refresh_at,
+                    cert_status,
+                })) => {
                     report_fetch_success(
                         event_sink,
                         cert,
                         host,
                         duration,
-                        next_update_time,
+                        refresh_at,
                         cert_status.as_ref(),
                     );
                     cache.write().insert(key.clone(), Some(response_der));
-                    next_updates.insert(key, next_update_time);
+                    Phase::Due(refresh_at)
                 }
-                Ok(None) => {
+                Ok(FetchOutcome::NotApplicable) => {
                     report_fetch_skipped(event_sink, cert, host);
-                    // No OCSP possible (e.g. no OCSP URL in cert)
                     cache.write().insert(key.clone(), None);
-                    next_updates.remove(&key);
+                    Phase::NotApplicable
                 }
                 Err(e) => {
                     report_fetch_error(event_sink, cert, host, duration, &e);
                     // Retry later with randomness to avoid refresh storms
                     let jitter = rand::random_range(100..=500);
-                    next_updates.insert(key, now + Duration::from_secs(jitter));
+                    Phase::Due(now + Duration::from_secs(jitter))
                 }
-            }
+            };
         }
 
         let stapled_count = cache.read().iter().filter(|(_, v)| v.is_some()).count();
-        emit_cache_gauges(event_sink, known_certs.len(), stapled_count);
+        emit_cache_gauges(event_sink, tracked_certs.len(), stapled_count);
+    }
+}
+
+struct TrackedCert {
+    chain: Vec<CertificateDer<'static>>,
+    phase: Phase,
+}
+
+enum Phase {
+    /// Fetch once this time has passed.
+    Due(SystemTime),
+    /// The chain has no OCSP responder to ask, so it is never fetched again.
+    NotApplicable,
+}
+
+impl Phase {
+    fn is_due(&self, now: SystemTime) -> bool {
+        match self {
+            Self::Due(due_at) => *due_at <= now,
+            Self::NotApplicable => false,
+        }
     }
 }
 
@@ -144,16 +166,14 @@ pub(crate) async fn background_ocsp_task(
 fn register_chain(
     event_sink: Option<&Arc<CompositeEventSink>>,
     chain: Vec<CertificateDer<'static>>,
-    known_certs: &mut HashMap<Vec<u8>, Vec<CertificateDer<'static>>>,
-    next_updates: &mut HashMap<Vec<u8>, SystemTime>,
+    tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
 ) {
     let Some(leaf) = chain.first() else {
         return;
     };
-    let key: Vec<u8> = leaf.to_vec();
-    if known_certs.contains_key(&key) {
+    let Entry::Vacant(slot) = tracked_certs.entry(leaf.to_vec()) else {
         return;
-    }
+    };
     let ident = cert::cert_identifier(&chain);
     emit_log(
         event_sink,
@@ -163,9 +183,11 @@ fn register_chain(
         LOG_TARGET,
         vec![("ferron.ocsp.cert.subject", LogAttributeValue::String(ident))],
     );
-    known_certs.insert(key.clone(), chain);
-    // Trigger immediate fetch (use time in the past to ensure it is fetched immediately)
-    next_updates.insert(key, SystemTime::now() - std::time::Duration::from_secs(1));
+    // A time in the past makes the next refresh check fetch it.
+    slot.insert(TrackedCert {
+        chain,
+        phase: Phase::Due(SystemTime::now() - Duration::from_secs(1)),
+    });
 }
 
 /// Logs a cached OCSP response and records the fetch count and duration.
@@ -174,7 +196,7 @@ fn report_fetch_success(
     cert: &[CertificateDer<'static>],
     host: String,
     duration: f64,
-    next_update_time: SystemTime,
+    refresh_at: SystemTime,
     cert_status: Option<&rasn_ocsp::CertStatus>,
 ) {
     let cert_status_str = match cert_status {
@@ -186,7 +208,7 @@ fn report_fetch_success(
     // Saturates for a next-update time past year 292 billion, which no real
     // OCSP response carries.
     let next_update_ts = i64::try_from(
-        next_update_time
+        refresh_at
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
@@ -198,7 +220,7 @@ fn report_fetch_success(
         .map_or_default(|san| format!(" ({san})"));
     let message = format!(
         "OCSP response cached for {ident}{primary_san_formatted}, valid until {}",
-        chrono::DateTime::<chrono::Utc>::from(next_update_time).format("%Y-%m-%d %H:%M:%S")
+        chrono::DateTime::<chrono::Utc>::from(refresh_at).format("%Y-%m-%d %H:%M:%S")
     );
 
     let mut log_attributes = vec![
