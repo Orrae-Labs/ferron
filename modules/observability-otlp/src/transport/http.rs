@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -6,18 +7,12 @@ use http::{HeaderValue, StatusCode};
 use http_body_util::Full;
 use prost::Message;
 
-use crate::proto::opentelemetry::proto::collector::{
-    logs::v1::{ExportLogsServiceRequest, ExportLogsServiceResponse},
-    metrics::v1::{ExportMetricsServiceRequest, ExportMetricsServiceResponse},
-    trace::v1::{ExportTraceServiceRequest, ExportTraceServiceResponse},
-};
-
 use super::client::{
     ExportResponse, ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff,
 };
-use super::grpc::SignalKind;
 use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
+use super::signal::Signal;
 
 const CONTENT_TYPE_PROTOBUF: &str = "application/x-protobuf";
 const CONTENT_TYPE_JSON: &str = "application/json";
@@ -52,15 +47,16 @@ const RETRYABLE_STATUSES: [StatusCode; 4] = [
 /// HTTP transport for one OTLP signal: POSTs the encoded request to the
 /// configured endpoint (which includes the `/v1/<signal>` path) with
 /// `Content-Type: application/x-protobuf` or `application/json`.
-pub(super) struct HttpSignal {
+pub(super) struct HttpSignal<S: Signal> {
     client: HyperOtelClient,
     endpoint: String,
     json: bool,
     gzip: bool,
     authorization: Option<HeaderValue>,
+    signal: PhantomData<fn() -> S>,
 }
 
-impl HttpSignal {
+impl<S: Signal> HttpSignal<S> {
     /// Build an HTTP transport for one signal.
     ///
     /// # Errors
@@ -69,7 +65,6 @@ impl HttpSignal {
     /// `authorization` is not a valid header value.
     #[inline]
     pub(super) fn new(
-        _kind: SignalKind,
         endpoint: String,
         json: bool,
         no_verify: bool,
@@ -82,50 +77,14 @@ impl HttpSignal {
             json,
             gzip,
             authorization: authorization.map(HeaderValue::from_str).transpose()?,
+            signal: PhantomData,
         })
     }
 
-    /// Export a batch of log records over HTTP, with retry/backoff.
-    #[inline]
-    pub(super) async fn export_logs(
-        &self,
-        request: &ExportLogsServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
-        self.export_with::<_, ExportLogsServiceResponse>(request, retry)
-            .await
-    }
-
-    /// Export a batch of metric data points over HTTP, with retry/backoff.
-    #[inline]
-    pub(super) async fn export_metrics(
-        &self,
-        request: &ExportMetricsServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
-        self.export_with::<_, ExportMetricsServiceResponse>(request, retry)
-            .await
-    }
-
-    /// Export a batch of spans over HTTP, with retry/backoff.
-    #[inline]
-    pub(super) async fn export_traces(
-        &self,
-        request: &ExportTraceServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
-        self.export_with::<_, ExportTraceServiceResponse>(request, retry)
-            .await
-    }
-
     /// Encode and export a request with retry/backoff, decoding the response
-    /// and surfacing `partial_success` per signal.
+    /// and surfacing `partial_success`.
     #[inline]
-    async fn export_with<Req, Resp>(&self, request: &Req, retry: &RetryConfig) -> ExportResult
-    where
-        Req: Message + Default + serde::Serialize,
-        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
-    {
+    pub(super) async fn export(&self, request: &S::Request, retry: &RetryConfig) -> ExportResult {
         let body = match self.encode(request) {
             Ok(body) => body,
             Err(error) => {
@@ -136,16 +95,13 @@ impl HttpSignal {
                 };
             }
         };
-        retry_with_backoff(retry, || self.single_attempt::<Resp>(&body)).await
+        retry_with_backoff(retry, || self.single_attempt(&body)).await
     }
 
     /// Encode the request body: OTLP JSON (pbjson + hex-ID handling) or
     /// binary protobuf, optionally gzip-compressed.
     #[inline]
-    fn encode<T>(&self, request: &T) -> Result<Bytes, Box<dyn Error + Send + Sync>>
-    where
-        T: serde::Serialize + Message + Default,
-    {
+    fn encode(&self, request: &S::Request) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
         let body = if self.json {
             serde_json::to_vec(&request_to_json(request)?)?
         } else {
@@ -170,10 +126,7 @@ impl HttpSignal {
     /// One POST attempt: encode-free, sends the pre-built body, classifies
     /// the response, and decodes the response body on HTTP 200.
     #[inline]
-    async fn single_attempt<Resp>(&self, body: &Bytes) -> ExportResult
-    where
-        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
-    {
+    async fn single_attempt(&self, body: &Bytes) -> ExportResult {
         let mut request = match hyper::Request::builder()
             .method(http::Method::POST)
             .uri(&self.endpoint)
@@ -223,7 +176,7 @@ impl HttpSignal {
 
         let status = response.status();
         if status == StatusCode::OK {
-            return self.parse_success_response::<Resp>(&response);
+            return self.parse_success_response(&response);
         }
 
         let retryable = RETRYABLE_STATUSES.contains(&status);
@@ -248,14 +201,11 @@ impl HttpSignal {
 
     /// Decode the response body (protobuf or JSON) and report partial success.
     #[inline]
-    fn parse_success_response<Resp>(&self, response: &http::Response<Bytes>) -> ExportResult
-    where
-        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
-    {
-        let decoded: Result<Resp, String> = if self.json {
+    fn parse_success_response(&self, response: &http::Response<Bytes>) -> ExportResult {
+        let decoded: Result<S::Response, String> = if self.json {
             serde_json::from_slice(response.body()).map_err(|err| err.to_string())
         } else {
-            Resp::decode(response.body().as_ref()).map_err(|err| err.to_string())
+            S::Response::decode(response.body().as_ref()).map_err(|err| err.to_string())
         };
         match decoded {
             Ok(parsed) => parsed.into_export_result(),
@@ -298,6 +248,7 @@ mod tests {
     use crate::proto::opentelemetry::proto::resource::v1::Resource;
     use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
 
+    use super::super::signal::TracesSignal;
     use super::*;
 
     type Handler = Arc<dyn Fn(http::Request<Bytes>) -> http::Response<Full<Bytes>> + Send + Sync>;
@@ -413,8 +364,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -424,7 +374,7 @@ mod tests {
         .unwrap();
 
         let request = sample_trace_request();
-        let result = signal.export_traces(&request, &test_retry()).await;
+        let result = signal.export(&request, &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         let captured = captured_rx.try_recv().unwrap();
@@ -465,8 +415,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -476,7 +425,7 @@ mod tests {
         .unwrap();
 
         let request = sample_trace_request();
-        let result = signal.export_traces(&request, &test_retry()).await;
+        let result = signal.export(&request, &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         let captured = captured_rx.try_recv().unwrap();
@@ -514,8 +463,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             true,
             false,
@@ -524,9 +472,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(
             result,
@@ -555,8 +501,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_json_invalid_enum_returns_encoding_failure() {
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             "http://127.0.0.1:1/v1/traces".to_string(),
             true,
             false,
@@ -567,7 +512,7 @@ mod tests {
         let mut request = sample_trace_request();
         request.resource_spans[0].scope_spans[0].spans[0].kind = 80;
 
-        let result = signal.export_traces(&request, &test_retry()).await;
+        let result = signal.export(&request, &test_retry()).await;
 
         assert!(matches!(
             result,
@@ -598,8 +543,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -608,9 +552,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(requests.load(Ordering::SeqCst), 3);
@@ -638,8 +580,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -649,9 +590,7 @@ mod tests {
         .unwrap();
 
         let started = Instant::now();
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(requests.load(Ordering::SeqCst), 2);
@@ -694,8 +633,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -704,9 +642,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert!(
             matches!(
@@ -733,8 +669,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -743,9 +678,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert!(
             matches!(
@@ -780,8 +713,7 @@ mod tests {
             }
         };
         let addr = spawn_http_server(Arc::new(handler)).await;
-        let signal = HttpSignal::new(
-            SignalKind::Traces,
+        let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
             false,
             false,
@@ -790,9 +722,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(
             result,

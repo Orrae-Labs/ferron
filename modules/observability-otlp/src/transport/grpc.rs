@@ -2,86 +2,22 @@ use std::error::Error;
 use std::time::Duration;
 
 use prost::Message;
-use tonic::codec::CompressionEncoding;
 use tonic::metadata::MetadataValue;
-use tonic::transport::Channel;
 
-use super::client::{
-    ExportResponse, ExportResult, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE, RetryConfig,
-    retry_with_backoff,
-};
+use super::client::{ExportResponse, ExportResult, RetryConfig, retry_with_backoff};
 use super::http_client::build_tonic_channel;
-use crate::proto::opentelemetry::proto::collector::{
-    logs::v1::ExportLogsServiceRequest, logs::v1::logs_service_client::LogsServiceClient,
-    metrics::v1::ExportMetricsServiceRequest,
-    metrics::v1::metrics_service_client::MetricsServiceClient,
-    trace::v1::ExportTraceServiceRequest, trace::v1::trace_service_client::TraceServiceClient,
-};
-
-/// Which OTLP signal a transport instance carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SignalKind {
-    Logs,
-    Metrics,
-    Traces,
-}
+use super::signal::Signal;
 
 /// gRPC transport for one OTLP signal: the generated tonic client over a
 /// channel built with the shared TLS configuration, with optional
 /// `authorization` metadata on every request.
-pub(super) struct GrpcSignal {
-    client: GrpcSignalClient,
-}
-
-/// The three generated service clients, specialized to the signal.
-enum GrpcSignalClient {
-    Logs(LogsServiceClient<tonic::codegen::InterceptedService<Channel, AuthInterceptor>>),
-    Metrics(MetricsServiceClient<tonic::codegen::InterceptedService<Channel, AuthInterceptor>>),
-    Traces(TraceServiceClient<tonic::codegen::InterceptedService<Channel, AuthInterceptor>>),
-}
-
-impl GrpcSignalClient {
-    /// Raise the per-message size limits to the OTLP caps.
-    #[inline]
-    fn max_message_sizes(self) -> Self {
-        match self {
-            Self::Logs(client) => Self::Logs(
-                client
-                    .max_decoding_message_size(MAX_RESPONSE_SIZE)
-                    .max_encoding_message_size(MAX_REQUEST_SIZE),
-            ),
-            Self::Metrics(client) => Self::Metrics(
-                client
-                    .max_decoding_message_size(MAX_RESPONSE_SIZE)
-                    .max_encoding_message_size(MAX_REQUEST_SIZE),
-            ),
-            Self::Traces(client) => Self::Traces(
-                client
-                    .max_decoding_message_size(MAX_RESPONSE_SIZE)
-                    .max_encoding_message_size(MAX_REQUEST_SIZE),
-            ),
-        }
-    }
-
-    /// Enable gzip request compression when configured.
-    #[inline]
-    fn maybe_gzip(self, gzip: bool) -> Self {
-        if !gzip {
-            return self;
-        }
-        match self {
-            Self::Logs(client) => Self::Logs(client.send_compressed(CompressionEncoding::Gzip)),
-            Self::Metrics(client) => {
-                Self::Metrics(client.send_compressed(CompressionEncoding::Gzip))
-            }
-            Self::Traces(client) => Self::Traces(client.send_compressed(CompressionEncoding::Gzip)),
-        }
-    }
+pub(super) struct GrpcSignal<S: Signal> {
+    client: S::GrpcClient,
 }
 
 /// Adds the configured `authorization` metadata value to every gRPC request.
 #[derive(Debug, Clone)]
-struct AuthInterceptor(pub Option<MetadataValue<tonic::metadata::Ascii>>);
+pub(super) struct AuthInterceptor(Option<MetadataValue<tonic::metadata::Ascii>>);
 
 impl tonic::service::Interceptor for AuthInterceptor {
     #[inline]
@@ -98,7 +34,7 @@ impl tonic::service::Interceptor for AuthInterceptor {
     }
 }
 
-impl GrpcSignal {
+impl<S: Signal> GrpcSignal<S> {
     /// Connect to the OTLP receiver over gRPC for one signal.
     ///
     /// # Errors
@@ -108,7 +44,6 @@ impl GrpcSignal {
     /// metadata value.
     #[inline]
     pub(super) fn new(
-        kind: SignalKind,
         endpoint: &str,
         no_verify: bool,
         authorization: Option<&str>,
@@ -118,89 +53,17 @@ impl GrpcSignal {
         let authorization = authorization
             .map(str::parse::<MetadataValue<tonic::metadata::Ascii>>)
             .transpose()?;
-        let interceptor = AuthInterceptor(authorization);
-        let client = match kind {
-            SignalKind::Logs => {
-                GrpcSignalClient::Logs(LogsServiceClient::with_interceptor(channel, interceptor))
-            }
-            SignalKind::Metrics => GrpcSignalClient::Metrics(
-                MetricsServiceClient::with_interceptor(channel, interceptor),
-            ),
-            SignalKind::Traces => {
-                GrpcSignalClient::Traces(TraceServiceClient::with_interceptor(channel, interceptor))
-            }
-        };
-        let client = client.max_message_sizes().maybe_gzip(gzip);
-        Ok(Self { client })
+        Ok(Self {
+            client: S::grpc_client(channel, AuthInterceptor(authorization), gzip),
+        })
     }
 
-    /// Export a batch of log records over gRPC, with retry/backoff.
     #[inline]
-    pub(super) async fn export_logs(
-        &self,
-        request: &ExportLogsServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
+    pub(super) async fn export(&self, request: &S::Request, retry: &RetryConfig) -> ExportResult {
         retry_with_backoff(retry, || async {
-            let GrpcSignalClient::Logs(client) = &self.client else {
-                return ExportResult::Failure {
-                    retryable: false,
-                    retry_after: None,
-                    message: "logs signal is not configured for the gRPC transport".to_string(),
-                };
-            };
             // In Tonic, although the methods take `&mut self`, the clients are cheap to clone,
             // so clone them instead of using `Mutex`
-            let mut client = client.clone();
-            match client.export(request.clone()).await {
-                Ok(response) => response.into_inner().into_export_result(),
-                Err(status) => failure_from_status(&status),
-            }
-        })
-        .await
-    }
-
-    /// Export a batch of metric data points over gRPC, with retry/backoff.
-    #[inline]
-    pub(super) async fn export_metrics(
-        &self,
-        request: &ExportMetricsServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
-        retry_with_backoff(retry, || async {
-            let GrpcSignalClient::Metrics(client) = &self.client else {
-                return ExportResult::Failure {
-                    retryable: false,
-                    retry_after: None,
-                    message: "metrics signal is not configured for the gRPC transport".to_string(),
-                };
-            };
-            let mut client = client.clone();
-            match client.export(request.clone()).await {
-                Ok(response) => response.into_inner().into_export_result(),
-                Err(status) => failure_from_status(&status),
-            }
-        })
-        .await
-    }
-
-    /// Export a batch of spans over gRPC, with retry/backoff.
-    #[inline]
-    pub(super) async fn export_traces(
-        &self,
-        request: &ExportTraceServiceRequest,
-        retry: &RetryConfig,
-    ) -> ExportResult {
-        retry_with_backoff(retry, || async {
-            let GrpcSignalClient::Traces(client) = &self.client else {
-                return ExportResult::Failure {
-                    retryable: false,
-                    retry_after: None,
-                    message: "traces signal is not configured for the gRPC transport".to_string(),
-                };
-            };
-            let mut client = client.clone();
-            match client.export(request.clone()).await {
+            match S::grpc_export(self.client.clone(), request.clone()).await {
                 Ok(response) => response.into_inner().into_export_result(),
                 Err(status) => failure_from_status(&status),
             }
@@ -337,6 +200,7 @@ mod tests {
     use crate::proto::opentelemetry::proto::resource::v1::Resource;
     use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
 
+    use super::super::signal::TracesSignal;
     use super::*;
 
     /// Behavior of the fake gRPC receiver for the next call(s).
@@ -506,14 +370,16 @@ mod tests {
     }
 
     #[inline]
-    async fn new_test_signal(state: &Arc<FakeState>, mode: FakeMode) -> (GrpcSignal, SocketAddr) {
+    async fn new_test_signal(
+        state: &Arc<FakeState>,
+        mode: FakeMode,
+    ) -> (GrpcSignal<TracesSignal>, SocketAddr) {
         *state.mode.lock().await = mode;
         let service = FakeTraceService {
             state: state.clone(),
         };
         let addr = spawn_grpc_server(service).await;
-        let signal = GrpcSignal::new(
-            SignalKind::Traces,
+        let signal = GrpcSignal::<TracesSignal>::new(
             &format!("http://{addr}"),
             false,
             Some("Bearer token"),
@@ -529,7 +395,7 @@ mod tests {
         let (signal, _addr) = new_test_signal(&state, FakeMode::Ok).await;
 
         let request = sample_trace_request();
-        let result = signal.export_traces(&request, &test_retry()).await;
+        let result = signal.export(&request, &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(state.call_count.load(Ordering::SeqCst), 1);
@@ -545,9 +411,7 @@ mod tests {
         let state = Arc::new(FakeState::default());
         let (signal, _addr) = new_test_signal(&state, FakeMode::Unavailable { remaining: 2 }).await;
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(state.call_count.load(Ordering::SeqCst), 3);
@@ -566,9 +430,7 @@ mod tests {
         .await;
 
         let started = Instant::now();
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(state.call_count.load(Ordering::SeqCst), 2);
@@ -583,9 +445,7 @@ mod tests {
         let state = Arc::new(FakeState::default());
         let (signal, _addr) = new_test_signal(&state, FakeMode::ResourceExhaustedNoDetails).await;
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert!(
             matches!(
@@ -605,9 +465,7 @@ mod tests {
         let state = Arc::new(FakeState::default());
         let (signal, _addr) = new_test_signal(&state, FakeMode::InvalidArgument).await;
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert!(
             matches!(
@@ -627,9 +485,7 @@ mod tests {
         let state = Arc::new(FakeState::default());
         let (signal, _addr) = new_test_signal(&state, FakeMode::PartialSuccess).await;
 
-        let result = signal
-            .export_traces(&sample_trace_request(), &test_retry())
-            .await;
+        let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(
             result,

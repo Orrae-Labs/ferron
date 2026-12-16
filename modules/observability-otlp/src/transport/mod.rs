@@ -14,3 +14,4 @@ mod http_client;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) mod json;
+mod signal;

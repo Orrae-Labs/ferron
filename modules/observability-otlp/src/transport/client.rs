@@ -12,8 +12,8 @@ use crate::proto::opentelemetry::proto::collector::{
 };
 
 use super::grpc::GrpcSignal;
-use super::grpc::SignalKind;
 use super::http::HttpSignal;
+use super::signal::{LogsSignal, MetricsSignal, Signal, TracesSignal};
 
 /// Default cap on the exponential backoff delay between retries.
 const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -187,16 +187,16 @@ fn jittered(base: Duration) -> Duration {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct OtlpTransport {
-    logs: Option<SignalTransport>,
-    metrics: Option<SignalTransport>,
-    traces: Option<SignalTransport>,
+    logs: Option<SignalTransport<LogsSignal>>,
+    metrics: Option<SignalTransport<MetricsSignal>>,
+    traces: Option<SignalTransport<TracesSignal>>,
     retry: RetryConfig,
 }
 
 /// Transport used by a single signal.
-enum SignalTransport {
-    Grpc(GrpcSignal),
-    Http(HttpSignal),
+enum SignalTransport<S: Signal> {
+    Grpc(GrpcSignal<S>),
+    Http(Box<HttpSignal<S>>),
 }
 
 impl OtlpTransport {
@@ -215,19 +215,16 @@ impl OtlpTransport {
         let retry = RetryConfig::default();
         Ok(Self {
             logs: build_signal(
-                SignalKind::Logs,
                 config.logs.as_ref(),
                 config.no_verify,
                 config.authorization.as_deref(),
             )?,
             metrics: build_signal(
-                SignalKind::Metrics,
                 config.metrics.as_ref(),
                 config.no_verify,
                 config.authorization.as_deref(),
             )?,
             traces: build_signal(
-                SignalKind::Traces,
                 config.traces.as_ref(),
                 config.no_verify,
                 config.authorization.as_deref(),
@@ -239,11 +236,7 @@ impl OtlpTransport {
     /// Export a batch of log records.
     #[inline]
     pub(crate) async fn export_logs(&self, request: &ExportLogsServiceRequest) -> ExportResult {
-        match &self.logs {
-            Some(SignalTransport::Grpc(t)) => t.export_logs(request, &self.retry).await,
-            Some(SignalTransport::Http(t)) => t.export_logs(request, &self.retry).await,
-            None => Self::signal_not_configured("logs"),
-        }
+        export_signal(self.logs.as_ref(), request, &self.retry).await
     }
 
     /// Export a batch of metric data points.
@@ -252,68 +245,64 @@ impl OtlpTransport {
         &self,
         request: &ExportMetricsServiceRequest,
     ) -> ExportResult {
-        match &self.metrics {
-            Some(SignalTransport::Grpc(t)) => t.export_metrics(request, &self.retry).await,
-            Some(SignalTransport::Http(t)) => t.export_metrics(request, &self.retry).await,
-            None => Self::signal_not_configured("metrics"),
-        }
+        export_signal(self.metrics.as_ref(), request, &self.retry).await
     }
 
     /// Export a batch of spans.
     #[inline]
     pub(crate) async fn export_traces(&self, request: &ExportTraceServiceRequest) -> ExportResult {
-        match &self.traces {
-            Some(SignalTransport::Grpc(t)) => t.export_traces(request, &self.retry).await,
-            Some(SignalTransport::Http(t)) => t.export_traces(request, &self.retry).await,
-            None => Self::signal_not_configured("traces"),
-        }
-    }
-
-    #[inline]
-    fn signal_not_configured(signal: &str) -> ExportResult {
-        ExportResult::Failure {
-            retryable: false,
-            retry_after: None,
-            message: format!("OTLP {signal} signal is not configured"),
-        }
+        export_signal(self.traces.as_ref(), request, &self.retry).await
     }
 }
 
 #[inline]
-fn build_signal(
-    kind: SignalKind,
+async fn export_signal<S: Signal>(
+    transport: Option<&SignalTransport<S>>,
+    request: &S::Request,
+    retry: &RetryConfig,
+) -> ExportResult {
+    match transport {
+        Some(SignalTransport::Grpc(t)) => t.export(request, retry).await,
+        Some(SignalTransport::Http(t)) => t.export(request, retry).await,
+        None => ExportResult::Failure {
+            retryable: false,
+            retry_after: None,
+            message: format!("OTLP {} signal is not configured", S::NAME),
+        },
+    }
+}
+
+#[inline]
+fn build_signal<S: Signal>(
     sig: Option<&SignalConfig>,
     no_verify: bool,
     fallback_authorization: Option<&str>,
-) -> Result<Option<SignalTransport>, Box<dyn Error + Send + Sync>> {
+) -> Result<Option<SignalTransport<S>>, Box<dyn Error + Send + Sync>> {
     let Some(sig) = sig else {
         return Ok(None);
     };
     let authorization = sig.authorization.as_deref().or(fallback_authorization);
     let transport = match sig.protocol.as_str() {
         "grpc" => SignalTransport::Grpc(GrpcSignal::new(
-            kind,
             &sig.endpoint,
             no_verify,
             authorization,
             sig.gzip,
         )?),
-        "http/protobuf" => SignalTransport::Http(HttpSignal::new(
-            kind,
+        "http/protobuf" => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
             false,
             no_verify,
             authorization,
             sig.gzip,
-        )?),
-        "http/json" => SignalTransport::Http(HttpSignal::new(
-            kind,
+        )?)),
+        "http/json" => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
             true,
             no_verify,
             authorization,
             sig.gzip,
-        )?),
+        )?)),
         other => return Err(format!("unsupported OTLP protocol: {other}").into()),
     };
     Ok(Some(transport))
