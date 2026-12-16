@@ -124,12 +124,11 @@ fn correlation_context_tracks_active_spans() {
     };
     convert_trace_event(&event, &mut ctx, &[], None, now());
 
-    let (trace_id, span_id, baggage) = ctx
-        .get_parent_ids("ferron.request_handler")
+    let span = ctx
+        .get_span("ferron.request_handler")
         .expect("should have active span");
-    assert_eq!(trace_id.len(), 16);
-    assert_eq!(span_id.len(), 8);
-    assert_eq!(baggage.as_deref(), Some("a=b"));
+    assert_eq!(span.trace_id.len(), 16);
+    assert_eq!(span.span_id.len(), 8);
 }
 
 #[test]

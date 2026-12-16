@@ -10,8 +10,8 @@ use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 use crate::proto::opentelemetry::proto::trace::v1::{Span, Status, span, status};
 
 use super::context::{
-    CorrelationContext, StoredSpan, decode_span_id, decode_trace_id, generate_span_id,
-    generate_trace_id, parse_requested_ids,
+    CorrelationContext, decode_span_id, decode_trace_id, generate_span_id, generate_trace_id,
+    parse_requested_ids,
 };
 use super::{any_bool, any_double, any_int, any_string, kv, nanos};
 
@@ -123,20 +123,16 @@ fn start_span(
     let requested = trace_context.map(parse_requested_ids);
     let parent_ref = resolve_parent(correlation, parent);
 
-    let trace_id: Vec<u8> = requested.as_ref().and_then(|r| r.trace_id).map_or_else(
-        || {
-            parent_ref.as_ref().map_or_else(
-                || generate_trace_id().to_vec(),
-                |parent| parent.trace_id.clone(),
-            )
-        },
-        |id| id.to_vec(),
-    );
+    let (parent_trace_id, parent_span_id) =
+        parent_ref.map_or_default(|parent| (Some(parent.trace_id), parent.span_id));
+    let trace_id: Vec<u8> = requested
+        .and_then(|r| r.trace_id)
+        .map(|id| id.to_vec())
+        .or(parent_trace_id)
+        .unwrap_or_else(|| generate_trace_id().to_vec());
     let span_id: Vec<u8> = requested
-        .as_ref()
         .and_then(|r| r.span_id)
         .map_or_else(|| generate_span_id().to_vec(), |id| id.to_vec());
-    let parent_span_id = parent_ref.map_or_default(|p| p.span_id);
 
     let mut attrs: Vec<KeyValue> =
         Vec::with_capacity(builder_attributes.len() + attributes.len() + 4);
@@ -194,19 +190,15 @@ fn start_span(
         flags: span_flags(trace_context),
     };
 
-    let stored = StoredSpan {
-        span,
-        baggage: trace_context.and_then(|c| c.baggage.clone()),
-    };
     correlation
-        .insert_span(key.to_string(), stored)
+        .insert_span(key.to_string(), span)
         .map(|mut evicted| {
-            evicted.span.status = Some(Status {
+            evicted.status = Some(Status {
                 message: "Span evicted to prevent unbound memory growth".to_string(),
                 code: status::StatusCode::Error as i32,
             });
-            evicted.span.end_time_unix_nano = nanos(now);
-            evicted.span
+            evicted.end_time_unix_nano = nanos(now);
+            evicted
         })
 }
 
@@ -222,21 +214,18 @@ fn end_span(
     correlation: &mut CorrelationContext,
     now: SystemTime,
 ) -> Option<Span> {
-    let mut stored = correlation.remove_span(key)?;
+    let mut span = correlation.remove_span(key)?;
     for (key, value) in attributes {
-        stored
-            .span
-            .attributes
-            .push(trace_kv(Cow::Borrowed(*key), value));
+        span.attributes.push(trace_kv(Cow::Borrowed(*key), value));
     }
     if let Some(error_desc) = error {
-        stored.span.status = Some(Status {
+        span.status = Some(Status {
             message: error_desc.to_owned(),
             code: status::StatusCode::Error as i32,
         });
     }
-    stored.span.end_time_unix_nano = nanos(now).max(stored.span.start_time_unix_nano);
-    Some(stored.span)
+    span.end_time_unix_nano = nanos(now).max(span.start_time_unix_nano);
+    Some(span)
 }
 
 /// Convert a [`TraceAttributeValue`] into an OTLP key-value.
@@ -263,8 +252,11 @@ fn resolve_parent(
 ) -> Option<ParentRef> {
     match parent {
         Some(Parent::ByKey(key)) => {
-            let (trace_id, span_id, _) = correlation.get_parent_ids(key)?;
-            Some(ParentRef { trace_id, span_id })
+            let parent = correlation.get_span(key)?;
+            Some(ParentRef {
+                trace_id: parent.trace_id.clone(),
+                span_id: parent.span_id.clone(),
+            })
         }
         Some(Parent::ById {
             trace_id, span_id, ..

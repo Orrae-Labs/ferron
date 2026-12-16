@@ -108,10 +108,11 @@ pub(crate) fn build_access_log_record(
 
     // Inject control plane metadata as access log attributes.
     // Prefer event-level metadata over provider-level metadata.
-    let event_metadata = event.control_plane_metadata().map(|m| Arc::new(m.clone()));
-    let effective_metadata = event_metadata.as_ref().or(control_plane_metadata);
+    let effective_metadata = event
+        .control_plane_metadata()
+        .or_else(|| control_plane_metadata.map(Arc::as_ref));
     if let Some(metadata) = effective_metadata {
-        for (attr_key, value) in metadata.iter() {
+        for (attr_key, value) in metadata {
             attrs.push(kv(
                 format!("ferron.control_plane.{attr_key}"),
                 any_string(value),

@@ -61,10 +61,12 @@ fn main() -> BuildResult {
                 opentelemetry_proto_dir
                     .join("opentelemetry/proto/collector/trace/v1/trace_service.proto"),
             ],
-            [opentelemetry_proto_dir.clone()],
+            [opentelemetry_proto_dir],
         ),
         "failed to compile opentelemetry protobufs",
     )?;
+
+    let encoded_file_descriptors = file_descriptors.encode_to_vec();
 
     // This wouldn't be an OTLP observability backends, just an OTLP exporter...
     // Also, separate builds: client-only for production, client-and-server for tests
@@ -87,7 +89,7 @@ fn main() -> BuildResult {
             .out_dir(test_out_dir)
             .build_server(true)
             .build_client(true)
-            .compile_fds(file_descriptors.clone()),
+            .compile_fds(file_descriptors),
         "failed to compile opentelemetry protobufs",
     )?;
 
@@ -96,7 +98,7 @@ fn main() -> BuildResult {
     // as integers, as required by the OTLP/HTTP JSON encoding.
     with_context(
         with_context(
-            pbjson_build::Builder::new().register_descriptors(&file_descriptors.encode_to_vec()),
+            pbjson_build::Builder::new().register_descriptors(&encoded_file_descriptors),
             "failed to register opentelemetry protobufs for pbjson",
         )?
         .use_integers_for_enums()

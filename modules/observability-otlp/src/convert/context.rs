@@ -79,12 +79,6 @@ pub(super) fn generate_span_id() -> [u8; 8] {
     }
 }
 
-/// A started but not yet finished span, tracked for parent resolution.
-pub(super) struct StoredSpan {
-    pub(crate) span: Span,
-    pub(crate) baggage: Option<String>,
-}
-
 /// Most started spans kept per sink before the oldest is evicted (65536).
 const MAX_ACTIVE_SPANS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(65_535);
 
@@ -95,7 +89,7 @@ const MAX_ACTIVE_SPANS: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.sat
 )]
 pub(crate) struct CorrelationContext {
     /// Active spans: `span_key` -> started span
-    active_spans: lru::LruCache<String, StoredSpan>,
+    active_spans: lru::LruCache<String, Span>,
 }
 
 impl CorrelationContext {
@@ -110,42 +104,22 @@ impl CorrelationContext {
     /// Store a started span under its key, evicting the oldest entry when the
     /// cache is full. Returns the evicted span, if any.
     #[inline]
-    pub(super) fn insert_span(
-        &mut self,
-        key: impl Into<String>,
-        stored: StoredSpan,
-    ) -> Option<StoredSpan> {
+    pub(super) fn insert_span(&mut self, key: impl Into<String>, span: Span) -> Option<Span> {
         self.active_spans
-            .push(key.into(), stored)
-            .map(|(_, stored)| stored)
+            .push(key.into(), span)
+            .map(|(_, evicted)| evicted)
     }
 
     /// Remove and return the span stored under `key`, if any.
     #[inline]
-    pub(super) fn remove_span(&mut self, key: &str) -> Option<StoredSpan> {
+    pub(super) fn remove_span(&mut self, key: &str) -> Option<Span> {
         self.active_spans.pop(key)
     }
 
-    /// Look up an active span's IDs for use as a parent.
-    #[inline]
-    pub(crate) fn get_parent_ids(
-        &mut self,
-        key: &str,
-    ) -> Option<(Vec<u8>, Vec<u8>, Option<String>)> {
-        self.active_spans.get(key).map(|stored| {
-            (
-                stored.span.trace_id.clone(),
-                stored.span.span_id.clone(),
-                stored.baggage.clone(),
-            )
-        })
-    }
-
     /// Peek at the span stored under `key`, without removing it.
-    #[cfg(test)]
     #[inline]
     pub(crate) fn get_span(&mut self, key: &str) -> Option<&Span> {
-        self.active_spans.get(key).map(|stored| &stored.span)
+        self.active_spans.get(key)
     }
 }
 
