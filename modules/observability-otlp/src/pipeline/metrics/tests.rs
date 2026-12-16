@@ -752,3 +752,64 @@ fn first_sum_point(metrics: &[Metric], name: &str) -> NumberDataPoint {
     };
     sum.data_points[0].clone()
 }
+
+#[test]
+fn groups_points_by_name_and_kind_in_first_seen_order() {
+    // Requirement: one `Metric` per metric name and aggregation kind,
+    // holding every point of that pair, in the order each pair was first
+    // collected.
+    let point = |value| NumberDataPoint {
+        value: Some(number_data_point::Value::AsInt(value)),
+        ..Default::default()
+    };
+    let mut groups = MetricGroups::default();
+    let header = |name: &str| (name.to_string(), String::new(), String::new());
+    let (name, description, unit) = header("a");
+    groups.push(name, description, unit, SeriesPoint::Gauge(point(1)));
+    let (name, description, unit) = header("b");
+    groups.push(
+        name,
+        description,
+        unit,
+        SeriesPoint::Sum {
+            monotonic: true,
+            point: point(2),
+        },
+    );
+    let (name, description, unit) = header("a");
+    groups.push(name, description, unit, SeriesPoint::Gauge(point(3)));
+    let (name, description, unit) = header("a");
+    groups.push(
+        name,
+        description,
+        unit,
+        SeriesPoint::Sum {
+            monotonic: false,
+            point: point(4),
+        },
+    );
+
+    let metrics = groups.finish().unwrap();
+    let summary: Vec<(&str, &str, usize)> = metrics
+        .iter()
+        .map(|metric| match metric.data.as_ref().unwrap() {
+            metric::Data::Gauge(gauge) => (metric.name.as_str(), "gauge", gauge.data_points.len()),
+            metric::Data::Sum(sum) if sum.is_monotonic => {
+                (metric.name.as_str(), "monotonic sum", sum.data_points.len())
+            }
+            metric::Data::Sum(sum) => (metric.name.as_str(), "up-down sum", sum.data_points.len()),
+            other @ (metric::Data::Histogram(_)
+            | metric::Data::ExponentialHistogram(_)
+            | metric::Data::Summary(_)) => panic!("unexpected metric data {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("a", "gauge", 2),
+            ("b", "monotonic sum", 1),
+            ("a", "up-down sum", 1)
+        ]
+    );
+    assert!(MetricGroups::default().finish().is_none());
+}

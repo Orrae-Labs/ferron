@@ -53,7 +53,7 @@ use crate::proto::opentelemetry::proto::common::v1::{KeyValue, any_value};
 use crate::proto::opentelemetry::proto::metrics::v1::{
     AggregationTemporality, ExponentialHistogram, ExponentialHistogramDataPoint, Gauge, Histogram,
     HistogramDataPoint, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics, Sum, exemplar,
-    number_data_point,
+    metric, number_data_point,
 };
 use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::transport::client::{ExportResult, OtlpTransport};
@@ -418,16 +418,6 @@ fn exemplar_proto(
     }
 }
 
-/// The aggregation kind of a metric; distinguishes groups that cannot share
-/// one `Metric` message.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum MetricKind {
-    Gauge,
-    Sum { monotonic: bool },
-    ExponentialHistogram,
-    Histogram,
-}
-
 /// The serialized form of one series' data point, tagged with the metric
 /// kind it belongs to.
 enum SeriesPoint {
@@ -440,124 +430,162 @@ enum SeriesPoint {
     Explicit(HistogramDataPoint),
 }
 
-impl SeriesPoint {
-    #[inline]
-    const fn kind(&self) -> MetricKind {
-        match self {
-            Self::Gauge(_) => MetricKind::Gauge,
-            Self::Sum { monotonic, .. } => MetricKind::Sum {
-                monotonic: *monotonic,
-            },
-            Self::Exponential(_) => MetricKind::ExponentialHistogram,
-            Self::Explicit(_) => MetricKind::Histogram,
-        }
-    }
-}
-
-/// The points of one metric group, typed by the group's kind so a group can
-/// only hold points of one representation.
-enum GroupPoints {
-    Gauge(Vec<NumberDataPoint>),
-    Sum {
-        monotonic: bool,
-        points: Vec<NumberDataPoint>,
-    },
-    Exponential(Vec<ExponentialHistogramDataPoint>),
-    Explicit(Vec<HistogramDataPoint>),
-}
-
-impl GroupPoints {
-    #[inline]
-    fn new(point: SeriesPoint) -> Self {
-        match point {
-            SeriesPoint::Gauge(point) => Self::Gauge(vec![point]),
-            SeriesPoint::Sum { monotonic, point } => Self::Sum {
-                monotonic,
-                points: vec![point],
-            },
-            SeriesPoint::Exponential(point) => Self::Exponential(vec![point]),
-            SeriesPoint::Explicit(point) => Self::Explicit(vec![point]),
-        }
-    }
-
-    /// Add a point of this group's kind. A point of another kind is handed
-    /// back unchanged.
-    #[inline]
-    fn push(&mut self, point: SeriesPoint) -> Option<SeriesPoint> {
-        match (&mut *self, point) {
-            (Self::Gauge(points), SeriesPoint::Gauge(point))
-            | (Self::Sum { points, .. }, SeriesPoint::Sum { point, .. }) => {
-                points.push(point);
-                None
-            }
-            (Self::Exponential(points), SeriesPoint::Exponential(point)) => {
-                points.push(point);
-                None
-            }
-            (Self::Explicit(points), SeriesPoint::Explicit(point)) => {
-                points.push(point);
-                None
-            }
-            (
-                Self::Gauge(_) | Self::Sum { .. } | Self::Exponential(_) | Self::Explicit(_),
-                other @ (SeriesPoint::Gauge(_)
-                | SeriesPoint::Sum { .. }
-                | SeriesPoint::Exponential(_)
-                | SeriesPoint::Explicit(_)),
-            ) => Some(other),
-        }
-    }
-}
-
-/// An in-progress group of points that share a metric name and representation.
-struct MetricGroup {
-    name: String,
+/// The points of one metric name within one aggregation kind.
+struct MetricGroup<P> {
+    /// Position of the group's first point among all collected points, so
+    /// the exported groups keep first-seen order across kinds.
+    first_seen: usize,
     description: String,
     unit: String,
-    points: GroupPoints,
+    points: Vec<P>,
 }
 
-impl MetricGroup {
+/// The groups of one aggregation kind, keyed by metric name. A point can
+/// only join a group of its own kind because each kind has its own map.
+struct KindGroups<P> {
+    by_name: HashMap<String, MetricGroup<P>, foldhash::fast::RandomState>,
+}
+
+impl<P> Default for KindGroups<P> {
     #[inline]
-    fn finish(self) -> Metric {
-        let data = match self.points {
-            GroupPoints::Gauge(data_points) => {
-                crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Gauge(Gauge {
-                    data_points,
-                })
-            }
-            GroupPoints::Sum {
-                monotonic,
-                points: data_points,
-            } => crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Sum(Sum {
-                data_points,
-                aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
-                is_monotonic: monotonic,
-            }),
-            GroupPoints::Exponential(data_points) => {
-                crate::proto::opentelemetry::proto::metrics::v1::metric::Data::ExponentialHistogram(
-                    ExponentialHistogram {
-                        data_points,
-                        aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
-                    },
-                )
-            }
-            GroupPoints::Explicit(data_points) => {
-                crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Histogram(
-                    Histogram {
-                        data_points,
-                        aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
-                    },
-                )
-            }
-        };
-        Metric {
-            name: self.name,
-            description: self.description,
-            unit: self.unit,
-            metadata: Vec::new(),
-            data: Some(data),
+    fn default() -> Self {
+        Self {
+            by_name: HashMap::default(),
         }
+    }
+}
+
+impl<P> KindGroups<P> {
+    #[inline]
+    fn push(
+        &mut self,
+        first_seen: usize,
+        name: String,
+        description: String,
+        unit: String,
+        point: P,
+    ) {
+        match self.by_name.get_mut(name.as_str()) {
+            Some(group) => group.points.push(point),
+            None => {
+                self.by_name.insert(
+                    name,
+                    MetricGroup {
+                        first_seen,
+                        description,
+                        unit,
+                        points: vec![point],
+                    },
+                );
+            }
+        }
+    }
+
+    /// The finished `Metric` messages with their first-seen positions.
+    #[inline]
+    fn into_metrics(
+        self,
+        data: fn(Vec<P>) -> metric::Data,
+    ) -> impl Iterator<Item = (usize, Metric)> {
+        self.by_name.into_iter().map(move |(name, group)| {
+            (
+                group.first_seen,
+                Metric {
+                    name,
+                    description: group.description,
+                    unit: group.unit,
+                    metadata: Vec::new(),
+                    data: Some(data(group.points)),
+                },
+            )
+        })
+    }
+}
+
+/// All collected points, grouped by aggregation kind and metric name.
+#[derive(Default)]
+struct MetricGroups {
+    gauges: KindGroups<NumberDataPoint>,
+    monotonic_sums: KindGroups<NumberDataPoint>,
+    up_down_sums: KindGroups<NumberDataPoint>,
+    exponential_histograms: KindGroups<ExponentialHistogramDataPoint>,
+    explicit_histograms: KindGroups<HistogramDataPoint>,
+    points_seen: usize,
+}
+
+impl MetricGroups {
+    #[inline]
+    fn push(&mut self, name: String, description: String, unit: String, point: SeriesPoint) {
+        let first_seen = self.points_seen;
+        self.points_seen += 1;
+        match point {
+            SeriesPoint::Gauge(point) => {
+                self.gauges.push(first_seen, name, description, unit, point);
+            }
+            SeriesPoint::Sum {
+                monotonic: true,
+                point,
+            } => {
+                self.monotonic_sums
+                    .push(first_seen, name, description, unit, point);
+            }
+            SeriesPoint::Sum {
+                monotonic: false,
+                point,
+            } => {
+                self.up_down_sums
+                    .push(first_seen, name, description, unit, point);
+            }
+            SeriesPoint::Exponential(point) => {
+                self.exponential_histograms
+                    .push(first_seen, name, description, unit, point);
+            }
+            SeriesPoint::Explicit(point) => {
+                self.explicit_histograms
+                    .push(first_seen, name, description, unit, point);
+            }
+        }
+    }
+
+    /// The `Metric` messages in first-seen order, or `None` when no point
+    /// was collected.
+    #[inline]
+    fn finish(self) -> Option<Vec<Metric>> {
+        let mut metrics: Vec<(usize, Metric)> = self
+            .gauges
+            .into_metrics(|data_points| metric::Data::Gauge(Gauge { data_points }))
+            .chain(self.monotonic_sums.into_metrics(|data_points| {
+                metric::Data::Sum(Sum {
+                    data_points,
+                    aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
+                    is_monotonic: true,
+                })
+            }))
+            .chain(self.up_down_sums.into_metrics(|data_points| {
+                metric::Data::Sum(Sum {
+                    data_points,
+                    aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
+                    is_monotonic: false,
+                })
+            }))
+            .chain(self.exponential_histograms.into_metrics(|data_points| {
+                metric::Data::ExponentialHistogram(ExponentialHistogram {
+                    data_points,
+                    aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
+                })
+            }))
+            .chain(self.explicit_histograms.into_metrics(|data_points| {
+                metric::Data::Histogram(Histogram {
+                    data_points,
+                    aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
+                })
+            }))
+            .collect();
+        if metrics.is_empty() {
+            return None;
+        }
+        metrics.sort_unstable_by_key(|&(first_seen, _)| first_seen);
+        Some(metrics.into_iter().map(|(_, metric)| metric).collect())
     }
 }
 
@@ -634,40 +662,13 @@ impl MetricStore {
     /// envelopes.
     #[inline]
     fn collect(&self) -> Option<Vec<Metric>> {
-        let mut group_index: HashMap<(String, MetricKind), usize, foldhash::fast::RandomState> =
-            HashMap::default();
-        let mut groups: Vec<MetricGroup> = Vec::new();
-
         let now = nanos(SystemTime::now());
-
-        for metric in &self.inner.series {
-            let (name, description, unit, point) = metric.export(now);
-            let key = (name.clone(), point.kind());
-            let new_group_point = match group_index
-                .get(&key)
-                .and_then(|&index| groups.get_mut(index))
-            {
-                Some(group) => group.points.push(point),
-                None => Some(point),
-            };
-            // The kind is part of the key, so an existing group always takes
-            // the point; a point it handed back would get its own group.
-            if let Some(point) = new_group_point {
-                group_index.insert(key, groups.len());
-                groups.push(MetricGroup {
-                    name,
-                    description,
-                    unit,
-                    points: GroupPoints::new(point),
-                });
-            }
+        let mut groups = MetricGroups::default();
+        for series in &self.inner.series {
+            let (name, description, unit, point) = series.export(now);
+            groups.push(name, description, unit, point);
         }
-
-        // Every series lands in a group, so no groups means no series.
-        if groups.is_empty() {
-            return None;
-        }
-        Some(groups.into_iter().map(MetricGroup::finish).collect())
+        groups.finish()
     }
 }
 
