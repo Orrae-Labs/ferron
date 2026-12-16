@@ -1,9 +1,8 @@
 //! Configuration parsing for the forwarded authentication module.
 
 use std::str::FromStr;
-use std::time::Duration;
 
-use ferron_core::config::ServerConfigurationValue;
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use http::Method;
 use http::header::HeaderName;
 
@@ -20,8 +19,6 @@ pub(crate) struct ForwardedAuthConfig {
     pub unix_socket: Option<String>,
     /// Connection limit for this backend
     pub connection_limit: Option<usize>,
-    /// Idle timeout for connections
-    pub idle_timeout: Duration,
     /// Disable TLS certificate verification
     pub no_verification: bool,
     /// Headers to copy from auth response to original request
@@ -40,32 +37,18 @@ pub(crate) struct ForwardedAuthConfig {
     pub method: Method,
 }
 
-impl Default for ForwardedAuthConfig {
-    fn default() -> Self {
-        Self {
-            backend_url: String::new(),
-            unix_socket: None,
-            connection_limit: None,
-            idle_timeout: Duration::from_millis(60_000), // 60 seconds
-            no_verification: false,
-            copy_headers: Vec::new(),
-            intercept_errors: false,
-            headers_to_add: Vec::new(),
-            headers_to_replace: Vec::new(),
-            headers_to_remove: Vec::new(),
-            append_uri: false,
-            method: Method::GET,
-        }
-    }
+enum RequestHeaderEdit {
+    Add(HeaderName, String),
+    Replace(HeaderName, String),
+    Remove(HeaderName),
 }
 
-/// Parse a single `request_header` entry into the given config, supporting
-/// `+Name` (append), `-Name` (remove), and bare `Name` (replace) forms.
+/// Parse a single `request_header` entry, supporting `+Name` (append), `-Name` (remove), and
+/// bare `Name` (replace) forms.
 fn parse_request_header_entry(
     entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
-    cfg: &mut ForwardedAuthConfig,
     ctx: &ferron_http::HttpContext,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<RequestHeaderEdit, Box<dyn std::error::Error>> {
     let Some(first_arg) = entry.args.first() else {
         return Err("request_header requires at least one argument".into());
     };
@@ -84,13 +67,13 @@ fn parse_request_header_entry(
                 .ok_or("request_header +Name requires a value")?;
             let header_name = HeaderName::from_str(name)
                 .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.headers_to_add.push((header_name, value));
+            Ok(RequestHeaderEdit::Add(header_name, value))
         }
         Some('-') => {
             let name = &first_arg[1..];
             let header_name = HeaderName::from_str(name)
                 .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.headers_to_remove.push(header_name);
+            Ok(RequestHeaderEdit::Remove(header_name))
         }
         _ => {
             let name = first_arg;
@@ -101,11 +84,9 @@ fn parse_request_header_entry(
                 .ok_or("request_header Name requires a value")?;
             let header_name = HeaderName::from_str(name)
                 .map_err(|e| format!("Invalid header name '{name}': {e}"))?;
-            cfg.headers_to_replace.push((header_name, value));
+            Ok(RequestHeaderEdit::Replace(header_name, value))
         }
     }
-
-    Ok(())
 }
 
 /// Parse forwarded authentication configuration from HTTP context.
@@ -122,10 +103,8 @@ pub(crate) fn parse_forwarded_auth_from_context(
     let mut parsed_auth_to_entries = Vec::with_capacity(auth_to_entries.len());
 
     for auth_to_entry in auth_to_entries {
-        let mut config = ForwardedAuthConfig::default();
-
         // Parse backend URL (required)
-        let mut backend_url = match &auth_to_entry.args.first() {
+        let directive_url = match &auth_to_entry.args.first() {
             Some(ServerConfigurationValue::String(url, _)) => Some(url.clone()),
             Some(url @ ServerConfigurationValue::InterpolatedString(_, _)) => {
                 url.as_string_with_interpolations(ctx)
@@ -137,20 +116,10 @@ pub(crate) fn parse_forwarded_auth_from_context(
             }
         };
 
-        let last = match &auth_to_entry.children {
-            Some(children) => parse_auth_to_children(children, &mut config, &mut backend_url, ctx)?,
-            None => false,
-        };
+        let children = auth_to_entry.children.as_ref();
+        parsed_auth_to_entries.push(parse_auth_to_block(directive_url, children, ctx)?);
 
-        if let Some(backend_url) = backend_url {
-            config.backend_url = backend_url;
-        } else {
-            return Err("auth_to directive requires a backend URL".into());
-        }
-
-        parsed_auth_to_entries.push(config);
-
-        if last {
+        if children.is_some_and(|block| block.get_flag("last")) {
             break;
         }
     }
@@ -158,129 +127,113 @@ pub(crate) fn parse_forwarded_auth_from_context(
     Ok(parsed_auth_to_entries)
 }
 
-/// Applies the sub-directives of an `auth_to { ... }` block to `config`. Fills `backend_url`
-/// from `url` when the directive itself gave none.
-///
-/// Returns whether the block sets `last`.
+fn first_entry_args<'block>(
+    block: Option<&'block ServerConfigurationBlock>,
+    name: &str,
+) -> Option<&'block [ServerConfigurationValue]> {
+    block
+        .and_then(|block| block.directives.get(name))
+        .and_then(|entries| entries.first())
+        .map(|entry| entry.args.as_slice())
+}
+
+fn first_string_arg(
+    block: Option<&ServerConfigurationBlock>,
+    name: &str,
+    ctx: &ferron_http::HttpContext,
+) -> Option<String> {
+    first_entry_args(block, name)
+        .and_then(<[ServerConfigurationValue]>::first)
+        .and_then(|arg| arg.as_string_with_interpolations(ctx))
+}
+
+/// Builds the configuration of one `auth_to` entry from the URL its directive gave (if any) and
+/// its `auth_to { ... }` block (if any). The block's `url` applies only when the directive gave
+/// none.
 ///
 /// # Errors
 ///
-/// Returns an error when a `request_header` entry is invalid.
-fn parse_auth_to_children(
-    children: &ferron_core::config::ServerConfigurationBlock,
-    config: &mut ForwardedAuthConfig,
-    backend_url: &mut Option<String>,
+/// Returns an error when a `request_header` entry is invalid, or when neither the directive nor
+/// the block gives a backend URL.
+fn parse_auth_to_block(
+    directive_url: Option<String>,
+    children: Option<&ServerConfigurationBlock>,
     ctx: &ferron_http::HttpContext,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    // Parse backend URL (if not set)
-    if backend_url.is_none()
-        && let Some(url_entries) = children.directives.get("url")
-        && let Some(entry) = url_entries.first()
-        && let Some(url) = entry
-            .args
-            .first()
-            .and_then(|a| a.as_string_with_interpolations(ctx))
-    {
-        *backend_url = Some(url);
-    }
+) -> Result<ForwardedAuthConfig, Box<dyn std::error::Error>> {
+    let backend_url = directive_url.or_else(|| first_string_arg(children, "url", ctx));
 
-    if let Some(unix_entries) = children.directives.get("unix")
-        && let Some(entry) = unix_entries.first()
-        && let Some(path) = entry
-            .args
-            .first()
-            .and_then(|a| a.as_string_with_interpolations(ctx))
-    {
-        config.unix_socket = Some(path);
-    }
-
-    if let Some(limit_entries) = children.directives.get("limit")
-        && let Some(entry) = limit_entries.first()
-        && let [limit_arg] = entry.args.as_slice()
-    {
-        match limit_arg {
+    let connection_limit = match first_entry_args(children, "limit") {
+        Some([limit_arg]) => match limit_arg {
             ServerConfigurationValue::Number(limit, _) => {
                 // A negative limit has no meaning; treat it, like an oversized one, as unbounded.
-                config.connection_limit = Some(usize::try_from(*limit).unwrap_or(usize::MAX));
+                Some(usize::try_from(*limit).unwrap_or(usize::MAX))
             }
-            ServerConfigurationValue::Boolean(false, _) => {
-                config.connection_limit = None; // Explicitly disabled
-            }
-            ServerConfigurationValue::String(..)
+            ServerConfigurationValue::Boolean(..)
+            | ServerConfigurationValue::String(..)
             | ServerConfigurationValue::Float(..)
-            | ServerConfigurationValue::Boolean(true, _)
-            | ServerConfigurationValue::InterpolatedString(..) => {}
-        }
-    }
+            | ServerConfigurationValue::InterpolatedString(..) => None,
+        },
+        Some([] | [_, _, ..]) | None => None,
+    };
 
-    if let Some(idle_timeout_entries) = children.directives.get("idle_timeout")
-        && let Some(entry) = idle_timeout_entries.first()
-        && let [timeout_arg] = entry.args.as_slice()
+    // FIXME: the `idle_timeout` sub-directive is validated but ignored. The pool applies the
+    // client-wide `DEFAULT_IDLE_TIMEOUT` to every backend.
+
+    let mut copy_headers = Vec::new();
+    for entry in children
+        .and_then(|block| block.directives.get("copy"))
+        .into_iter()
+        .flatten()
     {
-        match timeout_arg {
-            ServerConfigurationValue::Number(timeout_ms, _) => {
-                // A negative timeout saturates to the longest one, as the old wrapping cast did for -1.
-                config.idle_timeout =
-                    Duration::from_millis(u64::try_from(*timeout_ms).unwrap_or(u64::MAX));
-            }
-            ServerConfigurationValue::String(timeout_str, _) => {
-                if let Ok(timeout_ms) = timeout_str.parse::<u64>() {
-                    config.idle_timeout = Duration::from_millis(timeout_ms);
-                }
-            }
-            ServerConfigurationValue::Boolean(false, _) => {
-                config.idle_timeout = Duration::from_millis(60_000);
-                // Reset to default
-            }
-            ServerConfigurationValue::Float(..)
-            | ServerConfigurationValue::Boolean(true, _)
-            | ServerConfigurationValue::InterpolatedString(..) => {}
-        }
-    }
-
-    if children.get_flag("no_verification") {
-        config.no_verification = true;
-    }
-
-    if let Some(copy_entries) = children.directives.get("copy") {
-        for entry in copy_entries {
-            for arg in &entry.args {
-                match arg {
-                    ServerConfigurationValue::String(header_name, _) => {
-                        if let Ok(header) = HeaderName::from_str(header_name) {
-                            config.copy_headers.push(header);
-                        }
+        for arg in &entry.args {
+            match arg {
+                ServerConfigurationValue::String(header_name, _) => {
+                    if let Ok(header) = HeaderName::from_str(header_name) {
+                        copy_headers.push(header);
                     }
-                    ServerConfigurationValue::Number(..)
-                    | ServerConfigurationValue::Float(..)
-                    | ServerConfigurationValue::Boolean(..)
-                    | ServerConfigurationValue::InterpolatedString(..) => {}
                 }
+                ServerConfigurationValue::Number(..)
+                | ServerConfigurationValue::Float(..)
+                | ServerConfigurationValue::Boolean(..)
+                | ServerConfigurationValue::InterpolatedString(..) => {}
             }
         }
     }
 
-    if let Some(request_header_entries) = children.directives.get("request_header") {
-        for entry in request_header_entries {
-            parse_request_header_entry(entry, config, ctx)?;
+    let mut headers_to_add = Vec::new();
+    let mut headers_to_replace = Vec::new();
+    let mut headers_to_remove = Vec::new();
+    for entry in children
+        .and_then(|block| block.directives.get("request_header"))
+        .into_iter()
+        .flatten()
+    {
+        match parse_request_header_entry(entry, ctx)? {
+            RequestHeaderEdit::Add(name, value) => headers_to_add.push((name, value)),
+            RequestHeaderEdit::Replace(name, value) => headers_to_replace.push((name, value)),
+            RequestHeaderEdit::Remove(name) => headers_to_remove.push(name),
         }
     }
 
-    if children.get_flag("intercept_errors") {
-        config.intercept_errors = true;
-    }
+    let Some(backend_url) = backend_url else {
+        return Err("auth_to directive requires a backend URL".into());
+    };
 
-    if children.get_flag("append_uri") {
-        config.append_uri = true;
-    }
-
-    if let Some(method) = children
-        .get_value("method")
-        .and_then(|m| m.as_string_with_interpolations(ctx))
-        .and_then(|m| Method::from_str(&m.to_ascii_uppercase()).ok())
-    {
-        config.method = method;
-    }
-
-    Ok(children.get_flag("last"))
+    Ok(ForwardedAuthConfig {
+        backend_url,
+        unix_socket: first_string_arg(children, "unix", ctx),
+        connection_limit,
+        no_verification: children.is_some_and(|block| block.get_flag("no_verification")),
+        copy_headers,
+        intercept_errors: children.is_some_and(|block| block.get_flag("intercept_errors")),
+        headers_to_add,
+        headers_to_replace,
+        headers_to_remove,
+        append_uri: children.is_some_and(|block| block.get_flag("append_uri")),
+        method: children
+            .and_then(|block| block.get_value("method"))
+            .and_then(|m| m.as_string_with_interpolations(ctx))
+            .and_then(|m| Method::from_str(&m.to_ascii_uppercase()).ok())
+            .unwrap_or(Method::GET),
+    })
 }

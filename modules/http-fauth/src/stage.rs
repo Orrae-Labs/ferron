@@ -1,5 +1,6 @@
 //! Forwarded authentication pipeline stage.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use ferron_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -62,11 +63,11 @@ impl ForwardedAuthenticationStage {
 
     fn set_forwarded(
         headers: &mut http::HeaderMap,
-        client_ip_str: &str,
+        client_ip: IpAddr,
         proto: &'static str,
-        local_ip_str: &str,
+        local_ip: IpAddr,
     ) {
-        let element = Self::build_forwarded_element(client_ip_str, proto, local_ip_str);
+        let element = Self::build_forwarded_element(client_ip, proto, local_ip);
         if let Ok(hv) = http::HeaderValue::from_str(&element) {
             headers.insert("forwarded", hv);
         }
@@ -74,11 +75,11 @@ impl ForwardedAuthenticationStage {
 
     fn append_forwarded(
         headers: &mut http::HeaderMap,
-        client_ip_str: &str,
+        client_ip: IpAddr,
         proto: &'static str,
-        local_ip_str: &str,
+        local_ip: IpAddr,
     ) {
-        let element = Self::build_forwarded_element(client_ip_str, proto, local_ip_str);
+        let element = Self::build_forwarded_element(client_ip, proto, local_ip);
         if let Some(existing) = headers.get("forwarded")
             && let Ok(existing_str) = existing.to_str()
         {
@@ -93,19 +94,12 @@ impl ForwardedAuthenticationStage {
         }
     }
 
-    fn build_forwarded_element(client_ip_str: &str, proto: &str, local_ip_str: &str) -> String {
-        // Detect IPv6 from the pre-formatted string
-        let for_value = if client_ip_str.contains(':') {
-            format!("\"[{client_ip_str}]\"")
-        } else {
-            client_ip_str.to_string()
-        };
-        let by_value = if local_ip_str.contains(':') {
-            format!("\"[{local_ip_str}]\"")
-        } else {
-            local_ip_str.to_string()
-        };
-        format!("for={for_value};proto={proto};by={by_value}")
+    fn build_forwarded_element(client_ip: IpAddr, proto: &str, local_ip: IpAddr) -> String {
+        format!(
+            "for={};proto={proto};by={}",
+            forwarded_node(client_ip),
+            forwarded_node(local_ip)
+        )
     }
 
     /// Build the authentication request to send to the backend.
@@ -164,13 +158,12 @@ impl ForwardedAuthenticationStage {
         // are known (not the case for Unix socket listeners).
         if let (Some(client_ip), Some(local_ip)) = (client_ip, local_ip) {
             let client_ip_str = client_ip.to_string();
-            let local_ip_str = local_ip.to_string();
             if Self::client_ip_from_header_enabled(ctx) {
                 Self::append_x_forwarded_for(headers, &client_ip_str);
-                Self::append_forwarded(headers, &client_ip_str, proto, &local_ip_str);
+                Self::append_forwarded(headers, client_ip, proto, local_ip);
             } else {
                 Self::set_x_forwarded_for(headers, &client_ip_str);
-                Self::set_forwarded(headers, &client_ip_str, proto, &local_ip_str);
+                Self::set_forwarded(headers, client_ip, proto, local_ip);
             }
             headers.insert(
                 http::HeaderName::from_static("x-real-ip"),
@@ -293,6 +286,14 @@ impl ForwardedAuthenticationStage {
                 Ok(StageOutcome::Stop)
             }
         }
+    }
+}
+
+/// A `Forwarded` node (RFC 7239, section 6): an IPv6 address is bracketed and quoted.
+fn forwarded_node(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("\"[{ip}]\""),
     }
 }
 
@@ -467,5 +468,26 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
             }
         }
         Ok(StageOutcome::Continue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn forwarded_element_quotes_and_brackets_ipv6_nodes_only() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+        assert_eq!(
+            ForwardedAuthenticationStage::build_forwarded_element(v4, "https", v6),
+            "for=192.0.2.1;proto=https;by=\"[2001:db8::1]\""
+        );
+        assert_eq!(
+            ForwardedAuthenticationStage::build_forwarded_element(v6, "http", v4),
+            "for=\"[2001:db8::1]\";proto=http;by=192.0.2.1"
+        );
     }
 }

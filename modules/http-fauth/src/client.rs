@@ -13,9 +13,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::sync::RwLock;
 use zincio_hyper::ZincioIo;
 
-use crate::{
-    ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_KEEPALIVE_IDLE_TIMEOUT, ProxyBody,
-};
+use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_IDLE_TIMEOUT, ProxyBody};
 
 enum SendRequestInner {
     Http1(hyper::client::conn::http1::SendRequest<ProxyBody>),
@@ -258,7 +256,7 @@ impl ForwardedAuthClient {
         Self {
             pool: Arc::new(connpool::Pool::new(global_limit)),
             tls_config,
-            idle_timeout: Some(Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT)),
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             local_limits: Arc::new(RwLock::new(HashMap::new())),
         }
     }

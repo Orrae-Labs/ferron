@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ferron_http::HttpContext;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -16,7 +17,7 @@ mod stage;
 mod validator;
 
 const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
-const DEFAULT_KEEPALIVE_IDLE_TIMEOUT: u64 = 60000;
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Body type used for forwarded auth requests.
 type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
