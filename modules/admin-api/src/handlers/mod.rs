@@ -215,14 +215,14 @@ pub(crate) async fn config_handler(state: &AdminState) -> Response<Full<Bytes>> 
 pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> {
     let start = std::time::Instant::now();
     {
-        let previous_state = ferron_core::shutdown::RELOAD_STATE.load();
+        let previous_state = ferron_core::shutdown::RELOAD_STATE.load_full();
         ferron_core::shutdown::RELOAD_TOKEN
             .swap(Arc::new(CancellationToken::new()))
             .cancel();
         previous_state.0.cancelled().await;
     }
     let duration = start.elapsed().as_secs_f64();
-    let current_state = ferron_core::shutdown::RELOAD_STATE.load();
+    let current_state = ferron_core::shutdown::RELOAD_STATE.load_full();
     let Some(error) = current_state.1.get_state().await else {
         emit_log(
             &state.events,

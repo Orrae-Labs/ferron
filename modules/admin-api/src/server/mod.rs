@@ -32,14 +32,19 @@ const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 /// Runs a separate axum HTTP server on a configurable port
 /// using a secondary Tokio runtime (control plane isolation).
 pub struct AdminApiModule {
-    /// Atomic swap for admin config (endpoint enable/disable, listen address).
-    config: Arc<ArcSwap<AdminConfig>>,
-    /// Full server configuration, used by the `/config` endpoint.
-    full_config: Arc<ArcSwap<ServerConfiguration>>,
-    /// Token cancelled on reload to gracefully shut down the admin listener.
-    reload_token: ArcSwap<CancellationToken>,
-    /// Observability event sink for emitting metrics and logs.
-    events: ArcSwap<CompositeEventSink>,
+    generation: ArcSwap<ListenerGeneration>,
+}
+
+/// One configuration generation of the admin listener, published as a whole
+/// so `start` never mixes values from two reloads.
+struct ListenerGeneration {
+    admin_config: Arc<AdminConfig>,
+    /// Served by the `/config` endpoint.
+    full_config: Arc<ServerConfiguration>,
+    events: Arc<CompositeEventSink>,
+    /// Cancelled when `reload` replaces this generation, which shuts down the
+    /// listener started from it.
+    reload_token: CancellationToken,
 }
 
 impl AdminApiModule {
@@ -58,10 +63,12 @@ impl AdminApiModule {
             ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
 
         Ok(Self {
-            config: Arc::new(ArcSwap::new(Arc::new(admin_config))),
-            full_config: Arc::new(ArcSwap::new(full_config)),
-            reload_token: ArcSwap::from_pointee(CancellationToken::new()),
-            events: ArcSwap::new(events),
+            generation: ArcSwap::from_pointee(ListenerGeneration {
+                admin_config: Arc::new(admin_config),
+                full_config,
+                events,
+                reload_token: CancellationToken::new(),
+            }),
         })
     }
 
@@ -83,19 +90,18 @@ impl AdminApiModule {
         full_config: Arc<ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Cancel the old reload token to trigger graceful shutdown
-        let old_token = self.reload_token.load();
-        old_token.cancel();
+        self.generation.load().reload_token.cancel();
 
         // Rebuild the observability sink with the new config
         let events =
             ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
 
-        // Atomically swap the config
-        self.config.store(Arc::new(admin_config));
-        self.full_config.store(full_config);
-        self.events.store(events);
-
-        self.reload_token.store(Arc::new(CancellationToken::new()));
+        self.generation.store(Arc::new(ListenerGeneration {
+            admin_config: Arc::new(admin_config),
+            full_config,
+            events,
+            reload_token: CancellationToken::new(),
+        }));
 
         Ok(())
     }
@@ -107,12 +113,11 @@ impl Module for AdminApiModule {
     }
 
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        let config = self.config.load_full();
-        let full_config = self.full_config.load_full();
-        let events = self.events.load_full();
-
-        // Clone the CancellationToken so the spawned task owns it
-        let reload_token = (*self.reload_token.load_full()).clone();
+        let generation = self.generation.load_full();
+        let config = Arc::clone(&generation.admin_config);
+        let full_config = Arc::clone(&generation.full_config);
+        let events = Arc::clone(&generation.events);
+        let reload_token = generation.reload_token.clone();
 
         // Spawn on secondary runtime (control plane isolation)
         runtime.spawn_secondary_task(async move {
@@ -211,6 +216,6 @@ impl Module for AdminApiModule {
 
 impl Drop for AdminApiModule {
     fn drop(&mut self) {
-        self.reload_token.load().cancel();
+        self.generation.load().reload_token.cancel();
     }
 }
