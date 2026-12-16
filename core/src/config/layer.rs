@@ -76,12 +76,9 @@ impl Default for LayeredConfiguration {
 impl LayeredConfiguration {
     /// Create a new empty layered configuration.
     #[inline]
+    #[must_use]
     pub fn new() -> Self {
-        Self {
-            layers: EMPTY_LAYERS.clone(),
-            skip_noinherit_from: usize::MAX,
-            global_layer_count: 0,
-        }
+        Self::default()
     }
 
     /// Mark the current layer index to skip no-inherit rules.
@@ -129,17 +126,10 @@ impl LayeredConfiguration {
         directive: &str,
         inherit: bool,
     ) -> Vec<&'a crate::config::ServerConfigurationDirectiveEntry> {
-        let mut entries = Vec::new();
-        for (i, layer) in self.layers.iter().enumerate().rev() {
-            if let Some(directives) = layer.directives.get(directive) {
-                entries.extend(directives);
-            }
-            if !inherit && i < self.skip_noinherit_from {
-                entries.extend(self.global_fallback_entries(directive));
-                break;
-            }
-        }
-        entries
+        self.effective_layers(inherit)
+            .filter_map(|layer| layer.directives.get(directive))
+            .flatten()
+            .collect()
     }
 
     /// Get entries for a directive from the host chain only.
@@ -154,35 +144,13 @@ impl LayeredConfiguration {
         &'a self,
         directive: &str,
     ) -> Vec<&'a crate::config::ServerConfigurationDirectiveEntry> {
-        let mut entries = Vec::new();
-        if self.layers.is_empty() {
-            return entries;
-        }
-        let chain_start = self
-            .skip_noinherit_from
-            .min(self.layers.len())
-            .saturating_sub(1);
-        for layer in self.layers.iter().skip(chain_start).rev() {
-            if let Some(directives) = layer.directives.get(directive) {
-                entries.extend(directives);
-            }
-        }
-        entries
-    }
-
-    /// Entries for a directive from global-scope layers only.
-    #[inline]
-    fn global_fallback_entries<'a>(
-        &'a self,
-        directive: &str,
-    ) -> Vec<&'a crate::config::ServerConfigurationDirectiveEntry> {
-        let mut entries = Vec::new();
-        for layer in self.layers.iter().take(self.global_layer_count).rev() {
-            if let Some(directives) = layer.directives.get(directive) {
-                entries.extend(directives);
-            }
-        }
-        entries
+        self.layers
+            .iter()
+            .skip(self.host_chain_start().unwrap_or(0))
+            .rev()
+            .filter_map(|layer| layer.directives.get(directive))
+            .flatten()
+            .collect()
     }
 
     /// Get the first entry for a directive across layers.
@@ -198,37 +166,12 @@ impl LayeredConfiguration {
         directive: &str,
         inherit: bool,
     ) -> Option<&'a crate::config::ServerConfigurationDirectiveEntry> {
-        for (i, layer) in self.layers.iter().enumerate().rev() {
-            if let Some(entry) = layer
+        self.effective_layers(inherit).find_map(|layer| {
+            layer
                 .directives
                 .get(directive)
                 .and_then(|entries| entries.last())
-            {
-                return Some(entry);
-            }
-            if !inherit && i < self.skip_noinherit_from {
-                return self.global_fallback_entry(directive);
-            }
-        }
-        None
-    }
-
-    /// Entry from global-scope layers only.
-    #[inline]
-    fn global_fallback_entry<'a>(
-        &'a self,
-        directive: &str,
-    ) -> Option<&'a crate::config::ServerConfigurationDirectiveEntry> {
-        self.layers
-            .iter()
-            .take(self.global_layer_count)
-            .rev()
-            .find_map(|layer| {
-                layer
-                    .directives
-                    .get(directive)
-                    .and_then(|entries| entries.last())
-            })
+        })
     }
 
     /// Get the first value for a directive across layers.
@@ -244,20 +187,13 @@ impl LayeredConfiguration {
         directive: &str,
         inherit: bool,
     ) -> Option<&crate::config::ServerConfigurationValue> {
-        for (i, layer) in self.layers.iter().enumerate().rev() {
-            if let Some(value) = layer
+        self.effective_layers(inherit).find_map(|layer| {
+            layer
                 .directives
                 .get(directive)
                 .and_then(|entries| entries.last())
                 .and_then(|entry| entry.args.first())
-            {
-                return Some(value);
-            }
-            if !inherit && i < self.skip_noinherit_from {
-                return self.global_fallback_value(directive);
-            }
-        }
-        None
+        })
     }
 
     /// Get the first value for a directive nested inside a named sub-block.
@@ -296,39 +232,8 @@ impl LayeredConfiguration {
                 .and_then(|entry| entry.args.first())
         }
 
-        for (i, layer) in self.layers.iter().enumerate().rev() {
-            if let Some(value) = nested(layer, sub_block, directive) {
-                return Some(value);
-            }
-            if !inherit && i < self.skip_noinherit_from {
-                return self
-                    .layers
-                    .iter()
-                    .take(self.global_layer_count)
-                    .rev()
-                    .find_map(|layer| nested(layer, sub_block, directive));
-            }
-        }
-        None
-    }
-
-    /// Value from global-scope layers only.
-    #[inline]
-    fn global_fallback_value(
-        &self,
-        directive: &str,
-    ) -> Option<&crate::config::ServerConfigurationValue> {
-        self.layers
-            .iter()
-            .take(self.global_layer_count)
-            .rev()
-            .find_map(|layer| {
-                layer
-                    .directives
-                    .get(directive)
-                    .and_then(|entries| entries.last())
-                    .and_then(|entry| entry.args.first())
-            })
+        self.effective_layers(inherit)
+            .find_map(|layer| nested(layer, sub_block, directive))
     }
 
     /// Get a directive as a boolean flag across layers.
@@ -342,34 +247,37 @@ impl LayeredConfiguration {
     #[inline]
     #[must_use]
     pub fn get_flag(&self, directive: &str, inherit: bool) -> bool {
-        for (i, layer) in self.layers.iter().enumerate().rev() {
-            if let Some(entry) = layer
-                .directives
-                .get(directive)
-                .and_then(|entries| entries.last())
-            {
-                return entry.get_flag();
-            }
-            if !inherit && i < self.skip_noinherit_from {
-                return self.global_fallback_flag(directive);
-            }
-        }
-        false
+        self.get_entry(directive, inherit)
+            .is_some_and(crate::config::ServerConfigurationDirectiveEntry::get_flag)
     }
 
-    /// Flag from global-scope layers only.
-    #[inline]
-    fn global_fallback_flag(&self, directive: &str) -> bool {
-        for layer in self.layers.iter().take(self.global_layer_count).rev() {
-            if let Some(entry) = layer
-                .directives
-                .get(directive)
-                .and_then(|entries| entries.last())
-            {
-                return entry.get_flag();
-            }
-        }
-        false
+    /// The layers a lookup visits, highest priority first.
+    ///
+    /// With `inherit`, that is every layer. Without it, the walk stops at
+    /// the matched host layer (the one below the `mark_current_skip_noinherit`
+    /// index) and then continues with the global-scope layers.
+    fn effective_layers(
+        &self,
+        inherit: bool,
+    ) -> impl Iterator<Item = &Arc<crate::config::ServerConfigurationBlock>> {
+        let (chain_start, global_fallback_count) = match (inherit, self.host_chain_start()) {
+            (false, Some(host_layer)) => (host_layer, self.global_layer_count),
+            (true, _) | (false, None) => (0, 0),
+        };
+        self.layers
+            .iter()
+            .skip(chain_start)
+            .rev()
+            .chain(self.layers.iter().take(global_fallback_count).rev())
+    }
+
+    /// Index of the matched host layer, where a lookup without inheritance
+    /// stops walking down. `None` when no layer sits below the
+    /// `mark_current_skip_noinherit` index.
+    fn host_chain_start(&self) -> Option<usize> {
+        self.skip_noinherit_from
+            .min(self.layers.len())
+            .checked_sub(1)
     }
 }
 

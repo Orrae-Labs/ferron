@@ -4,18 +4,52 @@ use std::time::Duration;
 /// rounded to `f64`. The margin keeps `Duration` arithmetic away from overflow.
 const MAX_SECS: f64 = 9_223_372_036_854_775_808.0;
 
+struct DurationUnit {
+    suffixes: [char; 2],
+    seconds_per_unit: f64,
+    /// Unit name in error messages.
+    name: &'static str,
+}
+
+const UNITS: [DurationUnit; 4] = [
+    DurationUnit {
+        suffixes: ['h', 'H'],
+        seconds_per_unit: 3600.0,
+        name: "hours",
+    },
+    DurationUnit {
+        suffixes: ['m', 'M'],
+        seconds_per_unit: 60.0,
+        name: "minutes",
+    },
+    DurationUnit {
+        suffixes: ['s', 'S'],
+        seconds_per_unit: 1.0,
+        name: "seconds",
+    },
+    DurationUnit {
+        suffixes: ['d', 'D'],
+        seconds_per_unit: 86400.0,
+        name: "days",
+    },
+];
+
 #[inline]
-fn checked_secs(value: f64, multiplier: f64, label: &str) -> Result<Duration, String> {
+fn checked_secs(
+    value: f64,
+    seconds_per_unit: f64,
+    unit: &str,
+    input: &str,
+) -> Result<Duration, String> {
     if !value.is_finite() {
-        return Err(format!("Invalid {label}: value is not finite"));
+        return Err(format!("Invalid {unit} '{input}': value is not finite"));
     }
     if value < 0.0 {
-        return Err(format!("Invalid {label}: value is negative"));
+        return Err(format!("Invalid {unit} '{input}': value is negative"));
     }
-    // Reject values that would overflow u64 seconds when scaled.
-    let total = value * multiplier;
+    let total = value * seconds_per_unit;
     if total > MAX_SECS {
-        return Err(format!("Invalid {label}: value is too large"));
+        return Err(format!("Invalid {unit} '{input}': value is too large"));
     }
     Ok(Duration::from_secs_f64(total))
 }
@@ -49,38 +83,17 @@ fn checked_secs(value: f64, multiplier: f64, label: &str) -> Result<Duration, St
 /// not finite, or too large for a `Duration`.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
-
-    if let Some(num_str) = s.strip_suffix(['h', 'H']) {
-        let hours: f64 = num_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid hours '{s}': {e}"))?;
-        checked_secs(hours, 3600.0, &format!("hours '{s}'"))
-    } else if let Some(num_str) = s.strip_suffix(['m', 'M']) {
-        let minutes: f64 = num_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid minutes '{s}': {e}"))?;
-        checked_secs(minutes, 60.0, &format!("minutes '{s}'"))
-    } else if let Some(num_str) = s.strip_suffix(['s', 'S']) {
-        let seconds: f64 = num_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid seconds '{s}': {e}"))?;
-        checked_secs(seconds, 1.0, &format!("seconds '{s}'"))
-    } else if let Some(num_str) = s.strip_suffix(['d', 'D']) {
-        let days: f64 = num_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid days '{s}': {e}"))?;
-        checked_secs(days, 86400.0, &format!("days '{s}'"))
-    } else {
-        // Try plain number (assume seconds)
-        let seconds: f64 = s
-            .parse()
-            .map_err(|e| format!("Invalid duration '{s}': {e}"))?;
-        checked_secs(seconds, 1.0, &format!("duration '{s}'"))
-    }
+    let (number, seconds_per_unit, unit) = UNITS
+        .iter()
+        .find_map(|unit| {
+            s.strip_suffix(unit.suffixes)
+                .map(|number| (number.trim(), unit.seconds_per_unit, unit.name))
+        })
+        .unwrap_or((s, 1.0, "duration"));
+    let value: f64 = number
+        .parse()
+        .map_err(|e| format!("Invalid {unit} '{s}': {e}"))?;
+    checked_secs(value, seconds_per_unit, unit, s)
 }
 
 #[cfg(test)]
