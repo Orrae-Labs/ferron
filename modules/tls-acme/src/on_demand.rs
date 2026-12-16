@@ -69,8 +69,9 @@ pub async fn add_domain_to_cache(
     )
     .await
     {
-        Ok((guard_opt, _)) => guard_opt,
-        Err(_) => None, // Fail open to best-effort append below.
+        Ok(crate::provision::dist_lock::LockAcquisition::Acquired { guard, .. }) => Some(guard),
+        // Fail open to best-effort append below.
+        Ok(crate::provision::dist_lock::LockAcquisition::TimedOut { .. }) | Err(_) => None,
     };
 
     let hostname_cache = AcmeCache::File(cache_path.to_path_buf());

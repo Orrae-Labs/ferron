@@ -195,36 +195,13 @@ async fn acquire_provisioning_lock(
     )
     .await
     {
-        Ok((guard_opt, stale_broken)) => {
+        Ok(dist_lock::LockAcquisition::Acquired {
+            guard,
+            stale_broken,
+        }) => {
             if stale_broken {
                 report_stale_lock_broken(event_sink, domains_label, &lock_key);
             }
-            let Some(g) = guard_opt else {
-                // A live peer is ordering; skip this cycle (thundering-herd
-                // damping). The next 10s cycle re-checks the file cache.
-                emit_log(
-                    event_sink,
-                    ferron_observability::LogLevel::Debug,
-                    "ACME provisioning skipped, peer holds lock",
-                    &format!(
-                        "Skipping ACME provisioning for {domains_label}: \
-                         a peer holds the provisioning lock"
-                    ),
-                    "ferron-tls-acme",
-                    vec![(
-                        "ferron.acme.domains",
-                        ferron_observability::LogAttributeValue::String(domains_label.to_string()),
-                    )],
-                );
-                emit_lock_metric(
-                    event_sink,
-                    "ferron.acme.lock_contention_total",
-                    "ACME provisioning cycles skipped due to peer-held locks",
-                    domains_label,
-                    &lock_key,
-                );
-                return ProvisioningLock::PeerHolds;
-            };
             emit_lock_metric(
                 event_sink,
                 "ferron.acme.lock_acquired_total",
@@ -232,7 +209,36 @@ async fn acquire_provisioning_lock(
                 domains_label,
                 &lock_key,
             );
-            ProvisioningLock::Held(g)
+            ProvisioningLock::Held(guard)
+        }
+        Ok(dist_lock::LockAcquisition::TimedOut { stale_broken }) => {
+            if stale_broken {
+                report_stale_lock_broken(event_sink, domains_label, &lock_key);
+            }
+            // A live peer is ordering; skip this cycle (thundering-herd
+            // damping). The next 10s cycle re-checks the file cache.
+            emit_log(
+                event_sink,
+                ferron_observability::LogLevel::Debug,
+                "ACME provisioning skipped, peer holds lock",
+                &format!(
+                    "Skipping ACME provisioning for {domains_label}: \
+                     a peer holds the provisioning lock"
+                ),
+                "ferron-tls-acme",
+                vec![(
+                    "ferron.acme.domains",
+                    ferron_observability::LogAttributeValue::String(domains_label.to_string()),
+                )],
+            );
+            emit_lock_metric(
+                event_sink,
+                "ferron.acme.lock_contention_total",
+                "ACME provisioning cycles skipped due to peer-held locks",
+                domains_label,
+                &lock_key,
+            );
+            ProvisioningLock::PeerHolds
         }
         Err(e) => {
             // Fail open: a broken cache dir must not wedge issuance.

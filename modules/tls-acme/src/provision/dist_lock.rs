@@ -58,8 +58,30 @@ pub enum TryAcquireOutcome {
     Acquired(DistributedLockGuard),
     /// A live peer holds the lock.
     Contended { owner: String, age_secs: u64 },
+    /// The lockfile is younger than [`UNPARSEABLE_GRACE_SECS`] and does not
+    /// parse yet, so a peer is likely still writing it.
+    MidWrite { age_secs: u64 },
+    /// A dead lock was removed. `previous_owner` is `None` when its content
+    /// did not parse. The path is free for the next attempt.
+    StaleBroken {
+        previous_owner: Option<String>,
+        age_secs: u64,
+    },
     /// Acquisition failed for an I/O reason.
     Error(std::io::Error),
+}
+
+/// Result of [`acquire_with_timeout`]. `stale_broken` reports whether a dead
+/// lock was removed while waiting.
+#[derive(Debug)]
+pub enum LockAcquisition {
+    /// This node now holds the lock.
+    Acquired {
+        guard: DistributedLockGuard,
+        stale_broken: bool,
+    },
+    /// A peer still held the lock when the deadline passed.
+    TimedOut { stale_broken: bool },
 }
 
 fn now_unix() -> u64 {
@@ -230,10 +252,9 @@ fn spawn_heartbeat(
 
 /// Attempts once to acquire `lock_key` in `dir` (non-blocking).
 ///
-/// On success returns `Acquired`. When a peer holds a fresh lock returns
-/// `Contended`. Stale locks are broken (removed) and reported as `Contended`
-/// with the previous owner so the caller can retry or skip this cycle; the
-/// next attempt will then race fairly via `create_new`.
+/// Stale locks are broken (removed) and reported as `StaleBroken` so the
+/// caller can retry or skip this cycle; the next attempt will then race
+/// fairly via `create_new`.
 pub async fn try_acquire(
     dir: &Path,
     lock_key: &str,
@@ -301,8 +322,8 @@ pub async fn try_acquire(
                     // Break the dead lock; caller retries and races fairly.
                     let _best_effort_removal = tokio::fs::remove_file(&path).await;
                     let age = now_unix().saturating_sub(header.heartbeat_at_unix);
-                    TryAcquireOutcome::Contended {
-                        owner: format!("stale-broken:{}", header.owner),
+                    TryAcquireOutcome::StaleBroken {
+                        previous_owner: Some(header.owner),
                         age_secs: age,
                     }
                 } else {
@@ -317,15 +338,12 @@ pub async fn try_acquire(
                 let age = file_age_secs(&path).await.unwrap_or(0);
                 if age > UNPARSEABLE_GRACE_SECS {
                     let _best_effort_removal = tokio::fs::remove_file(&path).await;
-                    TryAcquireOutcome::Contended {
-                        owner: "stale-broken:unparseable".to_string(),
+                    TryAcquireOutcome::StaleBroken {
+                        previous_owner: None,
                         age_secs: age,
                     }
                 } else {
-                    TryAcquireOutcome::Contended {
-                        owner: "unknown (mid-write)".to_string(),
-                        age_secs: age,
-                    }
+                    TryAcquireOutcome::MidWrite { age_secs: age }
                 }
             }
         }
@@ -335,9 +353,7 @@ pub async fn try_acquire(
 
 /// Tries to acquire the lock until `deadline`, with backoff + jitter.
 ///
-/// Returns `Some(guard)` on success, `None` on timeout (peer holds a live
-/// lock). I/O errors other than contention abort early with the error.
-/// The `stale_broken` flag reports whether a dead lock was cleared while waiting.
+/// I/O errors other than contention abort early with the error.
 ///
 /// # Errors
 ///
@@ -349,41 +365,46 @@ pub async fn acquire_with_timeout(
     label: &str,
     directory: &str,
     deadline: std::time::Duration,
-) -> Result<(Option<DistributedLockGuard>, bool), std::io::Error> {
+) -> Result<LockAcquisition, std::io::Error> {
     let start = std::time::Instant::now();
     let mut stale_broken = false;
     let mut attempt: u64 = 0;
     loop {
         match try_acquire(dir, lock_key, label, directory).await {
-            TryAcquireOutcome::Acquired(guard) => return Ok((Some(guard), stale_broken)),
+            TryAcquireOutcome::Acquired(guard) => {
+                return Ok(LockAcquisition::Acquired {
+                    guard,
+                    stale_broken,
+                });
+            }
             TryAcquireOutcome::Error(e) => return Err(e),
-            TryAcquireOutcome::Contended { owner, .. } => {
-                if owner.starts_with("stale-broken:") {
-                    stale_broken = true;
-                    // Retry immediately: the path is now free and create_new decides fairly.
-                } else if start.elapsed() >= deadline {
-                    return Ok((None, stale_broken));
-                } else {
-                    attempt += 1;
-                    // Deterministic jitter from time+pid so restarted peers desynchronize
-                    // without needing a `rand` dependency (thundering-herd damping).
-                    let jitter = (now_nanos() % 250) as u64 + (u64::from(std::process::id()) % 100);
-                    let backoff = RETRY_DELAY_MS
-                        .saturating_mul(attempt.min(4))
-                        .saturating_add(jitter)
-                        .min(2000);
-                    // Don't oversleep past the deadline.
-                    let remaining = deadline.saturating_sub(start.elapsed());
-                    let sleep_ms =
-                        backoff.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX));
-                    if sleep_ms > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
-                    }
+            TryAcquireOutcome::StaleBroken { .. } => {
+                stale_broken = true;
+                // Retry immediately: the path is now free and create_new decides fairly.
+            }
+            TryAcquireOutcome::Contended { .. } | TryAcquireOutcome::MidWrite { .. } => {
+                if start.elapsed() >= deadline {
+                    return Ok(LockAcquisition::TimedOut { stale_broken });
+                }
+                attempt += 1;
+                // Deterministic jitter from time+pid so restarted peers desynchronize
+                // without needing a `rand` dependency (thundering-herd damping).
+                let jitter = (now_nanos() % 250) as u64 + (u64::from(std::process::id()) % 100);
+                let backoff = RETRY_DELAY_MS
+                    .saturating_mul(attempt.min(4))
+                    .saturating_add(jitter)
+                    .min(2000);
+                // Don't oversleep past the deadline.
+                let remaining = deadline.saturating_sub(start.elapsed());
+                let sleep_ms =
+                    backoff.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX));
+                if sleep_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
                 }
             }
         }
         if start.elapsed() >= deadline {
-            return Ok((None, stale_broken));
+            return Ok(LockAcquisition::TimedOut { stale_broken });
         }
     }
 }
@@ -392,6 +413,17 @@ pub async fn acquire_with_timeout(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The guard and stale-break flag of an acquisition that must succeed.
+    fn acquired(acquisition: LockAcquisition) -> (DistributedLockGuard, bool) {
+        match acquisition {
+            LockAcquisition::Acquired {
+                guard,
+                stale_broken,
+            } => (guard, stale_broken),
+            LockAcquisition::TimedOut { .. } => panic!("lock acquisition timed out"),
+        }
+    }
 
     fn unique_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -424,25 +456,28 @@ mod tests {
     async fn test_acquire_contend_release_cycle() {
         let dir = unique_dir("cycle");
         let key = "lock_certificate_test1";
-        let (guard, _) =
+        let (guard, _) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
-        assert!(guard.is_some());
-        // Second acquire while held → contended (timeout → None).
-        let (second, _) =
+                .unwrap(),
+        );
+        // Second acquire while held times out.
+        std::assert_matches!(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_millis(600))
                 .await
-                .unwrap();
-        assert!(second.is_none());
+                .unwrap(),
+            LockAcquisition::TimedOut {
+                stale_broken: false
+            }
+        );
         // Release frees the path for the next acquirer.
-        guard.unwrap().release().await;
-        let (third, _) =
+        guard.release().await;
+        let (third, _) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
-        assert!(third.is_some());
-        third.unwrap().release().await;
+                .unwrap(),
+        );
+        third.release().await;
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -461,13 +496,74 @@ mod tests {
         tokio::fs::write(dir.join(key), serde_json::to_vec(&dead).unwrap())
             .await
             .unwrap();
-        let (guard, stale_broken) =
+        let (guard, stale_broken) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
-        assert!(guard.is_some());
+                .unwrap(),
+        );
         assert!(stale_broken);
-        guard.unwrap().release().await;
+        guard.release().await;
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    // Requirement: an unparseable lockfile younger than the grace period is a
+    // peer still writing it; an older one is dead and is removed.
+    #[tokio::test]
+    async fn test_unparseable_lock_is_mid_write_then_stale() {
+        let dir = unique_dir("unparseable");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let key = "lock_certificate_unparseable1";
+        let path = dir.join(key);
+        std::fs::write(&path, b"{\"owner\":").unwrap();
+        std::assert_matches!(
+            try_acquire(&dir, key, "example.com", "dir").await,
+            TryAcquireOutcome::MidWrite { .. }
+        );
+        assert!(path.exists());
+
+        let past = SystemTime::now() - std::time::Duration::from_secs(UNPARSEABLE_GRACE_SECS + 10);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        std::assert_matches!(
+            try_acquire(&dir, key, "example.com", "dir").await,
+            TryAcquireOutcome::StaleBroken {
+                previous_owner: None,
+                ..
+            }
+        );
+        assert!(!path.exists());
+        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    // Requirement: a lock whose heartbeat is older than the lease is removed,
+    // and the outcome names its previous owner.
+    #[tokio::test]
+    async fn test_stale_lock_reports_previous_owner() {
+        let dir = unique_dir("staleowner");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let key = "lock_certificate_staleowner1";
+        let dead = LockHeader {
+            owner: "dead-peer".into(),
+            started_at_unix: 1,
+            heartbeat_at_unix: 1,
+            label: "example.com".into(),
+            directory: "dir".into(),
+        };
+        tokio::fs::write(dir.join(key), serde_json::to_vec(&dead).unwrap())
+            .await
+            .unwrap();
+        std::assert_matches!(
+            try_acquire(&dir, key, "example.com", "dir").await,
+            TryAcquireOutcome::StaleBroken {
+                previous_owner: Some(owner),
+                ..
+            } if owner == "dead-peer"
+        );
+        assert!(!dir.join(key).exists());
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -476,11 +572,11 @@ mod tests {
         let dir = unique_dir("peer");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let key = "lock_certificate_peer1";
-        let (guard, _) =
+        let (guard, _) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
-        let guard = guard.unwrap();
+                .unwrap(),
+        );
         // Simulate a peer taking over (e.g. our lease expired): overwrite file.
         let peer = LockHeader {
             owner: "peer-owner".into(),
@@ -502,21 +598,22 @@ mod tests {
     async fn test_dropped_guard_removes_own_lock() {
         let dir = unique_dir("drop");
         let key = "lock_certificate_drop1";
-        let (guard, _) =
+        let (guard, _) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
+                .unwrap(),
+        );
         // A reload cancels the provisioning future, dropping the guard unreleased.
         drop(guard);
         // The next acquirer gets the lock within its retry window instead of
         // waiting for the lease, without having to break a stale lock.
-        let (next, stale_broken) =
+        let (next, stale_broken) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
-        assert!(next.is_some());
+                .unwrap(),
+        );
         assert!(!stale_broken);
-        next.unwrap().release().await;
+        next.release().await;
         let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
@@ -524,10 +621,11 @@ mod tests {
     async fn test_dropped_guard_never_deletes_peer_lock() {
         let dir = unique_dir("droppeer");
         let key = "lock_certificate_droppeer1";
-        let (guard, _) =
+        let (guard, _) = acquired(
             acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
-                .unwrap();
+                .unwrap(),
+        );
         let peer = LockHeader {
             owner: "peer-owner".into(),
             started_at_unix: now_unix(),
