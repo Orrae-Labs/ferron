@@ -19,11 +19,11 @@ use crate::resolver::AcmeResolver;
 pub async fn get_cached_domains(
     port: u16,
     sni_hostname: Option<&str>,
-    cache_path: &Option<PathBuf>,
+    cache_path: Option<&Path>,
 ) -> Vec<String> {
-    if let Some(pathbuf) = cache_path {
+    if let Some(cache_path) = cache_path {
         let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
-        let hostname_cache = AcmeCache::File(pathbuf.clone());
+        let hostname_cache = AcmeCache::File(cache_path.to_path_buf());
         hostname_cache
             .get(&hostname_cache_key)
             .await
@@ -50,10 +50,10 @@ pub async fn get_cached_domains(
 pub async fn add_domain_to_cache(
     port: u16,
     sni_hostname: Option<&str>,
-    cache_path: &Option<PathBuf>,
+    cache_path: Option<&Path>,
     domain: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(pathbuf) = cache_path else {
+    let Some(cache_path) = cache_path else {
         return Ok(());
     };
     let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
@@ -61,7 +61,7 @@ pub async fn add_domain_to_cache(
 
     // Serialize read-modify-write across nodes sharing the cache.
     let guard = match crate::provision::dist_lock::acquire_with_timeout(
-        pathbuf,
+        cache_path,
         &lock_key,
         domain,
         "",
@@ -73,7 +73,7 @@ pub async fn add_domain_to_cache(
         Err(_) => None, // Fail open to best-effort append below.
     };
 
-    let hostname_cache = AcmeCache::File(pathbuf.clone());
+    let hostname_cache = AcmeCache::File(cache_path.to_path_buf());
     let mut cached_domains: Vec<String> = hostname_cache
         .get(&hostname_cache_key)
         .await

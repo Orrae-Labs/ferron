@@ -657,7 +657,7 @@ async fn preload_cached_on_demand_domains(
         let domains = get_cached_domains(
             config.port,
             config.sni_hostname.as_deref(),
-            &config.cache_path,
+            config.cache_path.as_deref(),
         )
         .await;
 
@@ -795,7 +795,7 @@ async fn run_on_demand_request_loop(
             let _cache_result = crate::on_demand::add_domain_to_cache(
                 port,
                 Some(pattern),
-                &on_demand_data.cache_path,
+                on_demand_data.cache_path.as_deref(),
                 &sni_hostname,
             )
             .await;
