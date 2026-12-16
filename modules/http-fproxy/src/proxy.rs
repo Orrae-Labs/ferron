@@ -43,10 +43,8 @@ pub(crate) enum ForwardProxyResult {
 /// 2. Evaluates ACLs (domain, port, IP)
 /// 3. Executes the proxy (CONNECT tunneling or HTTP forwarding)
 ///
-/// # Errors
-///
-/// Returns an error when the CONNECT target cannot be parsed. ACL, DNS and backend failures are
-/// answered with an error response and `Ok(ForwardProxyResult::Handled)`.
+/// ACL, DNS and backend failures are answered with an error response and
+/// `ForwardProxyResult::Handled`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -58,9 +56,9 @@ pub(crate) enum ForwardProxyResult {
 pub(crate) async fn execute_forward_proxy(
     ctx: &mut HttpContext,
     config: &ForwardProxyConfig,
-) -> Result<ForwardProxyResult, ForwardProxyError> {
+) -> ForwardProxyResult {
     let Some(req) = ctx.req.take() else {
-        return Ok(ForwardProxyResult::PassThrough);
+        return ForwardProxyResult::PassThrough;
     };
 
     let is_connect = req.method() == hyper::Method::CONNECT;
@@ -68,7 +66,7 @@ pub(crate) async fn execute_forward_proxy(
 
     if !is_proxy_request {
         ctx.req = Some(req);
-        return Ok(ForwardProxyResult::PassThrough);
+        return ForwardProxyResult::PassThrough;
     }
 
     if is_connect {
@@ -80,7 +78,7 @@ pub(crate) async fn execute_forward_proxy(
                 403,
                 "connect_disabled",
             );
-            return Ok(ForwardProxyResult::Handled);
+            return ForwardProxyResult::Handled;
         }
         return handle_connect(ctx, req, config).await;
     }
@@ -180,7 +178,7 @@ async fn handle_connect(
     ctx: &mut HttpContext,
     request: Request<HttpBody>,
     config: &ForwardProxyConfig,
-) -> Result<ForwardProxyResult, ForwardProxyError> {
+) -> ForwardProxyResult {
     let Some(connect_address) = request.uri().authority().map(ToString::to_string) else {
         respond_error(
             ctx,
@@ -189,14 +187,14 @@ async fn handle_connect(
             400,
             "bad_request",
         );
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     };
 
-    let (host, port) = parse_host_port(&connect_address, 443)?;
+    let (host, port) = parse_host_port(&connect_address, 443);
 
     let Some(socket_addrs) = check_acl_and_resolve(ctx, "connect", &host, port, config).await
     else {
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     };
 
     let events = ctx.events.clone();
@@ -224,7 +222,7 @@ async fn handle_connect(
 
     ctx.res = Some(ferron_http::HttpResponse::Custom(response));
     emit_forward_proxy_metric(ctx, "connect", "tunnel_established", 200, None);
-    Ok(ForwardProxyResult::Handled)
+    ForwardProxyResult::Handled
 }
 
 /// Everything the CONNECT tunnel task needs.
@@ -294,7 +292,7 @@ where
             &events,
             trace_context,
             &connect_address,
-            ConnectErrorKind::UpgradeFailed { detail: None },
+            ConnectErrorKind::UpgradeFailed,
             "upgrade_failed",
         );
         return;
@@ -538,12 +536,12 @@ async fn handle_http_forward(
     ctx: &mut HttpContext,
     request: Request<HttpBody>,
     config: &ForwardProxyConfig,
-) -> Result<ForwardProxyResult, ForwardProxyError> {
+) -> ForwardProxyResult {
     let (mut parts, body) = request.into_parts();
 
     if let Some(err) = unsupported_scheme(&parts.uri) {
         respond_error(ctx, "request", &err, 400, "unsupported_scheme");
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     }
 
     let Some(host) = parts.uri.host().map(ToString::to_string) else {
@@ -554,19 +552,19 @@ async fn handle_http_forward(
             400,
             "bad_request",
         );
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     };
 
     let port = parts.uri.port_u16().unwrap_or(80);
 
     let Some(socket_addrs) = check_acl_and_resolve(ctx, "request", &host, port, config).await
     else {
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     };
     let addr = format!("{host}:{port}");
 
     let Some(stream) = connect_backend(ctx, &addr, &socket_addrs).await else {
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     };
 
     if let Err(err) = rewrite_for_backend(&mut parts, config) {
@@ -580,7 +578,7 @@ async fn handle_http_forward(
             502,
             Some("handshake_failed".to_string()),
         );
-        return Ok(ForwardProxyResult::Handled);
+        return ForwardProxyResult::Handled;
     }
 
     let proxy_request = Request::from_parts(parts, body);
@@ -599,7 +597,7 @@ async fn handle_http_forward(
         (status_code >= 400).then(|| "backend_error".to_string()),
     );
     ctx.res = Some(ferron_http::HttpResponse::Custom(result));
-    Ok(ForwardProxyResult::Handled)
+    ForwardProxyResult::Handled
 }
 
 /// Forward an HTTP request to a backend over an established TCP stream.
@@ -658,7 +656,9 @@ fn error_response(status: StatusCode) -> Response<HttpBody> {
         .unwrap_or_default()
 }
 
-fn parse_host_port(addr: &str, default_port: u16) -> Result<(String, u16), ForwardProxyError> {
+// FIXME: a port that does not parse as `u16` (for example `host:99999`) falls back to
+// `default_port` instead of rejecting the CONNECT request with 400.
+fn parse_host_port(addr: &str, default_port: u16) -> (String, u16) {
     // Handle IPv6: [::1]:8080 or [::1]
     if addr.starts_with('[')
         && let Some(close_bracket) = addr.find(']')
@@ -668,16 +668,16 @@ fn parse_host_port(addr: &str, default_port: u16) -> Result<(String, u16), Forwa
         let port = rest.strip_prefix(':').map_or(default_port, |rest| {
             rest.parse::<u16>().unwrap_or(default_port)
         });
-        return Ok((host.to_string(), port));
+        return (host.to_string(), port);
     }
 
     // IPv4 or hostname: host:port or host
     addr.rfind(':').map_or_else(
-        || Ok((addr.to_string(), default_port)),
+        || (addr.to_string(), default_port),
         |colon_pos| {
             let host = &addr[..colon_pos];
             let port = addr[colon_pos + 1..].parse::<u16>().unwrap_or(default_port);
-            Ok((host.to_string(), port))
+            (host.to_string(), port)
         },
     )
 }
@@ -809,7 +809,7 @@ fn emit_error_log(ctx: &HttpContext, err: &ForwardProxyError) {
         | ForwardProxyError::DnsUnavailable(_)
         | ForwardProxyError::DnsDeniedIp { .. } => LogLevel::Warn,
         ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::UpgradeFailed { .. } | ConnectErrorKind::ConnectFailed { .. } => {
+            ConnectErrorKind::UpgradeFailed | ConnectErrorKind::ConnectFailed { .. } => {
                 LogLevel::Error
             }
             ConnectErrorKind::CopyFailed { .. } => LogLevel::Warn,
@@ -866,7 +866,7 @@ fn emit_error_log_to_events(
 
     let level = match err {
         ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::UpgradeFailed { .. } | ConnectErrorKind::ConnectFailed { .. } => {
+            ConnectErrorKind::UpgradeFailed | ConnectErrorKind::ConnectFailed { .. } => {
                 LogLevel::Error
             }
             ConnectErrorKind::CopyFailed { .. } => LogLevel::Warn,

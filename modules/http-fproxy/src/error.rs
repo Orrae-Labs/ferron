@@ -41,7 +41,7 @@ pub enum ForwardProxyError {
 #[derive(Debug)]
 pub enum ConnectErrorKind {
     /// HTTP CONNECT upgrade future returned `None` or was absent.
-    UpgradeFailed { detail: Option<String> },
+    UpgradeFailed,
     /// TCP connection to the target failed.
     ConnectFailed { error: String },
     /// Bidirectional copy between client and target failed.
@@ -91,10 +91,9 @@ impl fmt::Display for ForwardProxyError {
                 write!(f, "host '{host}' resolved to denied IP {ip}")
             }
             Self::ConnectError { target, kind } => match kind {
-                ConnectErrorKind::UpgradeFailed { detail } => match detail {
-                    Some(d) => write!(f, "CONNECT upgrade failed for {target}: {d}"),
-                    None => write!(f, "no upgrade future for CONNECT {target}"),
-                },
+                ConnectErrorKind::UpgradeFailed => {
+                    write!(f, "no upgrade future for CONNECT {target}")
+                }
                 ConnectErrorKind::ConnectFailed { error } => {
                     write!(f, "cannot connect to {target}: {error}")
                 }
@@ -133,7 +132,7 @@ impl ForwardProxyError {
             Self::DnsUnavailable(_) => "dns_unavailable",
             Self::DnsDeniedIp { .. } => "dns_denied_ip",
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed { .. } => "upgrade_failed",
+                ConnectErrorKind::UpgradeFailed => "upgrade_failed",
                 ConnectErrorKind::ConnectFailed { .. } => "backend_connect_error",
                 ConnectErrorKind::CopyFailed { .. } => "tunnel_error",
             },
@@ -160,7 +159,7 @@ impl ForwardProxyError {
             Self::DnsUnavailable(_) => "Forward proxy: DNS runtime unavailable",
             Self::DnsDeniedIp { .. } => "Forward proxy: resolved IP denied",
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed { .. } => "Forward proxy: CONNECT upgrade failed",
+                ConnectErrorKind::UpgradeFailed => "Forward proxy: CONNECT upgrade failed",
                 ConnectErrorKind::ConnectFailed { .. } => {
                     "Forward proxy: connection to target failed"
                 }
@@ -191,7 +190,7 @@ impl ForwardProxyError {
             Self::BadConnectRequest | Self::UnsupportedScheme(_) | Self::MissingHost => Some(400),
             Self::DnsUnavailable(_) => Some(503),
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed { .. }
+                ConnectErrorKind::UpgradeFailed
                 | ConnectErrorKind::ConnectFailed { .. }
                 | ConnectErrorKind::CopyFailed { .. } => Some(502),
             },

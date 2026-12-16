@@ -158,10 +158,7 @@ fn parse_forward_proxy_block(
                             if let Ok(net) = IpNet::from_str(cidr) {
                                 cfg.deny_ips.push(net);
                             } else if let Ok(ip) = IpAddr::from_str(cidr) {
-                                let ip = ip.to_canonical();
-                                let prefix = if ip.is_ipv4() { 32 } else { 128 };
-                                cfg.deny_ips
-                                    .push(IpNet::new(ip, prefix).map_err(|e| e.to_string())?);
+                                cfg.deny_ips.push(IpNet::from(ip.to_canonical()));
                             }
                         }
                     }

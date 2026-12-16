@@ -253,7 +253,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
         let mode = if is_connect { "tunnel" } else { "proxy" };
 
         match proxy::execute_forward_proxy(ctx, &config).await {
-            Ok(proxy::ForwardProxyResult::Handled) => {
+            proxy::ForwardProxyResult::Handled => {
                 ctx.get_span_attributes()
                     .insert("ferron.fproxy.mode", TraceAttributeValue::StaticStr(mode));
                 custom_access_log_fields(ctx).insert(
@@ -263,39 +263,7 @@ impl Stage<HttpContext> for ForwardProxyStage {
                 record_response_status(ctx);
                 Ok(StageOutcome::Stop)
             }
-            Ok(proxy::ForwardProxyResult::PassThrough) => Ok(StageOutcome::Continue),
-            Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("Forward proxy error: {e}"),
-                    summary: e.summary().into(),
-                    target: LOG_TARGET,
-                    attributes: vec![
-                        ("error.type", LogAttributeValue::StaticStr(e.error_type())),
-                        ("error.message", LogAttributeValue::String(e.to_string())),
-                    ],
-                    trace_context: ferron_http::trace_context::current_event_trace_context(ctx),
-                }));
-                ctx.get_span_attributes().insert(
-                    "error.type",
-                    TraceAttributeValue::String(e.error_type().to_string()),
-                );
-                if is_connect {
-                    ctx.get_span_attributes().insert(
-                        "ferron.fproxy.mode",
-                        TraceAttributeValue::StaticStr("tunnel"),
-                    );
-                }
-                record_response_status(ctx);
-                // If we have a response already set, stop; otherwise fail closed
-                // instead of passing the request through (a bare Err without a
-                // response would otherwise bypass ACL/DNS enforcement).
-                if ctx.res.is_none() {
-                    let status = e.http_status_hint().unwrap_or(502);
-                    ctx.res = Some(ferron_http::HttpResponse::BuiltinError(status, None));
-                }
-                Ok(StageOutcome::Stop)
-            }
+            proxy::ForwardProxyResult::PassThrough => Ok(StageOutcome::Continue),
         }
     }
 
