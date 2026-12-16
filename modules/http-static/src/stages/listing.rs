@@ -298,15 +298,10 @@ fn generate_directory_listing(
     request_path: &str,
     description: Option<String>,
 ) -> String {
-    let mut path_without_slashes = request_path;
-    while path_without_slashes.ends_with('/') {
-        path_without_slashes = &path_without_slashes[..path_without_slashes.len() - 1];
-    }
-
-    let mut path_parts: Vec<&str> = path_without_slashes.split('/').collect();
-    path_parts.pop();
-    path_parts.push("");
-    let return_path = path_parts.join("/");
+    let path_without_slashes = request_path.trim_end_matches('/');
+    let return_path = path_without_slashes
+        .rsplit_once('/')
+        .map_or_else(String::new, |(parent, _)| format!("{parent}/"));
 
     let mut rows = Vec::new();
     if !path_without_slashes.is_empty() {
@@ -317,7 +312,7 @@ fn generate_directory_listing(
             anti_xss(&return_path)
         ));
     }
-    let min_rows = rows.len();
+    let no_entries = entries.is_empty();
 
     for entry in entries {
         let filename = entry.filename;
@@ -367,7 +362,7 @@ fn generate_directory_listing(
         ));
     }
 
-    if rows.len() <= min_rows {
+    if no_entries {
         rows.push(
             "<tr><td class=\"directory-filename\">No files found</td>\
              <td class=\"directory-size\"></td><td class=\"directory-date\"></td></tr>"
@@ -462,35 +457,27 @@ fn sizify(bytes: u64, add_i: bool) -> String {
         return "0".to_string();
     }
 
-    let prefixes = ["", "K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
-    // `ilog2` of a `u64` is at most 63, so the index is at most 6.
-    let prefix_index = usize::try_from(bytes.ilog2() / 10)
-        .unwrap_or(usize::MAX)
-        .min(prefixes.len() - 1);
-    let prefix = prefixes.get(prefix_index).copied().unwrap_or("");
-    let prefix_index_translated = 2_u64.pow(10 * u32::try_from(prefix_index).unwrap_or(0));
-    // The integer part has at most 4 digits, so `ilog10` is at most 3.
-    let integer_digits_less_one = i32::try_from(
-        (bytes / prefix_index_translated)
-            .checked_ilog10()
-            .unwrap_or(0),
-    )
-    .unwrap_or(i32::MAX);
-    let decimal_points = 2_i32.saturating_sub(integer_digits_less_one).max(0);
+    // A `u64` is below 2^64, so exa (2^60) is the largest prefix it reaches.
+    let (prefix, unit) = match bytes.ilog2() / 10 {
+        0 => ("", 1_u64),
+        1 => ("K", 1 << 10),
+        2 => ("M", 1 << 20),
+        3 => ("G", 1 << 30),
+        4 => ("T", 1 << 40),
+        5 => ("P", 1 << 50),
+        _ => ("E", 1 << 60),
+    };
+    let decimal_points = match (bytes / unit).checked_ilog10() {
+        None | Some(0) => 2,
+        Some(1) => 1,
+        Some(_) => 0,
+    };
 
-    let size = ((u64_to_f64(bytes) / u64_to_f64(prefix_index_translated))
-        * 10_f64.powi(decimal_points))
-    .ceil()
+    let size = ((u64_to_f64(bytes) / u64_to_f64(unit)) * 10_f64.powi(decimal_points)).ceil()
         / 10_f64.powi(decimal_points);
+    let binary_marker = if add_i && !prefix.is_empty() { "i" } else { "" };
 
-    let mut result = String::new();
-    result.push_str(&size.to_string()); // Size
-    result.push_str(prefix); // Prefix
-    if prefix_index > 0 && add_i {
-        result.push('i'); // "i" suffix
-    }
-
-    result
+    format!("{size}{prefix}{binary_marker}")
 }
 
 #[cfg(test)]
@@ -529,6 +516,51 @@ mod tests {
         assert_eq!(sizify(1024, false), "1K");
         assert_eq!(sizify(1_048_576, false), "1M");
         assert_eq!(sizify(1_073_741_824, false), "1G");
+    }
+
+    #[test]
+    fn test_sizify_largest_value_uses_exa() {
+        assert_eq!(sizify(u64::MAX, false), "16E");
+    }
+
+    // Requirement: the parent link drops the last path segment and keeps a
+    // trailing slash; the root has no parent link.
+    #[test]
+    fn listing_links_to_the_parent_directory() {
+        for (request_path, parent) in [
+            ("/a/b/", Some("/a/")),
+            ("/a/b", Some("/a/")),
+            ("/a//", Some("/")),
+            ("/", None),
+            ("", None),
+        ] {
+            let html = generate_directory_listing(Vec::new(), request_path, None);
+            let parent_link = parent.map(|parent| {
+                format!("<a href=\"{parent}\" class=\"directory-parent\">Parent directory</a>")
+            });
+            match parent_link {
+                Some(link) => assert!(html.contains(&link), "{request_path}"),
+                None => assert!(!html.contains("Parent directory"), "{request_path}"),
+            }
+        }
+    }
+
+    // Requirement: a directory with no listed entries says so, also below
+    // the root where the parent link is the only other row.
+    #[test]
+    fn empty_listing_says_no_files_found() {
+        for request_path in ["/", "/a/"] {
+            let html = generate_directory_listing(Vec::new(), request_path, None);
+            assert!(html.contains("No files found"), "{request_path}");
+        }
+        let entries = vec![DirectoryListingEntry {
+            filename: "file.txt".to_owned(),
+            extension: Some("txt".to_owned()),
+            metadata: None,
+        }];
+        let html = generate_directory_listing(entries, "/a/", None);
+        assert!(!html.contains("No files found"));
+        assert!(html.contains("<a href=\"/a/file.txt\">file.txt</a>"));
     }
 
     #[test]
