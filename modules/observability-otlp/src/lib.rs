@@ -479,7 +479,6 @@ fn batch_config(signal: &SignalConfig) -> BatchConfig {
     }
 }
 
-/// Create a cache key from the signal configs
 #[inline]
 fn config_cache_key(config: &OtlpBackendConfig) -> String {
     let logs_key = config.logs.as_ref().map_or_default(|s| {

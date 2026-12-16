@@ -231,7 +231,6 @@ fn end_span(
     Some(span)
 }
 
-/// Convert a [`TraceAttributeValue`] into an OTLP key-value.
 #[inline]
 fn trace_kv(key: Cow<'static, str>, value: &TraceAttributeValue) -> KeyValue {
     match value {

@@ -64,7 +64,6 @@ pub(crate) fn nanos(t: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// Build a typed OTLP key-value pair.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -78,7 +77,6 @@ pub(crate) fn kv(key: impl Into<String>, value: AnyValue) -> KeyValue {
     }
 }
 
-/// Wrap a string into an OTLP `AnyValue`.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -90,7 +88,6 @@ pub(crate) fn any_string(value: impl Into<String>) -> AnyValue {
     }
 }
 
-/// Wrap a boolean into an OTLP `AnyValue`.
 #[inline]
 const fn any_bool(value: bool) -> AnyValue {
     AnyValue {
@@ -98,7 +95,6 @@ const fn any_bool(value: bool) -> AnyValue {
     }
 }
 
-/// Wrap an integer into an OTLP `AnyValue`.
 #[inline]
 const fn any_int(value: i64) -> AnyValue {
     AnyValue {
@@ -106,7 +102,6 @@ const fn any_int(value: i64) -> AnyValue {
     }
 }
 
-/// Wrap a float into an OTLP `AnyValue`.
 #[inline]
 const fn any_double(value: f64) -> AnyValue {
     AnyValue {

@@ -47,7 +47,7 @@ fn main() -> BuildResult {
     }
 
     // Use `protox`, which doesn't require installing `protoc` on the host machine,
-    // along with `tonic-prost-build` to genereate Rust code from protobufs
+    // along with `tonic-prost-build` to generate Rust code from protobufs
     //
     // Use protobuf files from opentelemetry/proto/collector, similarly to what
     // `opentelemetry-otlp` crate does.
@@ -68,8 +68,8 @@ fn main() -> BuildResult {
 
     let encoded_file_descriptors = file_descriptors.encode_to_vec();
 
-    // This wouldn't be an OTLP observability backends, just an OTLP exporter...
-    // Also, separate builds: client-only for production, client-and-server for tests
+    // Production code only exports, so it gets client stubs; the tests also
+    // need server stubs, which are generated into a separate directory.
     with_context(
         tonic_prost_build::configure()
             .build_server(false)

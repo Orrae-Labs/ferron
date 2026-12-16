@@ -110,13 +110,11 @@ impl CorrelationContext {
             .map(|(_, evicted)| evicted)
     }
 
-    /// Remove and return the span stored under `key`, if any.
     #[inline]
     pub(super) fn remove_span(&mut self, key: &str) -> Option<Span> {
         self.active_spans.pop(key)
     }
 
-    /// Peek at the span stored under `key`, without removing it.
     #[inline]
     pub(crate) fn get_span(&mut self, key: &str) -> Option<&Span> {
         self.active_spans.get(key)

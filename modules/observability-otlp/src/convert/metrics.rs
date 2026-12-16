@@ -4,10 +4,9 @@ use crate::proto::opentelemetry::proto::common::v1::KeyValue;
 
 use super::{any_bool, any_double, any_int, any_string, kv};
 
-/// Sanitize a metric label value to prevent high-cardinality telemetry
-/// poisoning.
-///
-/// Control characters are replaced with `?` to avoid log injection.
+/// Trim surrounding whitespace from a metric label value and replace each
+/// control character with `?`, so a label cannot inject line breaks.
+/// This does not bound the number of distinct values.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -20,8 +19,8 @@ pub(crate) fn sanitize_label_value(s: &str) -> String {
         .collect()
 }
 
-/// Convert metric event attributes into typed OTLP key-values, sanitizing
-/// string label values to prevent telemetry poisoning.
+/// Convert metric event attributes into typed OTLP key-values, passing owned
+/// string label values through [`sanitize_label_value`].
 #[inline]
 #[must_use]
 #[expect(

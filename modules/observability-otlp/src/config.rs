@@ -14,7 +14,7 @@ use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
 pub(crate) enum LogStyle {
     /// Legacy behavior: emit `event.message` as the log body verbatim and do not
     /// publish per-event attributes to the OTLP record. The configured `format`
-    /// directive (if any) is honored as before.
+    /// directive (if any) is honored.
     Legacy,
     /// Modern (OTEL-friendly) behavior: emit a short `summary` plus typed
     /// `attributes` instead of the human-readable `message`. The `format`
@@ -87,7 +87,6 @@ pub(crate) struct OtlpBackendConfig {
 }
 
 impl OtlpBackendConfig {
-    /// Parse the OTLP backend configuration from a `ServerConfigurationBlock`
     #[inline]
     pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
         let service_name = config
@@ -126,10 +125,9 @@ impl OtlpBackendConfig {
 }
 
 impl SignalConfig {
-    /// Parse a single signal sub-block (logs, metrics, or traces)
     #[inline]
-    fn parse_config(parent: &ServerConfigurationBlock, name: &str) -> Option<Self> {
-        let entries = parent.directives.get(name)?;
+    fn parse_config(parent: &ServerConfigurationBlock, signal_directive: &str) -> Option<Self> {
+        let entries = parent.directives.get(signal_directive)?;
         let entry = entries.first()?;
         let endpoint = entry.args.first().and_then(|v| v.as_str())?.to_string();
 
@@ -256,8 +254,8 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            // A negative limit used to wrap to a huge value, so it saturates to
-            // `usize::MAX` (no practical limit) as before.
+            // FIXME: the validator accepts a negative `max_distinct`, which
+            // saturates to `usize::MAX` here and so disables the limit.
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {

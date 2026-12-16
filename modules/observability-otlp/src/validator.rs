@@ -151,7 +151,6 @@ fn validate_log_style(
             "The `format` directive would be ignored when `log_style` is `modern`".into();
         Err(err)?;
     } else if log_style == crate::config::LogStyle::Legacy {
-        // Emit a best-practice violation warning about `log_style legacy`
         let log_style_span = config
             .directives
             .get("log_style")
@@ -166,7 +165,6 @@ fn validate_log_style(
     Ok(())
 }
 
-/// Validate the contents of a `baggage { ... }` block.
 #[inline]
 fn validate_baggage_block(
     block: &ferron_core::config::ServerConfigurationBlock,
@@ -174,7 +172,6 @@ fn validate_baggage_block(
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(key_entries) = block.directives.get("key") {
         for key_entry in key_entries {
-            // Each `key` must have exactly 1 string argument (the baggage key name)
             let [key_arg] = key_entry.args.as_slice() else {
                 let err: ferron_core::config::validator::ConfigurationValidationError = format!(
                     "Invalid `baggage key` directive: \
