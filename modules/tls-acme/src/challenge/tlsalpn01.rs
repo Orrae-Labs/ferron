@@ -29,7 +29,6 @@ pub struct TlsAlpn01Resolver {
 }
 
 impl TlsAlpn01Resolver {
-    /// Creates a new empty `TlsAlpn01Resolver`.
     pub const fn new(resolvers: Arc<tokio::sync::RwLock<Vec<TlsAlpn01DataLock>>>) -> Self {
         Self { resolvers }
     }
@@ -112,7 +111,6 @@ pub(crate) fn find_challenge_key(
 
 impl ResolvesServerCert for TlsAlpn01Resolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        // Check if the client requested the ACME TLS-ALPN protocol
         let mut alpn = client_hello.alpn()?;
 
         let has_acme_alpn = alpn.any(|name| name == ACME_TLS_ALPN_NAME);
@@ -122,7 +120,6 @@ impl ResolvesServerCert for TlsAlpn01Resolver {
 
         let server_name = client_hello.server_name()?;
 
-        // Search through all resolvers for a matching challenge
         find_challenge_key(&self.resolvers.try_read().ok()?, server_name)
     }
 }

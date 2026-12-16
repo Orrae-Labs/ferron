@@ -67,7 +67,6 @@ pub(crate) async fn install_certified_key(
         ],
     );
 
-    // Save to files if configured
     if let Some((cert_path, key_path)) = &config.save_paths {
         tokio::fs::write(cert_path, &cache_data.certificate_chain_pem).await?;
 

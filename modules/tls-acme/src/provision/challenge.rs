@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::config::AcmeConfig;
 use crate::emit_log;
 
-/// Longest wait for a DNS-01 record to propagate (the former fixed delay).
+/// Longest wait for a DNS-01 record to propagate.
 const DNS_PROPAGATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often the authoritative nameservers are queried while waiting.
 const DNS_PROPAGATION_POLL_INTERVAL: Duration = Duration::from_secs(2);

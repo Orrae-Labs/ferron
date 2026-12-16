@@ -11,7 +11,7 @@ use ferron_http::{HttpContext, HttpResponse};
 use http::Response;
 use http_body_util::{BodyExt, Full};
 
-use crate::challenge::http01::try_handle_challenge;
+use crate::challenge::http01::find_key_authorization;
 use crate::get_or_init_task_state;
 
 /// Stage that handles HTTP-01 ACME challenge requests.
@@ -47,7 +47,6 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
 
         let path = req.uri().path().to_string();
 
-        // Only handle ACME challenge paths
         if !path.starts_with("/.well-known/acme-challenge/") {
             return Ok(StageOutcome::Continue);
         }
@@ -57,7 +56,7 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
         let task_state = get_or_init_task_state();
         let key_authorization = {
             let resolvers = task_state.http_01_resolvers.read().await;
-            try_handle_challenge(&path, &resolvers)
+            find_key_authorization(&path, &resolvers)
         };
         let key_authorization = if let Some(ka) = key_authorization {
             Some(ka)

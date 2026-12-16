@@ -17,7 +17,6 @@ pub(super) static NAME_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::d
 pub(super) struct KeyedLocks(parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
 impl KeyedLocks {
-    /// Waits for and takes the lock for `key`.
     pub(crate) async fn lock(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self.0.lock().entry(key.to_string()).or_default().clone();
         lock.lock_owned().await

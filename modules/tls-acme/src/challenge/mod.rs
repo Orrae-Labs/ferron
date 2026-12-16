@@ -19,7 +19,6 @@ pub type TlsAlpn01DataLock = Arc<RwLock<Option<(Arc<CertifiedKey>, String)>>>;
 /// Holds the challenge token and key authorization value.
 pub type Http01DataLock = Arc<RwLock<Option<(String, String)>>>;
 
-/// Parse challenge type from a string.
 #[must_use]
 pub fn parse_challenge_type(s: &str) -> Option<ChallengeType> {
     match s.to_lowercase().as_str() {
