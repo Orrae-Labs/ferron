@@ -23,19 +23,24 @@ pub(crate) enum LogStyle {
     Modern,
 }
 
-/// Parse a `log_style` directive value into a [`LogStyle`]. Returns `None` if
-/// the value is not a recognized log style.
-#[inline]
-#[must_use]
+/// A `log_style` value that names no [`LogStyle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn parse_log_style(value: &str) -> Option<LogStyle> {
-    match value.to_ascii_lowercase().as_str() {
-        "legacy" => Some(LogStyle::Legacy),
-        "modern" => Some(LogStyle::Modern),
-        _ => None,
+pub(crate) struct UnknownLogStyle;
+
+impl FromStr for LogStyle {
+    type Err = UnknownLogStyle;
+
+    #[inline]
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "legacy" => Ok(Self::Legacy),
+            "modern" => Ok(Self::Modern),
+            _ => Err(UnknownLogStyle),
+        }
     }
 }
 
@@ -100,7 +105,7 @@ impl OtlpBackendConfig {
         let log_style = config
             .get_value("log_style")
             .and_then(|v| v.as_str())
-            .and_then(parse_log_style)
+            .and_then(|v| v.parse().ok())
             .unwrap_or_default();
         let authorization = config
             .get_value("authorization")

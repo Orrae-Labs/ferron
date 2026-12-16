@@ -1102,3 +1102,15 @@ fn cache_key_distinguishes_tls_verification() {
         crate::config_cache_key(&config(false))
     );
 }
+
+#[test]
+fn log_style_parses_known_names_in_any_case() {
+    // Requirement: `log_style` accepts `legacy` and `modern`, ignoring case,
+    // and nothing else.
+    assert_eq!("legacy".parse::<LogStyle>(), Ok(LogStyle::Legacy));
+    assert_eq!("Modern".parse::<LogStyle>(), Ok(LogStyle::Modern));
+    assert_eq!(
+        "verbose".parse::<LogStyle>(),
+        Err(crate::config::UnknownLogStyle)
+    );
+}
