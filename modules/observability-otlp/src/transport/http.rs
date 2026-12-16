@@ -14,7 +14,7 @@ use crate::proto::opentelemetry::proto::collector::{
 
 use super::client::{ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff};
 use super::grpc::SignalKind;
-use super::http_client::HyperOtelClient;
+use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
 
 const CONTENT_TYPE_PROTOBUF: &str = "application/x-protobuf";
@@ -236,7 +236,10 @@ impl HttpSignal {
             Ok(response) => response,
             Err(err) => {
                 return ExportResult::Failure {
-                    retryable: !matches!(err, super::http_client::ClientError::TooLargeResponse),
+                    retryable: match err {
+                        ClientError::TooLargeResponse => false,
+                        ClientError::Transport(_) => true,
+                    },
                     retry_after: None,
                     message: err.to_string(),
                 };
