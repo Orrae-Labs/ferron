@@ -31,9 +31,40 @@ type HttpBody = UnsyncBoxBody<Bytes, std::io::Error>;
 )]
 pub(crate) enum ForwardProxyResult {
     /// Request was handled (response is set, pipeline should stop).
-    Handled,
+    Handled(ForwardProxyMode),
     /// Request is not a forward proxy request (pipeline should continue).
     PassThrough,
+}
+
+/// How a forward proxy request is served.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ForwardProxyMode {
+    /// A CONNECT request answered with a TCP tunnel.
+    Tunnel,
+    /// An absolute-form request forwarded to the origin.
+    Forward,
+}
+
+impl ForwardProxyMode {
+    /// The `ferron.fproxy.mode` value on spans and access logs.
+    pub(crate) const fn span_name(self) -> &'static str {
+        match self {
+            Self::Tunnel => "tunnel",
+            Self::Forward => "proxy",
+        }
+    }
+
+    /// The `ferron.forward_proxy.mode` value on metrics.
+    const fn metric_name(self) -> &'static str {
+        match self {
+            Self::Tunnel => "connect",
+            Self::Forward => "request",
+        }
+    }
 }
 
 /// Execute forward proxy logic for an incoming request.
@@ -73,12 +104,12 @@ pub(crate) async fn execute_forward_proxy(
         if !config.connect_method {
             respond_error(
                 ctx,
-                "connect",
+                ForwardProxyMode::Tunnel,
                 &ForwardProxyError::ConnectDisabled,
                 403,
                 "connect_disabled",
             );
-            return ForwardProxyResult::Handled;
+            return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
         }
         return handle_connect(ctx, req, config).await;
     }
@@ -93,7 +124,7 @@ fn uri_has_host(uri: &Uri) -> bool {
 /// Logs `err`, answers with a built-in error page for `status` and counts the outcome.
 fn respond_error(
     ctx: &mut HttpContext,
-    mode: &'static str,
+    mode: ForwardProxyMode,
     err: &ForwardProxyError,
     status: u16,
     result: &'static str,
@@ -112,7 +143,7 @@ fn respond_error(
 )]
 async fn check_acl_and_resolve(
     ctx: &mut HttpContext,
-    mode: &'static str,
+    mode: ForwardProxyMode,
     host: &str,
     port: u16,
     config: &ForwardProxyConfig,
@@ -182,19 +213,20 @@ async fn handle_connect(
     let Some(connect_address) = request.uri().authority().map(ToString::to_string) else {
         respond_error(
             ctx,
-            "connect",
+            ForwardProxyMode::Tunnel,
             &ForwardProxyError::BadConnectRequest,
             400,
             "bad_request",
         );
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
 
     let (host, port) = parse_host_port(&connect_address, 443);
 
-    let Some(socket_addrs) = check_acl_and_resolve(ctx, "connect", &host, port, config).await
+    let Some(socket_addrs) =
+        check_acl_and_resolve(ctx, ForwardProxyMode::Tunnel, &host, port, config).await
     else {
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Tunnel);
     };
 
     let events = ctx.events.clone();
@@ -218,8 +250,14 @@ async fn handle_connect(
     ctx.res = Some(ferron_http::HttpResponse::Custom(empty_response(
         StatusCode::OK,
     )));
-    emit_forward_proxy_metric(ctx, "connect", "tunnel_established", 200, None);
-    ForwardProxyResult::Handled
+    emit_forward_proxy_metric(
+        ctx,
+        ForwardProxyMode::Tunnel,
+        "tunnel_established",
+        200,
+        None,
+    );
+    ForwardProxyResult::Handled(ForwardProxyMode::Tunnel)
 }
 
 /// Everything the CONNECT tunnel task needs.
@@ -253,7 +291,7 @@ fn report_tunnel_error(
     emit_error_log_to_events(events, &err, trace_context.clone());
     emit_forward_proxy_metric_to_events(
         events,
-        "connect",
+        ForwardProxyMode::Tunnel,
         result,
         502,
         Some(result.to_string()),
@@ -348,7 +386,7 @@ where
         Ok(_) => {
             emit_forward_proxy_metric_to_events(
                 &events,
-                "connect",
+                ForwardProxyMode::Tunnel,
                 "tunnel_closed",
                 200,
                 None,
@@ -425,7 +463,7 @@ async fn connect_backend(
             ));
             emit_forward_proxy_metric(
                 ctx,
-                "request",
+                ForwardProxyMode::Forward,
                 "backend_connect_error",
                 status.as_u16(),
                 Some("backend_connect_error".to_string()),
@@ -463,7 +501,7 @@ async fn connect_backend(
             ctx.res = Some(ferron_http::HttpResponse::BuiltinError(502, None));
             emit_forward_proxy_metric(
                 ctx,
-                "request",
+                ForwardProxyMode::Forward,
                 "backend_connect_error",
                 502,
                 Some("backend_connect_error".to_string()),
@@ -486,11 +524,7 @@ fn rewrite_for_backend(
     let request_path = parts.uri.path();
     let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
 
-    parts.version = if config.http_version == 10 {
-        http::Version::HTTP_10
-    } else {
-        http::Version::HTTP_11
-    };
+    parts.version = config.http_version.version();
     parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;
 
     // Strip hop-by-hop headers per RFC 7230 section 6.1
@@ -537,31 +571,38 @@ async fn handle_http_forward(
     let (mut parts, body) = request.into_parts();
 
     if let Some(err) = unsupported_scheme(&parts.uri) {
-        respond_error(ctx, "request", &err, 400, "unsupported_scheme");
-        return ForwardProxyResult::Handled;
+        respond_error(
+            ctx,
+            ForwardProxyMode::Forward,
+            &err,
+            400,
+            "unsupported_scheme",
+        );
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
     let Some(host) = parts.uri.host().map(ToString::to_string) else {
         respond_error(
             ctx,
-            "request",
+            ForwardProxyMode::Forward,
             &ForwardProxyError::MissingHost,
             400,
             "bad_request",
         );
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     };
 
     let port = parts.uri.port_u16().unwrap_or(80);
 
-    let Some(socket_addrs) = check_acl_and_resolve(ctx, "request", &host, port, config).await
+    let Some(socket_addrs) =
+        check_acl_and_resolve(ctx, ForwardProxyMode::Forward, &host, port, config).await
     else {
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     };
     let addr = format!("{host}:{port}");
 
     let Some(stream) = connect_backend(ctx, &addr, &socket_addrs).await else {
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     };
 
     if let Err(err) = rewrite_for_backend(&mut parts, config) {
@@ -570,12 +611,12 @@ async fn handle_http_forward(
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(502, None));
         emit_forward_proxy_metric(
             ctx,
-            "request",
+            ForwardProxyMode::Forward,
             "backend_connect_error",
             502,
             Some("handshake_failed".to_string()),
         );
-        return ForwardProxyResult::Handled;
+        return ForwardProxyResult::Handled(ForwardProxyMode::Forward);
     }
 
     let proxy_request = Request::from_parts(parts, body);
@@ -584,7 +625,7 @@ async fn handle_http_forward(
     let status_code = result.status().as_u16();
     emit_forward_proxy_metric(
         ctx,
-        "request",
+        ForwardProxyMode::Forward,
         if status_code >= 400 {
             "backend_error"
         } else {
@@ -594,7 +635,7 @@ async fn handle_http_forward(
         (status_code >= 400).then(|| "backend_error".to_string()),
     );
     ctx.res = Some(ferron_http::HttpResponse::Custom(result));
-    ForwardProxyResult::Handled
+    ForwardProxyResult::Handled(ForwardProxyMode::Forward)
 }
 
 /// Forward an HTTP request to a backend over an established TCP stream.
@@ -926,7 +967,7 @@ fn emit_log_to_events(
 
 fn emit_forward_proxy_metric(
     ctx: &HttpContext,
-    mode: &'static str,
+    mode: ForwardProxyMode,
     result: &'static str,
     status_code: u16,
     error_type: Option<String>,
@@ -943,7 +984,7 @@ fn emit_forward_proxy_metric(
 
 fn emit_forward_proxy_metric_to_events(
     events: &CompositeEventSink,
-    mode: &'static str,
+    mode: ForwardProxyMode,
     result: &'static str,
     status_code: u16,
     error_type: Option<String>,
@@ -952,7 +993,7 @@ fn emit_forward_proxy_metric_to_events(
     let mut attributes = vec![
         (
             "ferron.forward_proxy.mode",
-            MetricAttributeValue::StaticStr(mode),
+            MetricAttributeValue::StaticStr(mode.metric_name()),
         ),
         (
             "ferron.forward_proxy.result",

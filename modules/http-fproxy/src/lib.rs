@@ -246,19 +246,15 @@ impl Stage<HttpContext> for ForwardProxyStage {
             }
         };
 
-        let is_connect = ctx
-            .req
-            .as_ref()
-            .is_some_and(|r| r.method() == http::Method::CONNECT);
-        let mode = if is_connect { "tunnel" } else { "proxy" };
-
         match proxy::execute_forward_proxy(ctx, &config).await {
-            proxy::ForwardProxyResult::Handled => {
-                ctx.get_span_attributes()
-                    .insert("ferron.fproxy.mode", TraceAttributeValue::StaticStr(mode));
+            proxy::ForwardProxyResult::Handled(mode) => {
+                ctx.get_span_attributes().insert(
+                    "ferron.fproxy.mode",
+                    TraceAttributeValue::StaticStr(mode.span_name()),
+                );
                 custom_access_log_fields(ctx).insert(
                     "ferron.fproxy.mode".into(),
-                    CustomAccessLogField::String(mode.into()),
+                    CustomAccessLogField::String(mode.span_name().into()),
                 );
                 record_response_status(ctx);
                 Ok(StageOutcome::Stop)

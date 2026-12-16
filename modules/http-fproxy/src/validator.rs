@@ -6,6 +6,8 @@ use ferron_core::config::validator::{
 use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
 
+use crate::config::UpstreamHttpVersion;
+
 pub struct ForwardProxyConfigurationValidator;
 
 impl ConfigurationValidator for ForwardProxyConfigurationValidator {
@@ -111,7 +113,7 @@ fn validate_forward_proxy_block(
         sub.insert("http_version".to_string());
         for e in entries {
             if let Some(http_version) = e.args.first().and_then(|v| v.as_str()) {
-                if http_version != "1.0" && http_version != "1.1" {
+                if UpstreamHttpVersion::from_directive(http_version).is_none() {
                     return Err(ConfigurationValidationError::from(
                         "Invalid `http_version` — expected 1.0 or 1.1",
                     )

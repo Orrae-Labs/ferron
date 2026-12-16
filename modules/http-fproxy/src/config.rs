@@ -30,22 +30,68 @@ fn default_allowed_ports() -> Vec<u16> {
     vec![80, 443]
 }
 
-/// A parsed domain name (supports `*` wildcards).
-#[derive(Clone)]
-pub struct Domain {
-    /// The domain name (e.g. `example.com`).
-    pub name: String,
-    /// Whether the domain name is a wildcard (e.g. `*.example.com`).
-    pub wildcard: bool,
+/// An `allow_domains` pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomainPattern {
+    /// `*`: every domain.
+    Any,
+    /// A domain that must match exactly.
+    Exact(String),
+    /// `*.parent`: every domain below `parent`, but not `parent` itself. Holds `parent` without
+    /// the leading dot.
+    Subdomain(String),
 }
 
-impl Domain {
+impl From<&str> for DomainPattern {
+    fn from(pattern: &str) -> Self {
+        if pattern == "*" {
+            Self::Any
+        } else if let Some(parent) = pattern.strip_prefix("*.") {
+            Self::Subdomain(parent.to_string())
+        } else {
+            // FIXME: any other leading `*` is dropped and the rest is an exact match, so
+            // `*example.com` matches only `example.com`. The validator accepts such patterns.
+            Self::Exact(pattern.strip_prefix('*').unwrap_or(pattern).to_string())
+        }
+    }
+}
+
+impl DomainPattern {
     #[inline]
     pub fn matches(&self, domain: &str) -> bool {
-        if self.wildcard {
-            domain.ends_with(&self.name)
-        } else {
-            domain == self.name
+        match self {
+            Self::Any => true,
+            Self::Exact(name) => domain == name,
+            Self::Subdomain(parent) => domain
+                .strip_suffix(parent.as_str())
+                .is_some_and(|labels| labels.ends_with('.')),
+        }
+    }
+}
+
+/// The HTTP version used for upstream connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpstreamHttpVersion {
+    Http10,
+    Http11,
+}
+
+impl UpstreamHttpVersion {
+    /// Parses an `http_version` argument (`1.0` or `1.1`).
+    #[must_use]
+    pub fn from_directive(value: &str) -> Option<Self> {
+        match value {
+            "1.0" => Some(Self::Http10),
+            "1.1" => Some(Self::Http11),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn version(self) -> http::Version {
+        match self {
+            Self::Http10 => http::Version::HTTP_10,
+            Self::Http11 => http::Version::HTTP_11,
         }
     }
 }
@@ -55,15 +101,14 @@ impl Domain {
 pub struct ForwardProxyConfig {
     /// Allowed destination domains (supports `*` wildcards).
     /// If empty, all domains are denied (deny-by-default).
-    pub allow_domains: Vec<Domain>,
+    pub allow_domains: Vec<DomainPattern>,
     /// Allowed destination ports.
     pub allow_ports: Vec<u16>,
     /// Denied destination IP ranges (applied after DNS resolution).
     pub deny_ips: Vec<IpNet>,
     /// Enable HTTP CONNECT tunneling.
     pub connect_method: bool,
-    /// HTTP version for upstream connections: 10 = HTTP/1.0, 11 = HTTP/1.1.
-    pub http_version: u8,
+    pub http_version: UpstreamHttpVersion,
 }
 
 impl Default for ForwardProxyConfig {
@@ -73,7 +118,7 @@ impl Default for ForwardProxyConfig {
             allow_ports: Vec::new(),
             deny_ips: DEFAULT_DENIED_IPS.to_vec(),
             connect_method: true,
-            http_version: 11,
+            http_version: UpstreamHttpVersion::Http11,
         }
     }
 }
@@ -143,21 +188,17 @@ fn parse_forward_proxy_block(
     block: &ServerConfigurationBlock,
 ) -> Result<ForwardProxyConfig, Box<dyn Error + Send + Sync>> {
     let http_version = match first_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
-        None | Some("1.1") => 11,
-        Some("1.0") => 10,
+        None => UpstreamHttpVersion::Http11,
         Some(http_version) => {
-            return Err(
-                format!("Invalid `http_version`: {http_version}. Expected 1.0 or 1.1").into(),
-            );
+            UpstreamHttpVersion::from_directive(http_version).ok_or_else(|| {
+                format!("Invalid `http_version`: {http_version}. Expected 1.0 or 1.1")
+            })?
         }
     };
 
     let allow_domains = directive_args(block, "allow_domains")
         .filter_map(ServerConfigurationValue::as_str)
-        .map(|pattern| Domain {
-            name: pattern.strip_prefix("*").unwrap_or(pattern).to_string(),
-            wildcard: pattern == "*" || pattern.starts_with("*."),
-        })
+        .map(DomainPattern::from)
         .collect();
 
     let allow_ports = if block.directives.contains_key("allow_ports") {
@@ -196,7 +237,7 @@ fn parse_forward_proxy_block(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn domain_matches(allow_domains: &[Domain], domain: &str) -> bool {
+pub(crate) fn domain_matches(allow_domains: &[DomainPattern], domain: &str) -> bool {
     allow_domains.iter().any(|d| d.matches(domain))
 }
 
@@ -224,15 +265,9 @@ mod tests {
 
     #[test]
     fn test_domain_matches() {
-        let patterns: Vec<Domain> = vec![
-            Domain {
-                name: "example.com".to_string(),
-                wildcard: false,
-            },
-            Domain {
-                name: ".example.com".to_string(),
-                wildcard: true,
-            },
+        let patterns = [
+            DomainPattern::from("example.com"),
+            DomainPattern::from("*.example.com"),
         ];
 
         assert!(domain_matches(&patterns, "example.com"));
@@ -244,7 +279,7 @@ mod tests {
     #[test]
     fn test_domain_matches_empty() {
         // deny-by-default when no patterns configured
-        let patterns: Vec<Domain> = vec![];
+        let patterns: [DomainPattern; 0] = [];
         assert!(!domain_matches(&patterns, "example.com"));
     }
 
