@@ -60,6 +60,30 @@ use crate::transport::client::{ExportResult, OtlpTransport};
 
 const METRIC_SCOPE: &str = "ferron";
 
+/// The bucket layout of histogram series (`native_histograms` directive).
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum HistogramLayout {
+    /// Base-2 exponential (native) buckets.
+    Exponential,
+    /// Explicit bucket boundaries.
+    Explicit,
+}
+
+/// Whether series keep an exemplar sample (`exemplars` directive).
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ExemplarCapture {
+    Enabled,
+    Disabled,
+}
+
 /// A stored exemplar: one sample measurement that carried a trace context.
 #[derive(Clone, Copy)]
 struct StoredExemplar {
@@ -120,7 +144,7 @@ impl Aggregate {
     /// aggregate (counter with `I64`, up-down counter with `U64`, histogram
     /// with `I64`); the event is then dropped.
     #[inline]
-    fn for_event(ty: &MetricType, value: MetricValue, native_histograms: bool) -> Option<Self> {
+    fn for_event(ty: &MetricType, value: MetricValue, layout: HistogramLayout) -> Option<Self> {
         match (ty, value) {
             (MetricType::Counter, MetricValue::F64(_)) => Some(Self::Sum {
                 value: Scalar::Double(0.0),
@@ -148,13 +172,13 @@ impl Aggregate {
                 value: Scalar::Uint(0),
             }),
             (MetricType::Histogram(buckets), MetricValue::F64(_) | MetricValue::U64(_)) => {
-                let aggregate = if native_histograms {
-                    HistogramAgg::Expo(ExpoHistogram::new())
-                } else if let Some(buckets) = buckets.to_owned() {
-                    HistogramAgg::Explicit(ExplicitHistogram::with_buckets(buckets))
-                } else {
-                    // Use implicit default buckets
-                    HistogramAgg::Explicit(ExplicitHistogram::new())
+                let aggregate = match layout {
+                    HistogramLayout::Exponential => HistogramAgg::Expo(ExpoHistogram::new()),
+                    HistogramLayout::Explicit => HistogramAgg::Explicit(
+                        buckets
+                            .to_owned()
+                            .map_or_else(ExplicitHistogram::new, ExplicitHistogram::with_buckets),
+                    ),
                 };
                 Some(Self::Histogram(aggregate))
             }
@@ -276,20 +300,31 @@ struct Series {
 }
 
 impl Series {
-    /// Record one measurement, updating time bounds and, when `capture` is
-    /// set, the exemplar ring. Returns `false` when the measurement does not
+    /// Record one measurement, updating the aggregate and, when `capture` is
+    /// enabled, the exemplar ring. Returns `false` when the measurement does not
     /// apply to the series aggregate (a type mismatch, or a negative delta on
     /// a monotonic counter); the series is left untouched.
     #[inline]
-    fn record(&mut self, event: &MetricEvent, now: u64, capture: bool) -> bool {
+    fn record(&mut self, event: &MetricEvent, now: u64, capture: ExemplarCapture) -> bool {
         if !apply(&mut self.aggregate, &event.ty, event.value) {
             return false;
         }
+        // FIXME: 0 is both "no start time yet" and a clock reading before the
+        // UNIX epoch, so a series first recorded with such a clock takes its
+        // start time from its next record. Give the start time its own type.
         if self.start_time == 0 {
             self.start_time = now;
         }
-        if capture
-            && let Some(ctx) = &event.trace_context
+        match capture {
+            ExemplarCapture::Enabled => self.capture_exemplar(event, now),
+            ExemplarCapture::Disabled => {}
+        }
+        true
+    }
+
+    #[inline]
+    fn capture_exemplar(&mut self, event: &MetricEvent, now: u64) {
+        if let Some(ctx) = &event.trace_context
             && ctx.sampled != Some(false)
             && let (Some(trace_id), Some(span_id)) =
                 (decode_trace_id(&ctx.trace_id), decode_span_id(&ctx.span_id))
@@ -301,7 +336,6 @@ impl Series {
                 value: Scalar::of(event.value),
             });
         }
-        true
     }
 
     /// Export this series as one data point for the OTLP `Metric` grouping,
@@ -536,21 +570,18 @@ pub(crate) struct MetricStore {
 
 struct MetricStoreInner {
     series: DashMap<String, Series, foldhash::fast::RandomState>,
-    /// Whether exemplar samples are captured (`exemplars` config directive).
-    capture_exemplars: bool,
-    /// Whether histogram series use the exponential (native) layout
-    /// (`native_histograms` config directive).
-    native_histograms: bool,
+    exemplar_capture: ExemplarCapture,
+    histogram_layout: HistogramLayout,
 }
 
 impl MetricStore {
     #[inline]
-    fn new(capture_exemplars: bool, native_histograms: bool) -> Self {
+    fn new(exemplar_capture: ExemplarCapture, histogram_layout: HistogramLayout) -> Self {
         Self {
             inner: Arc::new(MetricStoreInner {
                 series: DashMap::default(),
-                capture_exemplars,
-                native_histograms,
+                exemplar_capture,
+                histogram_layout,
             }),
         }
     }
@@ -568,7 +599,7 @@ impl MetricStore {
         tracker: &mut DistinctValueTracker,
     ) {
         let Some(aggregate) =
-            Aggregate::for_event(&event.ty, event.value, self.inner.native_histograms)
+            Aggregate::for_event(&event.ty, event.value, self.inner.histogram_layout)
         else {
             return;
         };
@@ -579,7 +610,7 @@ impl MetricStore {
             dashmap::Entry::Occupied(mut occupied) => {
                 occupied
                     .get_mut()
-                    .record(event, now, self.inner.capture_exemplars);
+                    .record(event, now, self.inner.exemplar_capture);
             }
             dashmap::Entry::Vacant(vacant) => {
                 let mut series = Series {
@@ -588,10 +619,10 @@ impl MetricStore {
                     unit: event.unit.unwrap_or_default().to_string(),
                     attributes,
                     aggregate,
-                    start_time: 0,
+                    start_time: now,
                     exemplar: None,
                 };
-                if series.record(event, now, self.inner.capture_exemplars) {
+                if series.record(event, now, self.inner.exemplar_capture) {
                     vacant.insert(series);
                 }
             }
@@ -846,10 +877,10 @@ impl MetricPipeline {
         cancel: tokio_util::sync::CancellationToken,
         interval: Duration,
         export_timeout: Duration,
-        capture_exemplars: bool,
-        native_histograms: bool,
+        exemplar_capture: ExemplarCapture,
+        histogram_layout: HistogramLayout,
     ) -> Self {
-        let store = MetricStore::new(capture_exemplars, native_histograms);
+        let store = MetricStore::new(exemplar_capture, histogram_layout);
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let reader = MetricReader {
             store: store.clone(),

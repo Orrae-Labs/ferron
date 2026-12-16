@@ -77,14 +77,19 @@ fn spawn_pipeline(
     exporter: Arc<MockExporter>,
     interval: Duration,
 ) -> (MetricPipeline, tokio_util::sync::CancellationToken) {
-    spawn_pipeline_with(exporter, interval, true, true)
+    spawn_pipeline_with(
+        exporter,
+        interval,
+        ExemplarCapture::Enabled,
+        HistogramLayout::Exponential,
+    )
 }
 
 fn spawn_pipeline_with(
     exporter: Arc<MockExporter>,
     interval: Duration,
-    capture_exemplars: bool,
-    native_histograms: bool,
+    exemplar_capture: ExemplarCapture,
+    histogram_layout: HistogramLayout,
 ) -> (MetricPipeline, tokio_util::sync::CancellationToken) {
     let cancel = tokio_util::sync::CancellationToken::new();
     let pipeline = MetricPipeline::spawn_with_config(
@@ -93,8 +98,8 @@ fn spawn_pipeline_with(
         cancel.clone(),
         interval,
         Duration::from_secs(5),
-        capture_exemplars,
-        native_histograms,
+        exemplar_capture,
+        histogram_layout,
     );
     (pipeline, cancel)
 }
@@ -457,8 +462,12 @@ async fn exponential_histogram_accumulates_magnitude_statistics() {
 #[tokio::test]
 async fn explicit_histogram_exports_fixed_buckets() {
     let mock = mock_exporter();
-    let (pipeline, cancel) =
-        spawn_pipeline_with(mock.clone(), Duration::from_secs(3600), true, false);
+    let (pipeline, cancel) = spawn_pipeline_with(
+        mock.clone(),
+        Duration::from_secs(3600),
+        ExemplarCapture::Enabled,
+        HistogramLayout::Explicit,
+    );
 
     let values = [1u64, 60, 0, 5000, 20_000];
     let mut tracker = DistinctValueTracker::new();
@@ -598,8 +607,12 @@ async fn exemplar_ring_overwrites_and_attaches_last_sample() {
 #[tokio::test]
 async fn exemplars_disabled_do_not_attach_samples() {
     let mock = mock_exporter();
-    let (pipeline, cancel) =
-        spawn_pipeline_with(mock.clone(), Duration::from_secs(3600), false, true);
+    let (pipeline, cancel) = spawn_pipeline_with(
+        mock.clone(),
+        Duration::from_secs(3600),
+        ExemplarCapture::Disabled,
+        HistogramLayout::Exponential,
+    );
 
     let mut event = event("hits", MetricType::Counter, MetricValue::U64(2));
     event.trace_context = Some(::ferron_observability::EventTraceContext {

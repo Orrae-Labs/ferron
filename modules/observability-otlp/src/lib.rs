@@ -71,7 +71,7 @@ use crate::convert::{
     CorrelationContext, build_access_log_record, build_log_record, convert_trace_event,
 };
 use crate::pipeline::logs::{LogExporter, LogPipeline};
-use crate::pipeline::metrics::{MetricExporter, MetricPipeline};
+use crate::pipeline::metrics::{ExemplarCapture, HistogramLayout, MetricExporter, MetricPipeline};
 use crate::pipeline::traces::{TraceExporter, TracePipeline};
 use crate::pipeline::{
     BatchConfig, DEFAULT_BATCH_SIZE, DEFAULT_EXPORT_TIMEOUT, DEFAULT_FLUSH_INTERVAL,
@@ -262,8 +262,16 @@ impl MetricPipelineEntry {
                         cancel_token,
                         signal.read_interval.unwrap_or(DEFAULT_READ_INTERVAL),
                         DEFAULT_EXPORT_TIMEOUT,
-                        signal.exemplars.unwrap_or(true),
-                        signal.native_histograms.unwrap_or(true),
+                        if signal.exemplars.unwrap_or(true) {
+                            ExemplarCapture::Enabled
+                        } else {
+                            ExemplarCapture::Disabled
+                        },
+                        if signal.native_histograms.unwrap_or(true) {
+                            HistogramLayout::Exponential
+                        } else {
+                            HistogramLayout::Explicit
+                        },
                     ))
                 }
                 Err(err) => {
