@@ -552,6 +552,8 @@ fn rewrite_for_backend(
     parts.headers.remove("proxy-authorization");
     parts.headers.remove("proxy-authenticate");
 
+    // FIXME: this replaces the `Connection: upgrade` kept above, so an upgrade request is always
+    // forwarded with `Connection: close`.
     parts
         .headers
         .insert(header::CONNECTION, http::HeaderValue::from_static("close"));
@@ -1004,4 +1006,73 @@ fn emit_forward_proxy_metric_to_events(
         description: Some("Number of forward proxy requests by mode and outcome."),
         trace_context,
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::UpstreamHttpVersion;
+
+    #[test]
+    fn host_port_splits_names_and_ip_literals() {
+        assert_eq!(
+            parse_host_port("example.com:8443", 443),
+            ("example.com".to_string(), 8443)
+        );
+        assert_eq!(
+            parse_host_port("example.com", 443),
+            ("example.com".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("192.0.2.1:80", 443),
+            ("192.0.2.1".to_string(), 80)
+        );
+        assert_eq!(
+            parse_host_port("[::1]:8080", 443),
+            ("::1".to_string(), 8080)
+        );
+        assert_eq!(parse_host_port("[::1]", 443), ("::1".to_string(), 443));
+    }
+
+    fn absolute_form_parts(headers: &[(&str, &str)]) -> http::request::Parts {
+        let mut builder = Request::builder().uri("http://example.com:8080/path/a?query=1");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(()).unwrap().into_parts().0
+    }
+
+    #[test]
+    fn backend_request_uses_origin_form_and_configured_version() {
+        let config = ForwardProxyConfig {
+            http_version: UpstreamHttpVersion::Http10,
+            ..ForwardProxyConfig::default()
+        };
+        let mut parts = absolute_form_parts(&[("host", "example.com:8080")]);
+        rewrite_for_backend(&mut parts, &config).unwrap();
+        assert_eq!(parts.uri, "/path/a?query=1");
+        assert_eq!(parts.version, http::Version::HTTP_10);
+        assert_eq!(parts.headers[header::HOST], "example.com:8080");
+    }
+
+    #[test]
+    fn backend_request_drops_hop_by_hop_headers() {
+        // Requirement: RFC 7230 section 6.1 hop-by-hop headers and the proxy credentials are not
+        // forwarded, and the backend connection is closed after one request.
+        let mut parts = absolute_form_parts(&[
+            ("connection", "keep-alive"),
+            ("keep-alive", "timeout=5"),
+            ("transfer-encoding", "chunked"),
+            ("te", "trailers"),
+            ("trailer", "x-checksum"),
+            ("proxy-authorization", "Basic dXNlcjpwYXNz"),
+            ("proxy-authenticate", "Basic"),
+            ("accept", "text/html"),
+        ]);
+        rewrite_for_backend(&mut parts, &ForwardProxyConfig::default()).unwrap();
+        assert_eq!(parts.version, http::Version::HTTP_11);
+        let names: Vec<&str> = parts.headers.keys().map(http::HeaderName::as_str).collect();
+        assert_eq!(names, ["accept", "connection"]);
+        assert_eq!(parts.headers[header::CONNECTION], "close");
+    }
 }

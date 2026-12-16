@@ -355,4 +355,121 @@ mod tests {
         let public: IpAddr = "8.8.8.8".parse().unwrap();
         assert!(!ip_denied(&denied, public));
     }
+
+    fn string(value: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::String(value.to_string(), None)
+    }
+
+    fn number(value: i64) -> ServerConfigurationValue {
+        ServerConfigurationValue::Number(value, None)
+    }
+
+    fn block(directives: Vec<(&str, Vec<ServerConfigurationValue>)>) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, args)| {
+                        (
+                            name.to_string(),
+                            vec![ferron_core::config::ServerConfigurationDirectiveEntry {
+                                args,
+                                children: None,
+                                span: None,
+                            }],
+                        )
+                    })
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    #[test]
+    fn domain_patterns_parse_documented_forms() {
+        // Requirement: `*` allows every domain and `*.parent` allows the subdomains of `parent`.
+        assert_eq!(DomainPattern::from("*"), DomainPattern::Any);
+        assert_eq!(
+            DomainPattern::from("*.example.com"),
+            DomainPattern::Subdomain("example.com".to_string())
+        );
+        assert_eq!(
+            DomainPattern::from("example.com"),
+            DomainPattern::Exact("example.com".to_string())
+        );
+        assert!(DomainPattern::from("*").matches("any.host"));
+        assert!(DomainPattern::from("*.example.com").matches("a.b.example.com"));
+        assert!(!DomainPattern::from("*.example.com").matches("example.com"));
+        assert!(!DomainPattern::from("example.com").matches("api.example.com"));
+    }
+
+    #[test]
+    fn empty_block_uses_documented_defaults() {
+        let config = parse_forward_proxy_block(&block(vec![])).unwrap();
+        assert_eq!(config.allow_domains, Vec::<DomainPattern>::new());
+        assert_eq!(config.allow_ports, [80, 443]);
+        assert_eq!(config.deny_ips, DEFAULT_DENIED_IPS);
+        assert!(config.connect_method);
+        assert_eq!(config.http_version, UpstreamHttpVersion::Http11);
+    }
+
+    #[test]
+    fn directives_set_their_fields() {
+        let config = parse_forward_proxy_block(&block(vec![
+            (
+                "allow_domains",
+                vec![string("example.com"), string("*.example.org")],
+            ),
+            ("allow_ports", vec![number(8080)]),
+            (
+                "connect_method",
+                vec![ServerConfigurationValue::Boolean(false, None)],
+            ),
+            ("http_version", vec![string("1.0")]),
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.allow_domains,
+            [
+                DomainPattern::Exact("example.com".to_string()),
+                DomainPattern::Subdomain("example.org".to_string()),
+            ]
+        );
+        assert_eq!(config.allow_ports, [8080]);
+        assert!(!config.connect_method);
+        assert_eq!(config.http_version, UpstreamHttpVersion::Http10);
+        assert_eq!(
+            http::Version::from(config.http_version),
+            http::Version::HTTP_10
+        );
+    }
+
+    #[test]
+    fn deny_ips_replaces_the_default_list() {
+        // Requirement: a configured `deny_ips` overrides the built-in list; a bare IP denies that
+        // one address, and an IPv4-mapped IPv6 address denies the IPv4 address.
+        let config = parse_forward_proxy_block(&block(vec![(
+            "deny_ips",
+            vec![string("10.0.0.0/8"), string("::ffff:127.0.0.1")],
+        )]))
+        .unwrap();
+        let expected: Vec<IpNet> = vec![
+            "10.0.0.0/8".parse().unwrap(),
+            "127.0.0.1/32".parse().unwrap(),
+        ];
+        assert_eq!(config.deny_ips, expected);
+    }
+
+    #[test]
+    fn unknown_http_version_is_an_error() {
+        let Err(error) =
+            parse_forward_proxy_block(&block(vec![("http_version", vec![string("2")])]))
+        else {
+            panic!("http_version 2 must be rejected");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Invalid `http_version`: 2. Expected 1.0 or 1.1"
+        );
+    }
 }
