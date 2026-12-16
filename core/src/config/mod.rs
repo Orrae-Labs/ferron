@@ -309,7 +309,8 @@ impl ServerConfigurationValue {
     /// Get this value as a string with variable interpolation applied.
     ///
     /// Supports two types of variables:
-    /// - `env.NAME` - Resolved from environment variables
+    /// - `env.NAME` - Resolved by [`Variables::resolve_env`] (the process
+    ///   environment by default)
     /// - `NAME` - Resolved from the provided variables map
     ///
     /// Unresolved variables are left as `{{NAME}}` in the output.
@@ -323,8 +324,7 @@ impl ServerConfigurationValue {
                         ServerConfigurationInterpolatedStringPart::String(s) => result.push_str(s),
                         ServerConfigurationInterpolatedStringPart::Variable(var) => {
                             if let Some(env_var) = var.strip_prefix("env.") {
-                                let env_var_name = &env_var;
-                                if let Ok(env_value) = std::env::var(env_var_name) {
+                                if let Some(env_value) = variables.resolve_env(env_var) {
                                     result.push_str(&env_value);
                                 } else {
                                     push_unresolved_variable(&mut result, var);
@@ -510,6 +510,13 @@ pub enum ServerConfigurationMatcherOperator {
 pub trait Variables {
     /// Resolve a variable by name, returning its string value if found.
     fn resolve(&self, name: &str) -> Option<String>;
+
+    /// Resolve `{{env.NAME}}`; `name` is `NAME`. The default reads the
+    /// process environment and treats a variable that is unset or not
+    /// valid Unicode as unresolved.
+    fn resolve_env(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
 }
 
 impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
@@ -517,5 +524,45 @@ impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
     #[inline]
     fn resolve(&self, name: &str) -> Option<String> {
         self.get(name).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables};
+
+    struct FixedVariables;
+
+    impl Variables for FixedVariables {
+        fn resolve(&self, name: &str) -> Option<String> {
+            (name == "host").then(|| "example.com".to_string())
+        }
+
+        fn resolve_env(&self, name: &str) -> Option<String> {
+            (name == "PORT").then(|| "8080".to_string())
+        }
+    }
+
+    // Requirement: `{{env.NAME}}` resolves through the caller's variables,
+    // other names through `resolve`, and an unresolved name stays as written.
+    #[test]
+    fn interpolation_resolves_env_through_the_caller() {
+        let value = ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::Variable("host".to_string()),
+                ServerConfigurationInterpolatedStringPart::String(":".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("env.PORT".to_string()),
+                ServerConfigurationInterpolatedStringPart::String("/".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("env.MISSING".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("missing".to_string()),
+            ],
+            None,
+        );
+        assert_eq!(
+            value
+                .as_string_with_interpolations(&FixedVariables)
+                .as_deref(),
+            Some("example.com:8080/{{env.MISSING}}{{missing}}")
+        );
     }
 }
