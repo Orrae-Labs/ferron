@@ -877,12 +877,7 @@ fn record_successful_load(
         reload_metrics.active_generation = reload_metrics.active_generation.saturating_add(1);
     }
 
-    *metrics.config_hash.write() = metadata.config_hash;
-    *metrics.config_mtime.write() = metadata.config_mtime;
-    *metrics.config_drift_metadata.write() = Some(ferron_core::admin::ConfigurationDriftMetadata {
-        config_files: metadata.config_files,
-        config_mtime: metadata.config_mtime,
-    });
+    metrics.set_loaded_configuration(metadata);
     metrics
         .config_drift
         .store(false, std::sync::atomic::Ordering::Relaxed);

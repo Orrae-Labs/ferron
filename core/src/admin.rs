@@ -9,13 +9,12 @@
 //! All fields use lock-free atomics or [`parking_lot::RwLock`] for safe
 //! concurrent access from multiple threads.
 
-use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, LazyLock};
 use std::time::{Instant, SystemTime};
 
-/// Default mtime used before any configuration has been loaded.
-const DEFAULT_MTIME: SystemTime = SystemTime::UNIX_EPOCH;
+use crate::config::adapter::ConfigurationMetadata;
 
 /// Metrics for the configuration reload process.
 #[non_exhaustive]
@@ -137,28 +136,13 @@ pub struct AdminMetrics {
     pub reload_metrics: parking_lot::RwLock<ReloadMetrics>,
     /// Metrics related to runtime (thread count, `io_uring` status).
     pub runtime_metrics: parking_lot::RwLock<RuntimeMetrics>,
-    /// Content hash of the loaded configuration (xxh3 hex).
-    pub config_hash: parking_lot::RwLock<String>,
-    /// Last modification time of the configuration source.
-    pub config_mtime: parking_lot::RwLock<SystemTime>,
+    /// The last successfully loaded configuration, written once per load.
+    /// `None` until the first load.
+    loaded_configuration: parking_lot::RwLock<Option<Arc<ConfigurationMetadata>>>,
     /// Whether configuration drift is currently detected.
     pub config_drift: AtomicBool,
     /// Whether configuration drift hints are enabled.
     pub config_drift_hints_enabled: AtomicBool,
-    /// Configuration metadata for drift detection (files + mtime from last load).
-    pub config_drift_metadata: parking_lot::RwLock<Option<ConfigurationDriftMetadata>>,
-}
-
-/// Metadata used for configuration drift detection.
-///
-/// Stored after each successful configuration load. The server compares
-/// current file mtimes against [`config_mtime`](Self::config_mtime) to
-/// detect whether configuration files have changed.
-pub struct ConfigurationDriftMetadata {
-    /// Files that were loaded in the last successful configuration load.
-    pub config_files: Vec<std::path::PathBuf>,
-    /// Last modification time recorded at the last successful load.
-    pub config_mtime: SystemTime,
 }
 
 impl AdminMetrics {
@@ -175,12 +159,24 @@ impl AdminMetrics {
             observability_event_queue_len: AtomicU64::new(0),
             reload_metrics: parking_lot::RwLock::new(ReloadMetrics::default()),
             runtime_metrics: parking_lot::RwLock::new(RuntimeMetrics::default()),
-            config_hash: parking_lot::RwLock::new(String::new()),
-            config_mtime: parking_lot::RwLock::new(DEFAULT_MTIME),
+            loaded_configuration: parking_lot::RwLock::new(None),
             config_drift: AtomicBool::new(false),
             config_drift_hints_enabled: AtomicBool::new(false),
-            config_drift_metadata: parking_lot::RwLock::new(None),
         }
+    }
+
+    /// The last successfully loaded configuration, or `None` before the
+    /// first load.
+    #[inline]
+    #[must_use]
+    pub fn loaded_configuration(&self) -> Option<Arc<ConfigurationMetadata>> {
+        self.loaded_configuration.read().clone()
+    }
+
+    /// Replace the loaded configuration's hash, mtime and files in one write.
+    #[inline]
+    pub fn set_loaded_configuration(&self, metadata: ConfigurationMetadata) {
+        *self.loaded_configuration.write() = Some(Arc::new(metadata));
     }
 }
 
@@ -199,7 +195,7 @@ pub static ADMIN_METRICS: LazyLock<AdminMetrics> = LazyLock::new(AdminMetrics::n
 /// Re-stats all files in the metadata and compares their modification times
 /// against the recorded mtime. Returns `true` if any file has changed.
 #[must_use]
-pub fn check_config_drift(metadata: &ConfigurationDriftMetadata) -> bool {
+pub fn check_config_drift(metadata: &ConfigurationMetadata) -> bool {
     let mut latest_mtime = std::time::UNIX_EPOCH;
     for file_path in &metadata.config_files {
         if let Ok(m) = std::fs::metadata(file_path)

@@ -175,11 +175,12 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
 
 fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
     {
-        let mtime_epoch = metrics
-            .config_mtime
-            .read()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
+        let mtime_epoch = metrics.loaded_configuration().map_or(0.0, |loaded| {
+            loaded
+                .config_mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64())
+        });
 
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.config_mtime",
@@ -218,12 +219,10 @@ fn emit_drift_check(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
         return;
     }
 
-    let drift_metadata = metrics.config_drift_metadata.read();
-    let Some(metadata) = drift_metadata.as_ref() else {
+    let Some(loaded_configuration) = metrics.loaded_configuration() else {
         return;
     };
-    let is_drift = check_config_drift(metadata);
-    drop(drift_metadata);
+    let is_drift = check_config_drift(&loaded_configuration);
 
     let was_drift = metrics
         .config_drift

@@ -29,11 +29,15 @@ pub(super) struct StatusResponse {
 impl StatusResponse {
     /// Build from the global `ADMIN_METRICS`.
     pub(super) fn from_global() -> Self {
-        let config_mtime = *ADMIN_METRICS.config_mtime.read();
-        let mtime_epoch = config_mtime
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let config_hash = ADMIN_METRICS.config_hash.read().clone();
+        let loaded_configuration = ADMIN_METRICS.loaded_configuration();
+        let mtime_epoch = loaded_configuration.as_ref().map_or(0, |loaded| {
+            loaded
+                .config_mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        });
+        let config_hash =
+            loaded_configuration.map_or_else(String::new, |loaded| loaded.config_hash.clone());
 
         Self {
             uptime_sec: ADMIN_METRICS.start_time.elapsed().as_secs(),
