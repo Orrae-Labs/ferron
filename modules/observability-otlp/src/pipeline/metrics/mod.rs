@@ -88,7 +88,6 @@ impl Scalar {
             MetricValue::F64(v) => Self::Double(v),
             MetricValue::I64(v) => Self::Int(v),
             MetricValue::U64(v) => Self::Uint(v),
-            _ => Self::Int(0),
         }
     }
 }

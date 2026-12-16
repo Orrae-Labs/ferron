@@ -462,8 +462,7 @@ impl MetricUpdate {
                 Some(Self::Observe(u64_to_f64(sample)))
             }
             (MetricType::Counter | MetricType::Histogram(_), MetricValue::I64(_))
-            | (MetricType::UpDownCounter, MetricValue::U64(_))
-            | (_, _) => None,
+            | (MetricType::UpDownCounter, MetricValue::U64(_)) => None,
         }
     }
 }

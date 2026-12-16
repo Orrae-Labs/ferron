@@ -103,7 +103,6 @@ fn format_value(value: MetricValue, signed_delta: bool) -> Option<String> {
                 v.to_string()
             }
         }
-        _ => return None,
     };
     Some(rendered)
 }
@@ -231,7 +230,7 @@ fn format_metric_datagram(
 
     let scaled = match event.value {
         MetricValue::F64(v) => MetricValue::F64(v * scale),
-        other @ (MetricValue::U64(_) | MetricValue::I64(_) | _) => other,
+        other @ (MetricValue::U64(_) | MetricValue::I64(_)) => other,
     };
 
     let value = format_value(scaled, signed_delta)?;

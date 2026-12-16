@@ -124,7 +124,6 @@ pub enum MetricType {
 
 /// A metric value.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
 pub enum MetricValue {
     /// Floating-point value.
     F64(f64),
