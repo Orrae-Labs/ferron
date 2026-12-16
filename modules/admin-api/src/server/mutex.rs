@@ -1,23 +1,13 @@
-static LISTENER_MUTEX: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static LISTENER_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[derive(Clone)]
 pub(super) struct ListenerMutexGuard {
-    _permit: std::sync::Arc<tokio::sync::SemaphorePermit<'static>>,
+    _guard: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl ListenerMutexGuard {
-    #[expect(
-        clippy::expect_used,
-        reason = "`acquire` errors only on a closed semaphore; `LISTENER_MUTEX` is private to this module and nothing calls `close` on it"
-    )]
     pub(super) async fn acquire() -> Self {
         Self {
-            _permit: std::sync::Arc::new(
-                LISTENER_MUTEX
-                    .acquire()
-                    .await
-                    .expect("listener mutex acquire failed"),
-            ),
+            _guard: LISTENER_MUTEX.lock().await,
         }
     }
 }
