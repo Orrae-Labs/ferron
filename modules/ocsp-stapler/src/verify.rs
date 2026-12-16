@@ -36,8 +36,6 @@ fn verify_ocsp_signature(
     // via `rasn::der::encode` is not byte-identical to the original (e.g. an empty
     // `singleExtensions [1] SEQUENCE OF` with 0 elements is omitted on re-encode,
     // 4 bytes shorter) and causes ECDSA verification to fail.
-    //
-    // So basically, rasn's re-encoding quirks!
     verify_signature(
         &basic_response.signature,
         &basic_response.signature_algorithm,
@@ -183,7 +181,6 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
     if let Some(ref certs) = basic_response.certs {
         for cert in certs {
             let Ok(raw_tbs) = rasn::der::encode(&cert.tbs_certificate) else {
-                // Invalid certificate?
                 continue;
             };
             if verify_signature(
@@ -199,7 +196,6 @@ pub(crate) fn verify_ocsp_signature_with_certs_field(
             }
 
             let Some(extensions) = &cert.tbs_certificate.extensions else {
-                // No extensions, no EKU, no OCSP...
                 continue;
             };
 

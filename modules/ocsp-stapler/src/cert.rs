@@ -5,7 +5,11 @@ use rasn::prelude::*;
 use rasn_pkix::{Certificate, SubjectAltName};
 use rustls_pki_types::CertificateDer;
 
-/// Human-readable identifier for a certificate chain, used in logs and metrics.
+/// A common name in the first RDN of the leaf's subject, else `<SPKI xxxxxxxx>`
+/// from the first 4 bytes of the SHA-256 hash of its public key, else
+/// `<unknown>`.
+// FIXME: subjects usually put the CN in the last RDN (C=.., O=.., CN=..), so
+// such a leaf is named by its SPKI hash although it has a common name.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"

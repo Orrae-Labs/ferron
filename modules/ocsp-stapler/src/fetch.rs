@@ -18,7 +18,6 @@ use rasn_ocsp::{
 use rasn_pkix::AlgorithmIdentifier;
 use rustls_pki_types::CertificateDer;
 
-/// Convenience alias for the configured HTTPS client used for OCSP requests.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -40,7 +39,6 @@ pub(crate) fn build_https_connector() -> Result<
     let mut root_store = rustls::RootCertStore::empty();
     let mut found_any = false;
 
-    // Try native certs first
     match rustls_native_certs::load_native_certs() {
         cert_result if !cert_result.errors.is_empty() => {
             ferron_core::log_warn!(
@@ -65,7 +63,6 @@ pub(crate) fn build_https_connector() -> Result<
         }
     }
 
-    // Always add webpki-roots as fallback
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
     if !found_any {
@@ -143,8 +140,8 @@ pub(crate) async fn fetch_ocsp_response(
 ) -> anyhow::Result<Option<(Vec<u8>, SystemTime, Option<rasn_ocsp::CertStatus>)>> {
     #[cfg(not(feature = "fips"))]
     {
-        // Try SHA-1 first
-        // Had to be SHA-1, because of older Firefox versions, and Android 16+?
+        // RFC 5019 section 2.1.1 requires lightweight OCSP clients to use SHA-1
+        // for the CertID hashes, so SHA-1 is tried first.
         let response = fetch_ocsp_response_inner(client, chain, false).await;
 
         // If SHA-1 succeeded (or failed unrecoverably), return immediately
@@ -159,7 +156,6 @@ pub(crate) async fn fetch_ocsp_response(
         }
     }
 
-    // Fallback to SHA-256
     fetch_ocsp_response_inner(client, chain, true).await
 }
 
@@ -288,7 +284,6 @@ fn create_ocsp_request(
     issuer: &rasn_pkix::Certificate,
     use_sha256: bool,
 ) -> anyhow::Result<Vec<u8>> {
-    // Hash issuer subject DN
     let mut issuer_name_ctx = hash_context(use_sha256);
     issuer_name_ctx.update(&rasn::der::encode(&issuer.tbs_certificate.subject)?);
     let issuer_name_hash = issuer_name_ctx.finish().as_ref().to_vec();
@@ -303,7 +298,6 @@ fn create_ocsp_request(
     issuer_key_ctx.update(pub_key_bytes);
     let issuer_key_hash = issuer_key_ctx.finish().as_ref().to_vec();
 
-    // Serial number
     let serial_int = leaf.tbs_certificate.serial_number.clone();
 
     let cert_id = CertId {

@@ -33,6 +33,8 @@ type OcspHostMap = Arc<RwLock<HashMap<Vec<u8>, String>>>;
 /// Logging target used by all events emitted from this module.
 const LOG_TARGET: &str = "ferron-ocsp-stapler";
 
+const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Resolve the metric label for a cert key, falling back to a global scope.
 fn host_for_key(host_map: &OcspHostMap, key: &[u8]) -> String {
     host_map
@@ -54,9 +56,7 @@ pub(crate) async fn background_ocsp_task(
     event_sink: Option<Arc<CompositeEventSink>>,
 ) {
     let event_sink = event_sink.as_ref();
-    // Track next-update times per cert
     let mut next_updates: HashMap<Vec<u8>, SystemTime> = HashMap::new();
-    // Track known cert chains
     let mut known_certs: HashMap<Vec<u8>, Vec<CertificateDer<'static>>> = HashMap::new();
 
     // The connector depends only on the build and the system roots, so a
@@ -81,14 +81,12 @@ pub(crate) async fn background_ocsp_task(
     let client: OcspHttpClient =
         Client::builder(TokioExecutor::new()).build::<_, Full<Bytes>>(https_connector);
 
-    let sleep_duration = Duration::from_secs(60); // default check interval
-
     loop {
         let received_certified_key = tokio::select! {
             () = cancel_token.cancelled() => {
                 return;
             }
-            () = tokio::time::sleep(sleep_duration) => None,
+            () = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => None,
             res = receiver.recv() => match res {
                 Some(chain) => Some(chain),
                 None => return, // channel closed
@@ -294,7 +292,6 @@ fn report_fetch_error(
     emit_fetch_duration(event_sink, duration, host);
 }
 
-/// Records one OCSP fetch attempt with its outcome.
 fn emit_fetch_count(
     event_sink: Option<&Arc<CompositeEventSink>>,
     status: &'static str,
@@ -325,7 +322,6 @@ fn emit_fetch_count(
     );
 }
 
-/// Records how long an OCSP fetch took.
 fn emit_fetch_duration(event_sink: Option<&Arc<CompositeEventSink>>, duration: f64, host: String) {
     emit_metric(
         event_sink,
@@ -338,16 +334,15 @@ fn emit_fetch_duration(event_sink: Option<&Arc<CompositeEventSink>>, duration: f
     );
 }
 
-/// Records the number of tracked certificates and how many have a stapled response.
 fn emit_cache_gauges(
     event_sink: Option<&Arc<CompositeEventSink>>,
-    known_count: usize,
+    tracked_cert_count: usize,
     stapled_count: usize,
 ) {
     emit_metric(
         event_sink,
         "ferron.ocsp.cached_certificates",
-        MetricValue::U64(u64::try_from(known_count).unwrap_or(u64::MAX)),
+        MetricValue::U64(u64::try_from(tracked_cert_count).unwrap_or(u64::MAX)),
         MetricType::Gauge,
         Some("{certificate}"),
         Some("Number of certificates in OCSP cache"),

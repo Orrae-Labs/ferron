@@ -3,10 +3,10 @@
 use anyhow::{Result, anyhow};
 use rasn::types::ObjectIdentifier;
 
-/// Hash the given data using the specified hash algorithm OID.
+/// # Errors
 ///
-/// This is used for computing the issuer name and key hashes in OCSP requests
-/// and responses.
+/// Fails when `oid` is not SHA-1, SHA-256, SHA-384 or SHA-512. With the
+/// `fips` feature, SHA-1 is unsupported too.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
