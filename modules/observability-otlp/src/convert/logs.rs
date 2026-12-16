@@ -42,10 +42,10 @@ pub(crate) fn build_log_record(
     };
 
     let (severity_number, severity_text) = match event.level {
-        LogLevel::Error => (SeverityNumber::Error as i32, "ERROR"),
-        LogLevel::Warn => (SeverityNumber::Warn as i32, "WARN"),
-        LogLevel::Info => (SeverityNumber::Info as i32, "INFO"),
-        LogLevel::Debug => (SeverityNumber::Debug as i32, "DEBUG"),
+        LogLevel::Error => (i32::from(SeverityNumber::Error), "ERROR"),
+        LogLevel::Warn => (i32::from(SeverityNumber::Warn), "WARN"),
+        LogLevel::Info => (i32::from(SeverityNumber::Info), "INFO"),
+        LogLevel::Debug => (i32::from(SeverityNumber::Debug), "DEBUG"),
     };
 
     // A log record only carries a trace context when both IDs decode.

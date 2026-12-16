@@ -492,14 +492,14 @@ impl MetricGroup {
                 points: data_points,
             } => crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Sum(Sum {
                 data_points,
-                aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
                 is_monotonic: monotonic,
             }),
             GroupPoints::Exponential(data_points) => {
                 crate::proto::opentelemetry::proto::metrics::v1::metric::Data::ExponentialHistogram(
                     ExponentialHistogram {
                         data_points,
-                        aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                        aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
                     },
                 )
             }
@@ -507,7 +507,7 @@ impl MetricGroup {
                 crate::proto::opentelemetry::proto::metrics::v1::metric::Data::Histogram(
                     Histogram {
                         data_points,
-                        aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                        aggregation_temporality: i32::from(AggregationTemporality::Cumulative),
                     },
                 )
             }

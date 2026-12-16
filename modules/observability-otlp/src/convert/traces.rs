@@ -157,10 +157,13 @@ fn start_span(
         }
     }
 
+    // FIXME: the span kind is inferred from a name that http-server hard-codes
+    // at its emit sites; renaming that span silently turns server spans into
+    // internal spans. `TraceEvent::StartSpan` should carry the kind.
     let kind = if name == "ferron.request" {
-        span::SpanKind::Server as i32
+        i32::from(span::SpanKind::Server)
     } else {
-        span::SpanKind::Internal as i32
+        i32::from(span::SpanKind::Internal)
     };
 
     let span_links: Vec<span::Link> = links.iter().filter_map(build_link).collect();
@@ -195,7 +198,7 @@ fn start_span(
         .map(|mut evicted| {
             evicted.status = Some(Status {
                 message: "Span evicted to prevent unbound memory growth".to_string(),
-                code: status::StatusCode::Error as i32,
+                code: i32::from(status::StatusCode::Error),
             });
             evicted.end_time_unix_nano = nanos(now);
             evicted
@@ -221,7 +224,7 @@ fn end_span(
     if let Some(error_desc) = error {
         span.status = Some(Status {
             message: error_desc.to_owned(),
-            code: status::StatusCode::Error as i32,
+            code: i32::from(status::StatusCode::Error),
         });
     }
     span.end_time_unix_nano = nanos(now).max(span.start_time_unix_nano);

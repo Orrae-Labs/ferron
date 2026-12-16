@@ -163,7 +163,7 @@ fn start_span_stores_span_with_attributes() {
 
     let span = correlation.get_span("test.span").expect("span stored");
     assert_eq!(span.name, "test.span");
-    assert_eq!(span.kind, span::SpanKind::Internal as i32);
+    assert_eq!(span.kind, i32::from(span::SpanKind::Internal));
     assert_eq!(span.trace_id.len(), 16);
     assert_eq!(span.span_id.len(), 8);
     assert_eq!(span.parent_span_id, [] as [u8; 0]);
@@ -210,7 +210,7 @@ fn start_span_ferron_request_uses_server_kind() {
     convert_trace_event(&event, &mut correlation, &[], None, now());
 
     let span = correlation.get_span("ferron.request").unwrap();
-    assert_eq!(span.kind, span::SpanKind::Server as i32);
+    assert_eq!(span.kind, i32::from(span::SpanKind::Server));
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn end_span_merges_attributes_and_error() {
     assert_eq!(span.start_time_unix_nano, nanos(now()));
     assert_eq!(span.end_time_unix_nano, nanos(later()));
     let status = span.status.as_ref().expect("error status set");
-    assert_eq!(status.code, status::StatusCode::Error as i32);
+    assert_eq!(status.code, i32::from(status::StatusCode::Error));
     assert_eq!(status.message, "test error");
     assert_eq!(
         int_value(find_attr(&span.attributes, "http.response.status_code").unwrap()).unwrap(),
@@ -645,7 +645,7 @@ fn correlation_context_evicts_oldest_span() {
     assert_eq!(evicted.name, "test.span");
     assert_eq!(
         evicted.status.as_ref().unwrap().code,
-        status::StatusCode::Error as i32
+        i32::from(status::StatusCode::Error)
     );
     assert_eq!(evicted.end_time_unix_nano, nanos(now()));
 }
@@ -726,10 +726,10 @@ fn build_log_record_modern_uses_summary_and_typed_attributes() {
 #[test]
 fn build_log_record_maps_severity() {
     let levels = [
-        (LogLevel::Error, SeverityNumber::Error as i32, "ERROR"),
-        (LogLevel::Warn, SeverityNumber::Warn as i32, "WARN"),
-        (LogLevel::Info, SeverityNumber::Info as i32, "INFO"),
-        (LogLevel::Debug, SeverityNumber::Debug as i32, "DEBUG"),
+        (LogLevel::Error, i32::from(SeverityNumber::Error), "ERROR"),
+        (LogLevel::Warn, i32::from(SeverityNumber::Warn), "WARN"),
+        (LogLevel::Info, i32::from(SeverityNumber::Info), "INFO"),
+        (LogLevel::Debug, i32::from(SeverityNumber::Debug), "DEBUG"),
     ];
     for (level, number, text) in levels {
         let event = LogEvent {

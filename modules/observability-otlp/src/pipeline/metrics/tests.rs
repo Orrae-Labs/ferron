@@ -137,7 +137,7 @@ async fn sums_and_gauges_export_cumulative_points() {
     assert!(sum.is_monotonic);
     assert_eq!(
         sum.aggregation_temporality,
-        AggregationTemporality::Cumulative as i32
+        i32::from(AggregationTemporality::Cumulative)
     );
     assert_eq!(
         sum.data_points[0].value,
@@ -285,7 +285,7 @@ async fn exponential_histogram_accumulates_magnitude_statistics() {
     };
     assert_eq!(
         data.aggregation_temporality,
-        AggregationTemporality::Cumulative as i32
+        i32::from(AggregationTemporality::Cumulative)
     );
     let point = &data.data_points[0];
     assert_eq!(point.count, 8);
@@ -360,7 +360,7 @@ async fn explicit_histogram_exports_fixed_buckets() {
     };
     assert_eq!(
         data.aggregation_temporality,
-        AggregationTemporality::Cumulative as i32
+        i32::from(AggregationTemporality::Cumulative)
     );
     let point = &data.data_points[0];
     assert_eq!(point.count, 5);

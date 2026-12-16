@@ -117,7 +117,7 @@ mod tests {
             span_id: hex_bytes("EEE19B7EC3C1B174"),
             parent_span_id: hex_bytes("EEE19B7EC3C1B173"),
             name: "I'm a server span".to_string(),
-            kind: span::SpanKind::Server as i32,
+            kind: i32::from(span::SpanKind::Server),
             start_time_unix_nano: 1_544_712_660_000_000_000,
             end_time_unix_nano: 1_544_712_661_000_000_000,
             ..Default::default()
@@ -198,9 +198,9 @@ mod tests {
             trace_id: hex_bytes("5B8EFFF798038103D269B633813FC60C"),
             span_id: hex_bytes("EEE19B7EC3C1B174"),
             name: "round trip".to_string(),
-            kind: span::SpanKind::Internal as i32,
+            kind: i32::from(span::SpanKind::Internal),
             status: Some(Status {
-                code: status::StatusCode::Error as i32,
+                code: i32::from(status::StatusCode::Error),
                 message: "boom".to_string(),
             }),
             attributes: vec![KeyValue {
@@ -262,7 +262,7 @@ mod tests {
                         span_id: hex_bytes("EEE19B7EC3C1B174"),
                         parent_span_id: hex_bytes("EEE19B7EC3C1B173"),
                         name: "I'm a server span".to_string(),
-                        kind: span::SpanKind::Server as i32,
+                        kind: i32::from(span::SpanKind::Server),
                         start_time_unix_nano: 1_544_712_660_000_000_000,
                         end_time_unix_nano: 1_544_712_661_000_000_000,
                         attributes: vec![KeyValue {
