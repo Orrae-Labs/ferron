@@ -216,9 +216,8 @@ impl HyperOtelClient {
             .map_err(|_| ClientError::Transport("OTLP request timed out".into()))?
             .map_err(|err| ClientError::Transport(err.to_string()))?;
 
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let limited = http_body_util::Limited::new(resp.into_body(), max_response_size);
+        let (parts, body) = resp.into_parts();
+        let limited = http_body_util::Limited::new(body, max_response_size);
         let body_bytes: Bytes = http_body_util::BodyExt::collect(limited)
             .await
             .map_err(|err| {
@@ -233,15 +232,7 @@ impl HyperOtelClient {
             })?
             .to_bytes();
 
-        let mut response = http::Response::builder().status(status);
-
-        for (key, value) in &headers {
-            response = response.header(key.as_str(), value.clone());
-        }
-
-        response
-            .body(body_bytes)
-            .map_err(|err| ClientError::Transport(err.to_string()))
+        Ok(Response::from_parts(parts, body_bytes))
     }
 }
 
