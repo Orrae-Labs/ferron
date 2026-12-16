@@ -1,26 +1,25 @@
 //! Metric pipeline: per-series accumulation and periodic export.
 //!
 //! The [`MetricStore`] accumulates `MetricEvent`s into per-series aggregators
-//! keyed by `(metric name, attributes)`, mirroring the SDK instrument +
-//! attribute-set deduplication it replaces. A `MetricReader` background
-//! task collects all series on a fixed interval (30 s, matching the SDK
-//! `PeriodicReader`) and exports them as one `ExportMetricsServiceRequest`.
+//! keyed by `(metric name, attributes)`. A `MetricReader` background task
+//! collects all series once per read interval (the `read_interval`
+//! directive, 30 s by default) and exports them as one
+//! `ExportMetricsServiceRequest`.
 //!
-//! Aggregators (parity with the SDK configuration in
-//! `providers/cache.rs#build_metrics_provider`):
+//! Aggregators:
 //!
 //! - counters: monotonic running sum, cumulative from the first observation.
 //! - up-down counters: non-monotonic running sum (i64/f64).
 //! - gauges: the last recorded value.
-//! - histograms: Base2 exponential buckets (`max_scale 20`, `max_size 160`),
-//!   because the SDK view always forced that aggregation. Explicit-boundary
-//!   histograms follow the `native_histograms false` directive; the binning
-//!   math lives in the [`bin`] module, proven by property tests.
+//! - histograms: Base2 exponential buckets (`max_scale 20`, `max_size 160`)
+//!   by default, or explicit-boundary buckets with the
+//!   `native_histograms false` directive. The exponential binning math lives
+//!   in the [`bin`] module, proven by property tests.
 //!
 //! Exemplars: a ring buffer of capacity 1 per series keeps the last
-//! measurement that carried a trace context; its invalid-recorded IDs are
-//! decoded from hex-ASCII to raw bytes and attached to the exported data
-//! point.
+//! measurement whose trace context is not marked unsampled. Its trace and
+//! span IDs are decoded from hex to raw bytes and attached to the exported
+//! sum or histogram data point.
 
 mod bin;
 #[expect(
@@ -59,8 +58,6 @@ use crate::proto::opentelemetry::proto::metrics::v1::{
 use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::transport::client::{ExportResult, OtlpTransport};
 
-/// The instrumentation scope all metrics are reported under (parity with
-/// `meter("ferron")` in the SDK path).
 const METRIC_SCOPE: &str = "ferron";
 
 /// A stored exemplar: one sample measurement that carried a trace context.
@@ -131,9 +128,9 @@ impl HistogramAgg {
 }
 
 impl Aggregate {
-    /// Resolve the aggregate variant for a metric's instrument type and first
-    /// value. Combinations the SDK never supported return `None` (the event
-    /// is dropped, matching the old `emit_metric` fall-through).
+    /// Returns `None` for the instrument and value pairs that have no
+    /// aggregate (counter with `I64`, up-down counter with `U64`, histogram
+    /// with `I64`); the event is then dropped.
     #[inline]
     fn for_event(ty: &MetricType, value: MetricValue, native_histograms: bool) -> Option<Self> {
         match (ty, value) {
@@ -178,8 +175,8 @@ impl Aggregate {
     }
 }
 
-/// The operation for one recorded value, mirroring the old `emit_metric`
-/// match arms exactly (including the instrument/value arms it never had).
+/// Returns `Op::None` when the event's instrument type does not match the
+/// series aggregate, or the value kind has no aggregate for that type.
 #[inline]
 const fn op_for(aggregate: &Aggregate, ty: &MetricType, value: MetricValue) -> Op {
     match (ty, aggregate, value) {

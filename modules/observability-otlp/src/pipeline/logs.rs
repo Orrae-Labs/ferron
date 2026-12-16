@@ -4,7 +4,7 @@
 //! The event loop (see `crate::OtlpObservabilityModule::start`) pushes
 //! finished log records into the [`LogBuffer`], tagged with their
 //! instrumentation scope name (`"ferron"` for application logs,
-//! `"ferron.access"` for access logs, matching the SDK loggers they replace).
+//! `"ferron.access"` for access logs).
 //! The `BatchLogExporter` task flushes the buffer when it reaches
 //! `batch_size` or when `interval` elapses, wraps each batch into an
 //! `ExportLogsServiceRequest` (resource + one scope group per scope), and

@@ -32,8 +32,8 @@ use super::BatchConfig;
 /// Bounded queue of finished spans.
 ///
 /// It is shared between the event loop (pusher) and the exporter task
-/// (drainer). The queue is unbounded in growth only up
-/// to `queue_capacity`; a new span is dropped (newest dropped) when the
+/// (drainer). The queue is bounded at
+/// `queue_capacity`; a new span is dropped (newest dropped) when the
 /// queue is full, and the dropped counter is incremented.
 #[derive(Clone)]
 pub(crate) struct TraceBuffer {
