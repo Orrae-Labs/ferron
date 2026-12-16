@@ -505,6 +505,10 @@ impl OrderLog<'_> {
     }
 }
 
+// FIXME: expected order failures (authorization invalid, challenge or
+// identifier unsupported, order invalid or not ready, no DNS client) are
+// anyhow strings, so the provider loop cannot tell a CA rejection from a
+// local configuration error; they should be variants of a typed error.
 async fn provision_certificate_inner(
     config: &AcmeConfig,
     account_cache_key: &str,
