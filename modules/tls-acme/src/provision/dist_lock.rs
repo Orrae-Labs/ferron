@@ -425,12 +425,19 @@ mod tests {
         }
     }
 
-    fn unique_dir(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "ferron-acme-lock-test-{tag}-{}-{}",
-            std::process::id(),
-            now_nanos()
-        ))
+    /// A runtime with one blocking thread, which runs blocking tasks in the
+    /// order they were spawned.
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+    }
+
+    /// Waits until every blocking task spawned before this call has run.
+    async fn drain_blocking_tasks() {
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
     }
 
     #[test]
@@ -454,16 +461,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_acquire_contend_release_cycle() {
-        let dir = unique_dir("cycle");
+        let tmp = tempfile::tempdir().unwrap();
+        // Requirement: the first acquire on a fresh shared cache creates the
+        // lock directory.
+        let dir = &tmp.path().join("locks");
         let key = "lock_certificate_test1";
         let (guard, _) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
+            acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
                 .unwrap(),
         );
         // Second acquire while held times out.
         std::assert_matches!(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_millis(600))
+            acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_millis(600))
                 .await
                 .unwrap(),
             LockAcquisition::TimedOut {
@@ -473,18 +483,17 @@ mod tests {
         // Release frees the path for the next acquirer.
         guard.release().await;
         let (third, _) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
+            acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
                 .unwrap(),
         );
         third.release().await;
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
     async fn test_stale_lock_is_broken() {
-        let dir = unique_dir("stale");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_stale1";
         let dead = LockHeader {
             owner: "dead-peer".into(),
@@ -497,26 +506,25 @@ mod tests {
             .await
             .unwrap();
         let (guard, stale_broken) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
+            acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
                 .unwrap(),
         );
         assert!(stale_broken);
         guard.release().await;
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     // Requirement: an unparseable lockfile younger than the grace period is a
     // peer still writing it; an older one is dead and is removed.
     #[tokio::test]
     async fn test_unparseable_lock_is_mid_write_then_stale() {
-        let dir = unique_dir("unparseable");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_unparseable1";
         let path = dir.join(key);
         std::fs::write(&path, b"{\"owner\":").unwrap();
         std::assert_matches!(
-            try_acquire(&dir, key, "example.com", "dir").await,
+            try_acquire(dir, key, "example.com", "dir").await,
             TryAcquireOutcome::MidWrite { .. }
         );
         assert!(path.exists());
@@ -529,22 +537,21 @@ mod tests {
             .set_modified(past)
             .unwrap();
         std::assert_matches!(
-            try_acquire(&dir, key, "example.com", "dir").await,
+            try_acquire(dir, key, "example.com", "dir").await,
             TryAcquireOutcome::StaleBroken {
                 previous_owner: None,
                 ..
             }
         );
         assert!(!path.exists());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     // Requirement: a lock whose heartbeat is older than the lease is removed,
     // and the outcome names its previous owner.
     #[tokio::test]
     async fn test_stale_lock_reports_previous_owner() {
-        let dir = unique_dir("staleowner");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_staleowner1";
         let dead = LockHeader {
             owner: "dead-peer".into(),
@@ -557,23 +564,22 @@ mod tests {
             .await
             .unwrap();
         std::assert_matches!(
-            try_acquire(&dir, key, "example.com", "dir").await,
+            try_acquire(dir, key, "example.com", "dir").await,
             TryAcquireOutcome::StaleBroken {
                 previous_owner: Some(owner),
                 ..
             } if owner == "dead-peer"
         );
         assert!(!dir.join(key).exists());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
     async fn test_release_never_deletes_peer_lock() {
-        let dir = unique_dir("peer");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_peer1";
         let (guard, _) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
+            acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
                 .await
                 .unwrap(),
         );
@@ -591,62 +597,69 @@ mod tests {
         guard.release().await;
         // Peer's lock must survive our release.
         assert!(tokio::fs::try_exists(dir.join(key)).await.unwrap());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
-    #[tokio::test]
-    async fn test_dropped_guard_removes_own_lock() {
-        let dir = unique_dir("drop");
+    // Requirement: a guard dropped without release (a cancelled order)
+    // removes its own lockfile, so the next acquirer gets the lock without
+    // waiting out the lease or breaking a stale lock.
+    #[test]
+    fn test_dropped_guard_removes_own_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_drop1";
-        let (guard, _) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
-                .await
-                .unwrap(),
-        );
-        // A reload cancels the provisioning future, dropping the guard unreleased.
-        drop(guard);
-        // The next acquirer gets the lock within its retry window instead of
-        // waiting for the lease, without having to break a stale lock.
-        let (next, stale_broken) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
-                .await
-                .unwrap(),
-        );
-        assert!(!stale_broken);
-        next.release().await;
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+        runtime().block_on(async {
+            let (guard, _) = acquired(
+                acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
+                    .await
+                    .unwrap(),
+            );
+            drop(guard);
+            drain_blocking_tasks().await;
+            assert!(!dir.join(key).exists());
+
+            let (next, stale_broken) = acquired(
+                acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
+                    .await
+                    .unwrap(),
+            );
+            assert!(!stale_broken);
+            next.release().await;
+        });
     }
 
-    #[tokio::test]
-    async fn test_dropped_guard_never_deletes_peer_lock() {
-        let dir = unique_dir("droppeer");
+    // Requirement: a dropped guard never removes a lock a peer took over.
+    #[test]
+    fn test_dropped_guard_never_deletes_peer_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let key = "lock_certificate_droppeer1";
-        let (guard, _) = acquired(
-            acquire_with_timeout(&dir, key, "example.com", "dir", Duration::from_secs(5))
+        runtime().block_on(async {
+            let (guard, _) = acquired(
+                acquire_with_timeout(dir, key, "example.com", "dir", Duration::from_secs(5))
+                    .await
+                    .unwrap(),
+            );
+            let peer = LockHeader {
+                owner: "peer-owner".into(),
+                started_at_unix: now_unix(),
+                heartbeat_at_unix: now_unix(),
+                label: "example.com".into(),
+                directory: "dir".into(),
+            };
+            tokio::fs::write(dir.join(key), serde_json::to_vec(&peer).unwrap())
                 .await
-                .unwrap(),
-        );
-        let peer = LockHeader {
-            owner: "peer-owner".into(),
-            started_at_unix: now_unix(),
-            heartbeat_at_unix: now_unix(),
-            label: "example.com".into(),
-            directory: "dir".into(),
-        };
-        tokio::fs::write(dir.join(key), serde_json::to_vec(&peer).unwrap())
-            .await
-            .unwrap();
-        drop(guard);
-        // Give the background removal time to run before checking.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(tokio::fs::try_exists(dir.join(key)).await.unwrap());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+                .unwrap();
+            drop(guard);
+            drain_blocking_tasks().await;
+            assert!(dir.join(key).exists());
+        });
     }
 
     #[tokio::test]
     async fn test_invalid_lock_key_rejected() {
-        let dir = unique_dir("invalid");
-        let err = acquire_with_timeout(&dir, "../evil", "x", "d", Duration::from_millis(100))
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let err = acquire_with_timeout(dir, "../evil", "x", "d", Duration::from_millis(100))
             .await
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

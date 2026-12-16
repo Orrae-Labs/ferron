@@ -1125,15 +1125,62 @@ async fn lock_names(domains: &[String]) -> Vec<KeyedLockGuard<'static>> {
 mod tests {
     use super::*;
 
+    use ferron_observability::{
+        Event, EventSink, MetricAttributeValue, MetricEvent, MetricType, MetricValue,
+    };
+
+    /// Keeps every metric event it receives.
+    #[derive(Default)]
+    struct MetricRecorder(parking_lot::Mutex<Vec<MetricEvent>>);
+
+    impl EventSink for MetricRecorder {
+        fn emit(&self, event: Event) {
+            match event {
+                Event::Metric(metric) => self.0.lock().push(metric),
+                Event::Access(_) | Event::Log(_) | Event::Trace(_) => {}
+            }
+        }
+    }
+
+    // Requirement: a lock lifecycle event is one counter increment named by
+    // the caller, in `{lock}` units, attributed to the domains and lock key.
     #[test]
-    fn test_emit_lock_metric_does_not_panic_without_sinks() {
-        let sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![]));
+    fn test_emit_lock_metric_records_one_lock_counter() {
+        let recorder = Arc::new(MetricRecorder::default());
+        let sink = Arc::new(ferron_observability::CompositeEventSink::new(vec![
+            recorder.clone(),
+        ]));
         emit_lock_metric(
             &sink,
             "ferron.acme.lock_breaks_total",
             "Stale ACME provisioning locks broken",
             "example.com",
             "lock_certificate_test",
+        );
+
+        let metrics = std::mem::take(&mut *recorder.0.lock());
+        assert_eq!(metrics.len(), 1);
+        let metric = &metrics[0];
+        assert_eq!(metric.name, "ferron.acme.lock_breaks_total");
+        assert_eq!(metric.ty, MetricType::Counter);
+        assert_eq!(metric.value, MetricValue::U64(1));
+        assert_eq!(metric.unit, Some("{lock}"));
+        assert_eq!(
+            metric.description,
+            Some("Stale ACME provisioning locks broken")
+        );
+        assert_eq!(
+            metric.attributes,
+            vec![
+                (
+                    "ferron.acme.domains",
+                    MetricAttributeValue::String("example.com".to_string())
+                ),
+                (
+                    "ferron.acme.lock_key",
+                    MetricAttributeValue::String("lock_certificate_test".to_string())
+                ),
+            ]
         );
     }
 }
