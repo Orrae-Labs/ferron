@@ -249,23 +249,13 @@ impl Runtime {
         self.primary_task_channels.len()
     }
 
-    /// Spawn a task factory on a single primary thread, indexed by `index`.
-    ///
-    /// Unlike [`spawn_primary_task`](Self::spawn_primary_task), the factory
-    /// runs exactly once, on the primary thread at `index`. Use this to pin
-    /// a distinct task (such as one of several QUIC endpoints) to a specific
-    /// CPU.
-    ///
-    /// If `index` is out of range, the call is silently ignored.
-    pub fn spawn_primary_task_on<F>(&mut self, index: usize, task_factory: F)
-    where
-        F: Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static,
-    {
-        let task_factory = Arc::new(task_factory);
-        if let Some(channel) = self.primary_task_channels.get(index) {
-            // A send fails only if that primary thread has exited.
-            let _thread_exited = channel.send(task_factory);
-        }
+    /// The primary threads in index order, for pinning a distinct task (such
+    /// as one of several QUIC endpoints) to each of them.
+    pub fn primary_threads(&self) -> impl ExactSizeIterator<Item = PrimaryThread<'_>> {
+        self.primary_task_channels
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| PrimaryThread { index, channel })
     }
 
     /// Spawn a task on the secondary (tokio) runtime.
@@ -288,6 +278,37 @@ impl Runtime {
         F: Future + 'static,
     {
         self.secondary_runtime.block_on(task)
+    }
+}
+
+/// One primary thread of a [`Runtime`], from [`Runtime::primary_threads`].
+///
+/// It can only be obtained for a thread that exists, so a task spawned
+/// through it always has a thread to run on.
+#[derive(Clone, Copy)]
+pub struct PrimaryThread<'a> {
+    index: usize,
+    channel: &'a tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>,
+}
+
+impl PrimaryThread<'_> {
+    /// Position of this thread among the primary threads, from zero.
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Spawn a task factory on this primary thread only.
+    ///
+    /// Unlike [`Runtime::spawn_primary_task`], the factory runs exactly once,
+    /// on this thread.
+    pub fn spawn<F>(&self, task_factory: F)
+    where
+        F: Fn() -> Pin<Box<dyn Future<Output = ()>>> + Send + Sync + 'static,
+    {
+        // A send fails only if that primary thread has exited.
+        let _thread_exited = self.channel.send(Arc::new(task_factory));
     }
 }
 
@@ -314,5 +335,32 @@ impl zincio::blocking::BlockingThreadPool for BlockingThreadPool {
     #[inline]
     fn spawn(&self, task: Box<dyn FnOnce() + Send + 'static>) {
         GLOBAL_BLOCKING_POOL.spawn(task);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_spawned_on_each_primary_thread_runs_once_per_thread() {
+        // Requirement: primary_threads yields every primary thread once, in
+        // index order, and a task spawned on one runs exactly once.
+        let runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+        for primary_thread in runtime.primary_threads() {
+            let index = primary_thread.index();
+            let ran_tx = ran_tx.clone();
+            primary_thread.spawn(move || {
+                let ran_tx = ran_tx.clone();
+                Box::pin(async move {
+                    ran_tx.send(index).unwrap();
+                })
+            });
+        }
+        drop(ran_tx);
+        let mut ran: Vec<usize> = ran_rx.iter().collect();
+        ran.sort_unstable();
+        assert_eq!(ran, (0..runtime.primary_thread_count()).collect::<Vec<_>>());
     }
 }

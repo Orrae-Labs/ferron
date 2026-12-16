@@ -107,7 +107,7 @@ impl QuicListenerHandle {
     pub(super) fn new(
         address: &[SocketAddr],
         config: &ConfigArcSwap,
-        runtime: &mut ferron_core::runtime::Runtime,
+        runtime: &ferron_core::runtime::Runtime,
     ) -> Result<Self, std::io::Error> {
         let cancel_token = Arc::new(CancellationToken::new());
         for address in address {
@@ -117,15 +117,16 @@ impl QuicListenerHandle {
             // primary (per-CPU) thread. QuinnMTRuntime routes each datagram to the
             // endpoint that owns the connection; the CID generator below makes sure
             // the server connection IDs it issues route back to the same endpoint.
-            // `spawn_primary_task_on` pins exactly one endpoint to each primary
-            // thread, so the number of endpoints must match the thread count.
+            // One endpoint is pinned to each primary thread, so the number of
+            // endpoints must match the thread count.
             let endpoint_count = runtime.primary_thread_count();
             let channels = QuinnMTChannels::new(endpoint_count, SERVER_CID_LEN);
 
             let (listen_error_tx, mut listen_error_rx) =
                 tokio::sync::mpsc::unbounded_channel::<Option<io::Error>>();
 
-            for id in 0..endpoint_count {
+            for primary_thread in runtime.primary_threads() {
+                let id = primary_thread.index();
                 let udp_socket = match udp_socket.try_clone() {
                     Ok(udp_socket) => udp_socket,
                     Err(error) => {
@@ -147,7 +148,7 @@ impl QuicListenerHandle {
                 let listen_error_tx = listen_error_tx.clone();
                 let address = *address;
 
-                runtime.spawn_primary_task_on(id, move || {
+                primary_thread.spawn(move || {
                     let config = config.clone();
                     let cancel_token = cancel_token.clone();
                     let listen_error_tx = listen_error_tx.clone();
