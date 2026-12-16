@@ -283,9 +283,7 @@ impl GlobalTaskState {
     }
 }
 
-/// Global ACME task state, lazily initialized.
-static GLOBAL_TASK_STATE: std::sync::LazyLock<GlobalTaskState> =
-    std::sync::LazyLock::new(GlobalTaskState::new);
+static GLOBAL_TASK_STATE: GlobalTaskState = GlobalTaskState::new();
 
 /// Set the event sink for the ACME module. Call during module initialization.
 pub fn set_event_sink(event_sink: Arc<ferron_observability::CompositeEventSink>) {
