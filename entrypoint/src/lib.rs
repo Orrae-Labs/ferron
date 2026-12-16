@@ -903,9 +903,6 @@ fn load_modules(
     // them out.
     let mut runtime = None;
     let mut watcher = None;
-    ferron_core::registry::GLOBAL_REGISTRY
-        .set(registry.clone())
-        .ok();
 
     let drift_hints_enabled = config_adapter_params
         .get("drift_hints")

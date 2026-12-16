@@ -855,7 +855,7 @@ impl BasicHttpModule {
     /// Build the HTTP server configuration from the given port and global config.
     /// This is used by both `new()` and `reload()`.
     fn build_config(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         port_config: &ferron_core::config::ServerConfigurationPort,
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
@@ -872,7 +872,7 @@ impl BasicHttpModule {
     }
 
     pub(crate) fn build_config_inner(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         port_config: &ferron_core::config::ServerConfigurationPort,
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
@@ -1005,7 +1005,7 @@ impl BasicHttpModule {
     /// global `tls` directives when there are any, else the automatically
     /// selected provider (ACME or local), if one applies.
     fn apply_implicit_tls(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         global_config: &ServerConfigurationBlock,
         host_tls: &HostTls<'_>,
         tls_resolvers: &mut TlsResolvers,
@@ -1037,7 +1037,7 @@ impl BasicHttpModule {
 
     /// Process a single TLS directive entry (from either explicit config or synthetic ACME).
     fn process_tls_directive(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         tls1: &ServerConfigurationDirectiveEntry,
         host_tls: &HostTls<'_>,
         tls_resolvers: &mut TlsResolvers,
@@ -1080,6 +1080,7 @@ impl BasicHttpModule {
             domain: host_tls.filters.clone(),
             port: host_tls.port_config.port.unwrap_or(443),
             resolver: None,
+            registry: Arc::clone(registry),
         };
         tls_provider.execute(&mut tls_resolver_ctx)?;
         let tls_resolver_sub = tls_resolver_ctx.resolver.ok_or_else(|| {
@@ -1109,7 +1110,7 @@ impl BasicHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn new(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         port_config: &ferron_core::config::ServerConfigurationPort,
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         port: u16,
@@ -1143,7 +1144,7 @@ impl BasicHttpModule {
     /// prepared for routing.
     pub(crate) fn reload(
         &self,
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         port_config: &ferron_core::config::ServerConfigurationPort,
         global_config: &Arc<ferron_core::config::ServerConfigurationBlock>,
         https_port: Option<u16>,
@@ -1231,7 +1232,7 @@ impl UnixHttpModule {
     /// provider, no HTTP stage registry, or host blocks that cannot be
     /// prepared for routing.
     pub(crate) fn new(
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -1266,7 +1267,7 @@ impl UnixHttpModule {
     /// prepared for routing.
     pub(crate) fn reload(
         &self,
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: Vec<(ServerConfigurationHostFilters, ServerConfigurationBlock)>,
     ) -> Result<(), Box<dyn std::error::Error>> {

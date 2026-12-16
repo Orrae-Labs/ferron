@@ -366,7 +366,7 @@ impl BasicHttpModuleLoader {
     /// hosts of every `http` port.
     fn register_unix_module(
         &mut self,
-        registry: &ferron_core::registry::Registry,
+        registry: &Arc<ferron_core::registry::Registry>,
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: &ferron_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],

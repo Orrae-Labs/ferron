@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use ferron_core::loader::ModuleLoader;
 use ferron_core::providers::Provider;
-use ferron_core::registry::{GLOBAL_REGISTRY, ProviderRegistry, RegistryBuilder};
+use ferron_core::registry::{ProviderRegistry, RegistryBuilder};
 use ferron_core::runtime::Runtime;
 use ferron_core::{Module, config_validator_scoped_key};
 use ferron_dns::{DnsClient, DnsContext};
@@ -315,7 +315,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         let port: u16 = ctx.port;
 
         // Resolve DNS client from nested dns { } block if present
-        let dns_client = resolve_dns_client_from_config(&ctx.config)?;
+        let dns_client = resolve_dns_client_from_config(&ctx.config, &ctx.registry)?;
 
         let task_state = get_or_init_task_state();
         let generation = task_state.staging_generation();
@@ -1043,10 +1043,6 @@ impl ModuleLoader for TlsAcmeModuleLoader {
         modules: &mut Vec<Arc<dyn ferron_core::Module>>,
         config: Arc<ferron_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Store the global registry for later resolution of DNS providers
-        // from nested dns { } blocks in TLS configurations.
-        GLOBAL_REGISTRY.set(registry.clone()).ok();
-
         let event_sink = build_composite_sink(&registry, &config.global_config, None)?;
         set_event_sink(event_sink);
 
@@ -1210,6 +1206,7 @@ fn register_acme_directive(
 /// ```
 fn resolve_dns_client_from_config(
     config: &ferron_core::config::ServerConfigurationBlock,
+    registry: &ferron_core::registry::Registry,
 ) -> Result<Option<Arc<dyn DnsClient>>, Box<dyn std::error::Error + 'static>> {
     // Look for nested dns { ... } block
     let Some(dns_entries) = config.directives.get("dns") else {
@@ -1227,11 +1224,7 @@ fn resolve_dns_client_from_config(
         .and_then(|v| v.as_string_with_interpolations(&std::collections::HashMap::new()))
         .ok_or_else(|| anyhow::anyhow!("DNS provider name not specified."))?;
 
-    // Look up the DNS provider registry from the stored global registry
-    let global_registry = GLOBAL_REGISTRY
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("DNS provider registry not initialized."))?;
-    let dns_registry: Arc<ProviderRegistry<DnsContext>> = global_registry
+    let dns_registry: Arc<ProviderRegistry<DnsContext>> = registry
         .get_provider_registry::<DnsContext>()
         .ok_or_else(|| {
             anyhow::anyhow!("DNS provider registry not found for ACME DNS-01 challenge.")

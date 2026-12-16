@@ -65,6 +65,9 @@ pub struct TlsContext {
     pub port: u16,
     /// The resolver that provides TLS configuration at handshake time.
     pub resolver: Option<Arc<dyn TlsResolver>>,
+    /// The server's registry, for providers that look up other providers
+    /// (the ACME provider resolves its DNS-01 provider here).
+    pub registry: Arc<ferron_core::registry::Registry>,
 }
 
 /// Resolves TLS configuration for incoming connections.

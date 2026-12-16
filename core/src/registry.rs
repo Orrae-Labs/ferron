@@ -51,13 +51,6 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-/// Global registry for DNS provider lookup, set once during module initialization.
-///
-/// This is a convenience singleton. Modules that need the registry before
-/// it is passed through [`ModuleLoader::register_modules`](crate::loader::ModuleLoader::register_modules)
-/// (e.g. for DNS resolution during startup) can read it from here.
-pub static GLOBAL_REGISTRY: std::sync::OnceLock<Arc<Registry>> = std::sync::OnceLock::new();
-
 /// Factory function for creating provider instances.
 ///
 /// Each call to the factory should produce a fresh provider. This allows
