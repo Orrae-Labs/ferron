@@ -1,6 +1,8 @@
 //! `/config` endpoint: returns sanitized server configuration as JSON.
 
-use ferron_core::config::ServerConfiguration;
+use ferron_core::config::{
+    ServerConfiguration, ServerConfigurationHostFilters, ServerConfigurationPort,
+};
 use serde_json::{Map, Value};
 
 /// Known sensitive directive names (or substrings thereof) that should be redacted.
@@ -100,38 +102,42 @@ fn block_to_json(
 
 /// Sanitize the full server configuration for safe public exposure.
 pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
+    let ServerConfiguration {
+        global_config,
+        ports,
+    } = config;
     let mut result = Map::new();
 
     // Global config
     result.insert(
         "global_config".to_string(),
-        block_to_json(&config.global_config, false),
+        block_to_json(global_config, false),
     );
 
     // Ports
-    let ports_map: Map<String, Value> = config
-        .ports
+    let ports_map: Map<String, Value> = ports
         .iter()
         .map(|(protocol, port_configs)| {
             let ports_json: Vec<Value> = port_configs
                 .iter()
-                .map(|pc| {
+                .map(|port_config| {
+                    let ServerConfigurationPort { port, hosts } = port_config;
                     let mut pc_map = Map::new();
-                    if let Some(port) = pc.port {
-                        pc_map.insert("port".to_string(), Value::Number(port.into()));
+                    if let Some(port) = port {
+                        pc_map.insert("port".to_string(), Value::Number((*port).into()));
                     }
-                    let hosts_json: Vec<Value> = pc
-                        .hosts
+                    let hosts_json: Vec<Value> = hosts
                         .iter()
                         .map(|(filters, block)| {
                             let mut host_map = Map::new();
 
                             // Filters
+                            let ServerConfigurationHostFilters { ip, host } = filters;
                             let mut filters_map = Map::new();
-                            if let Some(ip) = filters.ip {
+                            if let Some(ip) = ip {
                                 filters_map.insert("ip".to_string(), Value::String(ip.to_string()));
                             }
-                            if let Some(host) = &filters.host {
+                            if let Some(host) = host {
                                 filters_map.insert("host".to_string(), Value::String(host.clone()));
                             }
                             host_map.insert("filters".to_string(), Value::Object(filters_map));
@@ -195,5 +201,58 @@ mod tests {
         assert!(!is_sensitive("k"));
         assert!(!is_sensitive("s"));
         assert!(!is_sensitive("h"));
+    }
+
+    // Requirement: `/config` reports each port number and each host's IP and
+    // host filters, and omits a filter or port that is not set.
+    #[test]
+    fn sanitize_config_reports_ports_and_host_filters() {
+        let config = ServerConfiguration {
+            global_config: std::sync::Arc::default(),
+            ports: [(
+                "http".to_string(),
+                vec![
+                    ServerConfigurationPort {
+                        port: Some(8080),
+                        hosts: vec![(
+                            ServerConfigurationHostFilters {
+                                ip: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+                                host: Some("example.com".to_string()),
+                            },
+                            ferron_core::config::ServerConfigurationBlock::default(),
+                        )],
+                    },
+                    ServerConfigurationPort {
+                        port: None,
+                        hosts: vec![(
+                            ServerConfigurationHostFilters::default(),
+                            ferron_core::config::ServerConfigurationBlock::default(),
+                        )],
+                    },
+                ],
+            )]
+            .into(),
+        };
+
+        assert_eq!(
+            sanitize_config(&config),
+            serde_json::json!({
+                "global_config": {},
+                "ports": {
+                    "http": [
+                        {
+                            "port": 8080,
+                            "hosts": [{
+                                "filters": { "ip": "192.0.2.1", "host": "example.com" },
+                                "config": {},
+                            }],
+                        },
+                        {
+                            "hosts": [{ "filters": {}, "config": {} }],
+                        },
+                    ],
+                },
+            })
+        );
     }
 }
