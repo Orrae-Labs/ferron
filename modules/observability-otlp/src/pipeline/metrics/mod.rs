@@ -89,18 +89,6 @@ impl Scalar {
     }
 }
 
-/// An operation to apply to a series aggregate, derived from a metric event.
-enum Op {
-    AddDouble { v: f64, monotonic: bool },
-    AddInt { v: i64, monotonic: bool },
-    AddUint(u64),
-    SetDouble(f64),
-    SetInt(i64),
-    SetUint(u64),
-    RecordHistogram(f64),
-    None,
-}
-
 /// The aggregate of one metric series.
 #[derive(Debug)]
 enum Aggregate {
@@ -170,86 +158,107 @@ impl Aggregate {
                 };
                 Some(Self::Histogram(aggregate))
             }
-            _ => None,
+            (MetricType::Counter | MetricType::Histogram(_), MetricValue::I64(_))
+            | (MetricType::UpDownCounter, MetricValue::U64(_)) => None,
         }
     }
 }
 
-/// Returns `Op::None` when the event's instrument type does not match the
-/// series aggregate, or the value kind has no aggregate for that type.
+/// Apply one measurement to a series aggregate. Returns `false`, leaving the
+/// aggregate untouched, when the instrument type does not match the
+/// aggregate, when the value kind has no aggregate for that type, or when
+/// the sum refuses the delta (see [`add_to_counter`] and
+/// [`add_to_up_down_counter`]). A gauge takes any value kind.
 #[inline]
-const fn op_for(aggregate: &Aggregate, ty: &MetricType, value: MetricValue) -> Op {
+fn apply(aggregate: &mut Aggregate, ty: &MetricType, value: MetricValue) -> bool {
     match (ty, aggregate, value) {
-        (MetricType::Counter, Aggregate::Sum { .. }, MetricValue::F64(v)) => {
-            Op::AddDouble { v, monotonic: true }
+        (MetricType::Counter, Aggregate::Sum { value: sum, .. }, delta) => {
+            add_to_counter(sum, delta)
         }
-        (MetricType::Counter, Aggregate::Sum { .. }, MetricValue::U64(v)) => Op::AddUint(v),
-        (MetricType::UpDownCounter, Aggregate::Sum { .. }, MetricValue::F64(v)) => Op::AddDouble {
-            v,
-            monotonic: false,
-        },
-        (MetricType::UpDownCounter, Aggregate::Sum { .. }, MetricValue::I64(v)) => Op::AddInt {
-            v,
-            monotonic: false,
-        },
-        (MetricType::Gauge, Aggregate::Gauge { .. }, MetricValue::F64(v)) => Op::SetDouble(v),
-        (MetricType::Gauge, Aggregate::Gauge { .. }, MetricValue::I64(v)) => Op::SetInt(v),
-        (MetricType::Gauge, Aggregate::Gauge { .. }, MetricValue::U64(v)) => Op::SetUint(v),
-        (MetricType::Histogram(_), Aggregate::Histogram(_), MetricValue::F64(v)) => {
-            Op::RecordHistogram(v)
+        (MetricType::UpDownCounter, Aggregate::Sum { value: sum, .. }, delta) => {
+            add_to_up_down_counter(sum, delta)
         }
-        (MetricType::Histogram(_), Aggregate::Histogram(_), MetricValue::U64(v)) => {
-            Op::RecordHistogram(u64_to_f64(v))
+        (MetricType::Gauge, Aggregate::Gauge { value: last }, value) => {
+            *last = Scalar::of(value);
+            true
         }
-        _ => Op::None,
+        (MetricType::Histogram(_), Aggregate::Histogram(histogram), MetricValue::F64(value)) => {
+            histogram.record(value);
+            true
+        }
+        (MetricType::Histogram(_), Aggregate::Histogram(histogram), MetricValue::U64(value)) => {
+            histogram.record(u64_to_f64(value));
+            true
+        }
+        (MetricType::Histogram(_), Aggregate::Histogram(_), MetricValue::I64(_))
+        | (
+            MetricType::Counter | MetricType::UpDownCounter,
+            Aggregate::Gauge { .. } | Aggregate::Histogram(_),
+            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
+        )
+        | (
+            MetricType::Gauge,
+            Aggregate::Sum { .. } | Aggregate::Histogram(_),
+            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
+        )
+        | (
+            MetricType::Histogram(_),
+            Aggregate::Sum { .. } | Aggregate::Gauge { .. },
+            MetricValue::F64(_) | MetricValue::U64(_) | MetricValue::I64(_),
+        ) => false,
     }
 }
 
-/// Apply an operation to a series aggregate. Returns `false` (no-op) when the
-/// measured value type does not match the aggregate's numeric kind, or when a
-/// monotonic counter receives a negative delta.
+/// Add a counter delta to a sum. Returns `false`, leaving the sum
+/// untouched, for a negative delta, a value kind other than the one the sum
+/// was created with, an `I64` value, or a `U64` overflow.
 #[inline]
-fn apply(aggregate: &mut Aggregate, op: Op) -> bool {
-    match (aggregate, op) {
-        (Aggregate::Sum { value, .. }, Op::AddDouble { v, monotonic }) => {
-            let Scalar::Double(d) = value else {
-                return false;
-            };
-            if monotonic && v < 0.0 {
+fn add_to_counter(sum: &mut Scalar, delta: MetricValue) -> bool {
+    match (sum, delta) {
+        (Scalar::Double(sum), MetricValue::F64(delta)) => {
+            if delta < 0.0 {
                 return false;
             }
-            *d += v;
+            *sum += delta;
+            true
         }
-        (Aggregate::Sum { value, .. }, Op::AddInt { v, monotonic }) => {
-            let Scalar::Int(i) = value else {
+        (Scalar::Uint(sum), MetricValue::U64(delta)) => {
+            let Some(total) = sum.checked_add(delta) else {
                 return false;
             };
-            if monotonic && v < 0 {
-                return false;
-            }
-            *i = if let Some(i) = i.checked_add(v) {
-                i
-            } else {
-                return false;
-            };
+            *sum = total;
+            true
         }
-        (Aggregate::Sum { value, .. }, Op::AddUint(v)) => {
-            let Scalar::Uint(i) = value else {
-                return false;
-            };
-            *i = if let Some(i) = i.checked_add(v) {
-                i
-            } else {
-                return false;
-            };
-        }
-        (Aggregate::Gauge { value }, Op::SetDouble(v)) => *value = Scalar::Double(v),
-        (Aggregate::Gauge { value }, Op::SetInt(v)) => *value = Scalar::Int(v),
-        (Aggregate::Gauge { value }, Op::SetUint(v)) => *value = Scalar::Uint(v),
-        (Aggregate::Histogram(histogram), Op::RecordHistogram(v)) => histogram.record(v),
-        _ => return false,
+        (Scalar::Int(_) | Scalar::Uint(_), MetricValue::F64(_))
+        | (Scalar::Double(_) | Scalar::Int(_), MetricValue::U64(_))
+        | (Scalar::Double(_) | Scalar::Int(_) | Scalar::Uint(_), MetricValue::I64(_)) => false,
     }
-    true
+}
+
+/// Add an up-down counter delta to a sum. Returns `false`, leaving the sum
+/// untouched, for a value kind other than the one the sum was created with,
+/// a `U64` value, or an `I64` overflow.
+// FIXME: the sum's own `monotonic` flag is not checked, so an up-down
+// counter event that shares a counter series' name and attributes adds a
+// negative delta to a monotonic sum.
+#[inline]
+fn add_to_up_down_counter(sum: &mut Scalar, delta: MetricValue) -> bool {
+    match (sum, delta) {
+        (Scalar::Double(sum), MetricValue::F64(delta)) => {
+            *sum += delta;
+            true
+        }
+        (Scalar::Int(sum), MetricValue::I64(delta)) => {
+            let Some(total) = sum.checked_add(delta) else {
+                return false;
+            };
+            *sum = total;
+            true
+        }
+        (Scalar::Int(_) | Scalar::Uint(_), MetricValue::F64(_))
+        | (Scalar::Double(_) | Scalar::Uint(_), MetricValue::I64(_))
+        | (Scalar::Double(_) | Scalar::Int(_) | Scalar::Uint(_), MetricValue::U64(_)) => false,
+    }
 }
 
 /// One metric series: a named aggregate over one attribute set.
@@ -273,8 +282,7 @@ impl Series {
     /// a monotonic counter); the series is left untouched.
     #[inline]
     fn record(&mut self, event: &MetricEvent, now: u64, capture: bool) -> bool {
-        let op = op_for(&self.aggregate, &event.ty, event.value);
-        if !apply(&mut self.aggregate, op) {
+        if !apply(&mut self.aggregate, &event.ty, event.value) {
             return false;
         }
         if self.start_time == 0 {

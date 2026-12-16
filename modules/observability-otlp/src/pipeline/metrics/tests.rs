@@ -196,6 +196,136 @@ async fn monotonic_counter_drops_negative_deltas() {
     );
 }
 
+fn sum_value(aggregate: &Aggregate) -> Option<Scalar> {
+    match aggregate {
+        Aggregate::Sum { value, .. } => Some(*value),
+        Aggregate::Gauge { .. } | Aggregate::Histogram(_) => None,
+    }
+}
+
+#[test]
+fn sums_refuse_other_instruments_and_value_kinds() {
+    // Requirement: a sum changes only for its own instrument type and the
+    // value kind it was created with; an integer sum refuses an overflowing
+    // delta.
+    let mut counter = Aggregate::Sum {
+        value: Scalar::Double(1.0),
+        monotonic: true,
+    };
+    assert!(!apply(
+        &mut counter,
+        &MetricType::Counter,
+        MetricValue::U64(2)
+    ));
+    assert!(!apply(
+        &mut counter,
+        &MetricType::Counter,
+        MetricValue::I64(2)
+    ));
+    assert!(!apply(
+        &mut counter,
+        &MetricType::Gauge,
+        MetricValue::F64(2.0)
+    ));
+    assert!(!apply(
+        &mut counter,
+        &MetricType::Histogram(None),
+        MetricValue::F64(2.0)
+    ));
+    assert_eq!(sum_value(&counter), Some(Scalar::Double(1.0)));
+    assert!(apply(
+        &mut counter,
+        &MetricType::Counter,
+        MetricValue::F64(2.0)
+    ));
+    assert_eq!(sum_value(&counter), Some(Scalar::Double(3.0)));
+
+    let mut uint_counter = Aggregate::Sum {
+        value: Scalar::Uint(u64::MAX),
+        monotonic: true,
+    };
+    assert!(!apply(
+        &mut uint_counter,
+        &MetricType::Counter,
+        MetricValue::U64(1)
+    ));
+    assert!(!apply(
+        &mut uint_counter,
+        &MetricType::Counter,
+        MetricValue::F64(1.0)
+    ));
+    assert_eq!(sum_value(&uint_counter), Some(Scalar::Uint(u64::MAX)));
+
+    let mut up_down = Aggregate::Sum {
+        value: Scalar::Int(5),
+        monotonic: false,
+    };
+    assert!(!apply(
+        &mut up_down,
+        &MetricType::UpDownCounter,
+        MetricValue::U64(1)
+    ));
+    assert!(!apply(
+        &mut up_down,
+        &MetricType::UpDownCounter,
+        MetricValue::F64(1.0)
+    ));
+    assert!(!apply(
+        &mut up_down,
+        &MetricType::UpDownCounter,
+        MetricValue::I64(i64::MAX)
+    ));
+    assert_eq!(sum_value(&up_down), Some(Scalar::Int(5)));
+    assert!(apply(
+        &mut up_down,
+        &MetricType::UpDownCounter,
+        MetricValue::I64(-7)
+    ));
+    assert_eq!(sum_value(&up_down), Some(Scalar::Int(-2)));
+}
+
+#[test]
+fn gauges_and_histograms_refuse_other_instruments() {
+    // Requirement: a gauge takes any value kind from a gauge event and
+    // nothing else; a histogram takes `F64` and `U64` histogram values only.
+    let mut gauge = Aggregate::Gauge {
+        value: Scalar::Double(1.0),
+    };
+    assert!(!apply(
+        &mut gauge,
+        &MetricType::Counter,
+        MetricValue::U64(1)
+    ));
+    assert!(apply(&mut gauge, &MetricType::Gauge, MetricValue::I64(-4)));
+    assert!(matches!(
+        gauge,
+        Aggregate::Gauge {
+            value: Scalar::Int(-4)
+        }
+    ));
+
+    let mut histogram = Aggregate::Histogram(HistogramAgg::Explicit(ExplicitHistogram::new()));
+    assert!(!apply(
+        &mut histogram,
+        &MetricType::Histogram(None),
+        MetricValue::I64(1)
+    ));
+    assert!(!apply(
+        &mut histogram,
+        &MetricType::Gauge,
+        MetricValue::F64(1.0)
+    ));
+    assert!(apply(
+        &mut histogram,
+        &MetricType::Histogram(None),
+        MetricValue::U64(1)
+    ));
+    let Aggregate::Histogram(HistogramAgg::Explicit(histogram)) = histogram else {
+        panic!("the aggregate stays an explicit histogram");
+    };
+    assert_eq!(histogram.to_proto(Vec::new(), 0, 0, Vec::new()).count, 1);
+}
+
 #[tokio::test]
 async fn rejected_first_sample_does_not_create_phantom_series() {
     let mock = mock_exporter();
