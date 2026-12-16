@@ -36,6 +36,7 @@ use std::sync::{Arc, LazyLock};
 
 use zincio::blocking::DefaultBlockingThreadPool;
 
+use crate::admin::IoUringState;
 use crate::log_warn;
 
 static IO_URING_FAILED_WARNING_LOGGED: std::sync::Once = std::sync::Once::new();
@@ -96,47 +97,72 @@ fn resolve_core_ids(cpu_affinity: Option<&[usize]>) -> Option<Vec<core_affinity:
     core_ids
 }
 
+/// Whether a primary thread tries `io_uring`, decided before its runtime is
+/// built.
+#[derive(Clone, Copy)]
+enum IoUringPlan {
+    DisabledByConfig,
+    Unsupported,
+    Attempt,
+}
+
+impl IoUringPlan {
+    fn new(io_uring_enabled: bool) -> Self {
+        if !io_uring_enabled {
+            Self::DisabledByConfig
+        } else if zincio::util::supports_io_uring() {
+            Self::Attempt
+        } else {
+            Self::Unsupported
+        }
+    }
+
+    /// The state once the runtime is running. Call it on the primary
+    /// thread, inside its runtime, because the driver is read from there.
+    fn outcome(self) -> IoUringState {
+        match self {
+            Self::DisabledByConfig => IoUringState::DisabledByConfig,
+            Self::Unsupported => IoUringState::Unsupported,
+            Self::Attempt if zincio::util::supports_completion() => IoUringState::Enabled,
+            Self::Attempt => {
+                IO_URING_FAILED_WARNING_LOGGED.call_once(|| {
+                    log_warn!(
+                        "io_uring is enabled in configuration and \
+                         supported on this system, but failed to \
+                         initialize io_uring; falling back to epoll"
+                    );
+                });
+                IoUringState::InitFailed
+            }
+        }
+    }
+}
+
 /// Builds the zincio runtime for one primary thread.
 fn build_primary_runtime(
     #[cfg_attr(
         not(target_os = "linux"),
         expect(unused_variables, reason = "io_uring exists only on Linux")
     )]
-    use_io_uring: bool,
+    io_uring_plan: IoUringPlan,
 ) -> Result<zincio::Runtime, std::io::Error> {
     let rt_builder = zincio::RuntimeBuilder::new()
         .enable_timer(true)
         .blocking_pool(Box::new(BlockingThreadPool));
 
     #[cfg(target_os = "linux")]
-    let rt_builder = if use_io_uring {
-        crate::admin::ADMIN_METRICS
-            .runtime_metrics
-            .write()
-            .io_uring_supported = true;
-        rt_builder
-    } else {
-        // Disable `io_uring` driver manually
-        rt_builder.driver(zincio::DriverKind::Mio)
+    let rt_builder = match io_uring_plan {
+        IoUringPlan::Attempt => {
+            let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
+            runtime_metrics.io_uring = runtime_metrics.io_uring.attempt_started();
+            drop(runtime_metrics);
+            rt_builder
+        }
+        IoUringPlan::DisabledByConfig | IoUringPlan::Unsupported => {
+            rt_builder.driver(zincio::DriverKind::Mio)
+        }
     };
     rt_builder.build()
-}
-
-/// Records whether `io_uring` came up on this primary thread.
-fn record_io_uring_state(use_io_uring: bool) {
-    let mut runtime_metrics = crate::admin::ADMIN_METRICS.runtime_metrics.write();
-    if use_io_uring && !zincio::util::supports_completion() {
-        IO_URING_FAILED_WARNING_LOGGED.call_once(|| {
-            log_warn!(
-                "io_uring is enabled in configuration and \
-                 supported on this system, but failed to \
-                 initialize io_uring; falling back to epoll"
-            );
-        });
-        runtime_metrics.io_uring_runtime_enabled = false;
-    } else {
-        runtime_metrics.io_uring_runtime_enabled = use_io_uring;
-    }
 }
 
 /// Starts one primary thread and returns the channel that feeds it tasks.
@@ -155,8 +181,8 @@ fn spawn_primary_thread(
             if let Some(core_id) = core_id {
                 core_affinity::set_for_current(core_id);
             }
-            let use_io_uring = io_uring_enabled && zincio::util::supports_io_uring();
-            let rt = match build_primary_runtime(use_io_uring) {
+            let io_uring_plan = IoUringPlan::new(io_uring_enabled);
+            let rt = match build_primary_runtime(io_uring_plan) {
                 Ok(rt) => rt,
                 Err(error) => {
                     let _caller_already_gone = ready_tx.send(Err(error));
@@ -165,7 +191,8 @@ fn spawn_primary_thread(
             };
             let _caller_already_gone = ready_tx.send(Ok(()));
             rt.block_on(async move {
-                record_io_uring_state(use_io_uring);
+                let io_uring = io_uring_plan.outcome();
+                crate::admin::ADMIN_METRICS.runtime_metrics.write().io_uring = io_uring;
                 while let Some(task_factory) = rx.recv().await {
                     zincio::spawn_detached((task_factory.as_ref())());
                 }

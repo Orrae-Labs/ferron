@@ -296,8 +296,8 @@ pub(crate) async fn runtime_handler() -> Response<Full<Bytes>> {
         http::StatusCode::OK,
         serde_json::json!({
             "primary_threads": metrics.primary_threads,
-            "io_uring_supported": metrics.io_uring_supported,
-            "io_uring_runtime_enabled": metrics.io_uring_runtime_enabled,
+            "io_uring_supported": metrics.io_uring.was_attempted(),
+            "io_uring_runtime_enabled": metrics.io_uring.is_enabled(),
         })
         .to_string(),
     )
