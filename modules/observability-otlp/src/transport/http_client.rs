@@ -5,8 +5,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::Response;
 use http_body_util::Full;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 /// Build a `RootCertStore` with native system certificates, falling back to
 /// embedded `webpki-roots` if native certs cannot be loaded.
@@ -54,6 +57,93 @@ fn build_root_cert_store() -> Result<rustls::RootCertStore, Box<dyn Error + Send
     Ok(root_store)
 }
 
+/// Certificate verifier for `no_verify`: accepts every server certificate
+/// and handshake signature.
+#[derive(Debug)]
+struct NoServerVerifier;
+
+impl ServerCertVerifier for NoServerVerifier {
+    #[inline]
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    #[inline]
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    #[inline]
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    #[inline]
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        vec![
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ED25519,
+            rustls::SignatureScheme::RSA_PSS_SHA512,
+            rustls::SignatureScheme::RSA_PSS_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA256,
+            rustls::SignatureScheme::RSA_PKCS1_SHA512,
+            rustls::SignatureScheme::RSA_PKCS1_SHA384,
+            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+        ]
+    }
+}
+
+/// HTTPS-or-HTTP connector (HTTP/1.1 and HTTP/2) shared by the HTTP and gRPC
+/// transports. `no_verify` skips server certificate verification; otherwise
+/// the native root store with `webpki-roots` fallback is used.
+///
+/// # Errors
+///
+/// Returns an error when the TLS protocol versions cannot be set up for the
+/// crypto provider, or when no root certificates can be loaded.
+#[inline]
+fn build_https_connector(
+    no_verify: bool,
+) -> Result<HttpsConnector<HttpConnector>, Box<dyn Error + Send + Sync>> {
+    let tls_config = if no_verify {
+        ferron_tls::builder::client_config_builder()
+            .map_err(|e| format!("Failed to build TLS config: {e}"))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
+            .with_no_client_auth()
+    } else {
+        let root_store = build_root_cert_store()?;
+        ferron_tls::builder::client_config_builder()
+            .map_err(|e| format!("Failed to build TLS config: {e}"))?
+            .with_root_certificates(root_store)
+            .with_no_client_auth()
+    };
+    Ok(HttpsConnectorBuilder::new()
+        .with_tls_config(tls_config)
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .build())
+}
+
 /// Error produced by [`HyperOtelClient::send`].
 #[derive(Debug)]
 pub(super) enum ClientError {
@@ -81,10 +171,7 @@ impl std::error::Error for ClientError {}
 /// HTTP exporters: native certificate store with webpki-roots fallback.
 #[derive(Clone, Debug)]
 pub(super) struct HyperOtelClient {
-    inner: Client<
-        hyper_rustls::HttpsConnector<HttpConnector>,
-        http_body_util::Full<hyper::body::Bytes>,
-    >,
+    inner: Client<HttpsConnector<HttpConnector>, http_body_util::Full<hyper::body::Bytes>>,
     timeout: Duration,
 }
 
@@ -98,84 +185,8 @@ impl HyperOtelClient {
     /// the crypto provider, or when no root certificates can be loaded.
     #[inline]
     pub(super) fn new(no_verify: bool) -> Result<Self, Box<dyn Error + Send + Sync>> {
-        use hyper_rustls::HttpsConnectorBuilder;
-        use rustls::client::danger::ServerCertVerifier;
-
-        let tls_config = if no_verify {
-            #[derive(Debug)]
-            struct NoServerVerifier;
-            impl ServerCertVerifier for NoServerVerifier {
-                #[inline]
-                fn verify_server_cert(
-                    &self,
-                    _end_entity: &rustls::pki_types::CertificateDer<'_>,
-                    _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-                    _server_name: &rustls::pki_types::ServerName<'_>,
-                    _ocsp_response: &[u8],
-                    _now: rustls::pki_types::UnixTime,
-                ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error>
-                {
-                    Ok(rustls::client::danger::ServerCertVerified::assertion())
-                }
-
-                #[inline]
-                fn verify_tls12_signature(
-                    &self,
-                    _message: &[u8],
-                    _cert: &rustls::pki_types::CertificateDer<'_>,
-                    _dss: &rustls::DigitallySignedStruct,
-                ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-                {
-                    Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-                }
-
-                #[inline]
-                fn verify_tls13_signature(
-                    &self,
-                    _message: &[u8],
-                    _cert: &rustls::pki_types::CertificateDer<'_>,
-                    _dss: &rustls::DigitallySignedStruct,
-                ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
-                {
-                    Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-                }
-
-                #[inline]
-                fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                    vec![
-                        rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-                        rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-                        rustls::SignatureScheme::ED25519,
-                        rustls::SignatureScheme::RSA_PSS_SHA512,
-                        rustls::SignatureScheme::RSA_PSS_SHA384,
-                        rustls::SignatureScheme::RSA_PSS_SHA256,
-                        rustls::SignatureScheme::RSA_PKCS1_SHA512,
-                        rustls::SignatureScheme::RSA_PKCS1_SHA384,
-                        rustls::SignatureScheme::RSA_PKCS1_SHA256,
-                    ]
-                }
-            }
-            ferron_tls::builder::client_config_builder()
-                .map_err(|e| format!("Failed to build TLS config: {e}"))?
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-                .with_no_client_auth()
-        } else {
-            let root_store = build_root_cert_store()?;
-            ferron_tls::builder::client_config_builder()
-                .map_err(|e| format!("Failed to build TLS config: {e}"))?
-                .with_root_certificates(root_store)
-                .with_no_client_auth()
-        };
-
-        let https = HttpsConnectorBuilder::new()
-            .with_tls_config(tls_config)
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .build();
-
-        let client = Client::builder(hyper_util::rt::TokioExecutor::new()).build(https);
+        let client = Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build(build_https_connector(no_verify)?);
 
         Ok(Self {
             inner: client,
@@ -247,79 +258,9 @@ pub(super) fn build_tonic_channel(
     no_verify: bool,
 ) -> Result<tonic::transport::Channel, Box<dyn std::error::Error + Send + Sync>> {
     use hyper::Uri;
-    use hyper_rustls::HttpsConnectorBuilder;
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::pki_types::ServerName;
     use tonic::transport::Endpoint;
 
-    let tls_config = if no_verify {
-        #[derive(Debug)]
-        struct NoServerVerifier;
-        impl ServerCertVerifier for NoServerVerifier {
-            #[inline]
-            fn verify_server_cert(
-                &self,
-                _end_entity: &rustls::pki_types::CertificateDer<'_>,
-                _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-                _server_name: &ServerName<'_>,
-                _ocsp: &[u8],
-                _now: rustls::pki_types::UnixTime,
-            ) -> Result<ServerCertVerified, rustls::Error> {
-                Ok(ServerCertVerified::assertion())
-            }
-            #[inline]
-            fn verify_tls12_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls::pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<HandshakeSignatureValid, rustls::Error> {
-                Ok(HandshakeSignatureValid::assertion())
-            }
-            #[inline]
-            fn verify_tls13_signature(
-                &self,
-                _message: &[u8],
-                _cert: &rustls::pki_types::CertificateDer<'_>,
-                _dss: &rustls::DigitallySignedStruct,
-            ) -> Result<HandshakeSignatureValid, rustls::Error> {
-                Ok(HandshakeSignatureValid::assertion())
-            }
-            #[inline]
-            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                vec![
-                    rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-                    rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-                    rustls::SignatureScheme::ED25519,
-                    rustls::SignatureScheme::RSA_PSS_SHA512,
-                    rustls::SignatureScheme::RSA_PSS_SHA384,
-                    rustls::SignatureScheme::RSA_PSS_SHA256,
-                    rustls::SignatureScheme::RSA_PKCS1_SHA512,
-                    rustls::SignatureScheme::RSA_PKCS1_SHA384,
-                    rustls::SignatureScheme::RSA_PKCS1_SHA256,
-                ]
-            }
-        }
-        ferron_tls::builder::client_config_builder()
-            .map_err(|e| format!("Failed to build TLS config: {e}"))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoServerVerifier))
-            .with_no_client_auth()
-    } else {
-        let root_store = build_root_cert_store()?;
-        ferron_tls::builder::client_config_builder()
-            .map_err(|e| format!("Failed to build TLS config: {e}"))?
-            .with_root_certificates(root_store)
-            .with_no_client_auth()
-    };
-
-    let https = HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config)
-        .https_or_http()
-        .enable_http1()
-        .enable_http2()
-        .build();
-
+    let https = build_https_connector(no_verify)?;
     let uri: Uri = endpoint.parse()?;
     Ok(Endpoint::from(uri).connect_with_connector_lazy(https))
 }
