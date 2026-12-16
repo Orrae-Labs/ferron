@@ -285,12 +285,13 @@ mod tests {
 
     type Handler = Arc<dyn Fn(http::Request<Bytes>) -> http::Response<Full<Bytes>> + Send + Sync>;
 
-    /// A captured request: body bytes plus the content-type and authorization
-    /// headers the transport sent.
+    /// A captured request: body bytes plus the content-type, content-encoding
+    /// and authorization headers the transport sent.
     #[derive(Default)]
     struct CapturedRequest {
         body: Bytes,
         content_type: Option<String>,
+        content_encoding: Option<String>,
         authorization: Option<String>,
     }
 
@@ -382,6 +383,10 @@ mod tests {
                             .headers()
                             .get(http::header::CONTENT_TYPE)
                             .map(|v| v.to_str().unwrap().to_string()),
+                        content_encoding: req
+                            .headers()
+                            .get(http::header::CONTENT_ENCODING)
+                            .map(|v| v.to_str().unwrap().to_string()),
                         authorization: req
                             .headers()
                             .get(http::header::AUTHORIZATION)
@@ -415,6 +420,7 @@ mod tests {
             Some(CONTENT_TYPE_PROTOBUF)
         );
         assert_eq!(captured.authorization.as_deref(), Some("Bearer token"));
+        assert_eq!(captured.content_encoding, None, "no compression configured");
         let decoded = ExportTraceServiceRequest::decode(captured.body.as_ref()).unwrap();
         assert_eq!(decoded, request);
     }
@@ -433,10 +439,11 @@ mod tests {
                             .headers()
                             .get(http::header::CONTENT_TYPE)
                             .map(|v| v.to_str().unwrap().to_string()),
-                        authorization: req
+                        content_encoding: req
                             .headers()
                             .get(http::header::CONTENT_ENCODING)
                             .map(|v| v.to_str().unwrap().to_string()),
+                        authorization: None,
                         body: req.into_body(),
                     })
                     .unwrap();
@@ -461,7 +468,7 @@ mod tests {
 
         assert_eq!(result, ExportResult::Success);
         let captured = captured_rx.try_recv().unwrap();
-        assert_eq!(captured.authorization.as_deref(), Some("gzip"));
+        assert_eq!(captured.content_encoding.as_deref(), Some("gzip"));
         assert_eq!(&captured.body[..2], &[0x1F, 0x8B], "gzip magic bytes");
         let mut gzip_reader = flate2::read::GzDecoder::new(captured.body.as_ref());
         let mut decompressed = Vec::new();
@@ -482,6 +489,7 @@ mod tests {
                             .headers()
                             .get(http::header::CONTENT_TYPE)
                             .map(|v| v.to_str().unwrap().to_string()),
+                        content_encoding: None,
                         authorization: None,
                         body: req.into_body(),
                     })
