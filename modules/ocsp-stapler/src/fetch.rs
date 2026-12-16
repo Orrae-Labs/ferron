@@ -312,8 +312,9 @@ async fn fetch_ocsp_response_inner(
     // Compute next_update across all single responses.
     let mut min_next_update: Option<SystemTime> = None;
     let mut cert_status = None;
+    let now = SystemTime::now();
     for single_res in basic_response.tbs_response_data.responses {
-        crate::verify::verify_single_res(&single_res, &leaf_cert, &issuer_cert)
+        crate::verify::verify_single_res(&single_res, &leaf_cert, &issuer_cert, now)
             .map_err(FetchError::Verify)?;
 
         let Some(mut nu) = single_res.next_update.map(SystemTime::from) else {

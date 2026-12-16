@@ -245,6 +245,7 @@ pub(crate) fn verify_single_res(
     single_res: &SingleResponse,
     leaf_cert: &Certificate,
     issuer_cert: &Certificate,
+    now: SystemTime,
 ) -> Result<()> {
     if single_res.cert_id.issuer_name_hash.as_ref()
         != hash_oid(
@@ -274,15 +275,94 @@ pub(crate) fn verify_single_res(
         return Err(anyhow::anyhow!("Serial number mismatch in OCSP response"));
     }
 
-    // Check if the response falls between the issuer's valid time range,
-    // allowing for a 60-second clock skew to account for network latency and time differences.
-    let now_with_skew = DateTime::<Utc>::from(SystemTime::now() + Duration::from_secs(60));
-    let now = DateTime::<Utc>::from(SystemTime::now());
-    if single_res.this_update > now_with_skew
-        || single_res.next_update.as_ref().is_some_and(|nu| *nu < now)
-    {
+    check_current(
+        &single_res.this_update,
+        single_res.next_update.as_ref(),
+        now,
+    )
+}
+
+/// How far `thisUpdate` may lie ahead of the local clock, to allow for
+/// network latency and clock differences.
+const CLOCK_SKEW: Duration = Duration::from_secs(60);
+
+/// # Errors
+///
+/// Fails when `this_update` is more than `CLOCK_SKEW` after `now`, or
+/// `next_update` is before `now`.
+fn check_current(
+    this_update: &GeneralizedTime,
+    next_update: Option<&GeneralizedTime>,
+    now: SystemTime,
+) -> Result<()> {
+    let latest_this_update = DateTime::<Utc>::from(now + CLOCK_SKEW);
+    let now = DateTime::<Utc>::from(now);
+    if *this_update > latest_this_update || next_update.is_some_and(|nu| *nu < now) {
         return Err(anyhow::anyhow!("OCSP response is not current"));
     }
-
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use chrono::{DateTime, Utc};
+    use rasn::types::GeneralizedTime;
+
+    use super::check_current;
+
+    fn now() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    fn at(time: SystemTime) -> GeneralizedTime {
+        DateTime::<Utc>::from(time).fixed_offset()
+    }
+
+    fn not_current(this_update: SystemTime, next_update: Option<SystemTime>) -> String {
+        check_current(&at(this_update), next_update.map(at).as_ref(), now())
+            .unwrap_err()
+            .to_string()
+    }
+
+    // Requirement: thisUpdate may be at most 60 seconds ahead of the local
+    // clock.
+    #[test]
+    fn this_update_up_to_sixty_seconds_ahead_is_current() {
+        check_current(&at(now()), None, now()).unwrap();
+        check_current(&at(now() + Duration::from_secs(60)), None, now()).unwrap();
+    }
+
+    #[test]
+    fn this_update_more_than_sixty_seconds_ahead_is_refused() {
+        assert_eq!(
+            not_current(now() + Duration::from_secs(61), None),
+            "OCSP response is not current"
+        );
+    }
+
+    // Requirement: a response whose nextUpdate has passed is expired.
+    #[test]
+    fn next_update_at_or_after_now_is_current() {
+        let this_update = at(now() - Duration::from_secs(3600));
+        check_current(&this_update, Some(&at(now())), now()).unwrap();
+        check_current(
+            &this_update,
+            Some(&at(now() + Duration::from_secs(1))),
+            now(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn next_update_in_the_past_is_refused() {
+        assert_eq!(
+            not_current(
+                now() - Duration::from_secs(3600),
+                Some(now() - Duration::from_secs(1))
+            ),
+            "OCSP response is not current"
+        );
+    }
 }
