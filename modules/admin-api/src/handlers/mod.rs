@@ -1,5 +1,3 @@
-//! Admin API axum handlers.
-
 mod config;
 mod status;
 
@@ -18,22 +16,19 @@ use tokio_util::sync::CancellationToken;
 
 use self::status::StatusResponse;
 
-/// Shared state passed to all admin handlers via axum `State` extractor.
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct AdminState {
-    /// The full server configuration, used by the `/config` endpoint.
+    /// Served by the `/config` endpoint.
     pub full_config: std::sync::Arc<ServerConfiguration>,
-    /// Observability event sink for emitting metrics and logs.
     pub events: std::sync::Arc<CompositeEventSink>,
 }
 
-/// Axum middleware that emits per-request metrics for the admin API.
-///
-/// Skips metrics for `/health` (high-frequency probe, low signal).
+/// Emits per-request duration and count metrics, except for `/health`, a
+/// high-frequency probe with little signal.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -55,7 +50,6 @@ where
     let duration = start.elapsed().as_secs_f64();
     let status_code = response.status().as_u16();
 
-    // Skip metrics for /health (frequent probe, low signal)
     if path != "/health" {
         let attrs = vec![
             (
@@ -137,7 +131,6 @@ fn json_response(status: http::StatusCode, body: String) -> Response<Full<Bytes>
     response
 }
 
-/// Emit a structured log event through the observability pipeline.
 fn emit_log(events: &CompositeEventSink, level: LogLevel, message: String, summary: &'static str) {
     events.emit(Event::Log(LogEvent {
         level,
@@ -275,7 +268,7 @@ pub(crate) async fn reload_get_handler() -> Response<Full<Bytes>> {
     json_response(
         http::StatusCode::OK,
         serde_json::json!({
-            "last_reload_time": chrono::DateTime::<chrono::Utc>::from(metrics.last_reload_time).to_rfc3339(), // ISO 8601 format
+            "last_reload_time": chrono::DateTime::<chrono::Utc>::from(metrics.last_reload_time).to_rfc3339(),
             "last_reload_error": metrics.last_reload_error,
             "active_generation": metrics.active_generation,
         })

@@ -1,8 +1,3 @@
-//! Admin API axum router builder.
-//!
-//! Constructs the axum `Router` with routes and middleware
-//! based on the parsed `AdminConfig`.
-
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -18,10 +13,8 @@ use crate::handlers::{
     reload_get_handler, reload_handler, runtime_handler, status_handler,
 };
 
-/// A middleware that enforces Bearer token authentication.
-///
-/// Extracts the `Authorization` header and validates it against the configured token.
-/// Requests to `/health` are always exempt from authentication.
+/// Returns the 401 response for a request without the configured bearer
+/// token, or `None` when the request may proceed. `/health` is always exempt.
 fn bearer_auth_middleware(
     request: &Request<Incoming>,
     auth_token: Option<&str>,
@@ -83,7 +76,7 @@ pub(super) async fn request_fn(
             {
                 return config_handler(state).await;
             }
-            if config.reload
+            if config.reload_post
                 && request.uri().path() == "/reload"
                 && request.method() == hyper::Method::POST
             {

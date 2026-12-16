@@ -19,11 +19,6 @@ const SENSITIVE_DIRECTIVES: &[&str] = &[
     "htpasswd",
 ];
 
-/// Check if a directive name is considered sensitive and should be redacted.
-///
-/// A directive is considered sensitive if its lowercase name contains any of
-/// the configured sensitive keywords (e.g. `private_key`, `tls_cert`,
-/// `auth_token`).
 fn is_sensitive(name: &str) -> bool {
     let name_lower = name.to_lowercase();
     SENSITIVE_DIRECTIVES
@@ -31,7 +26,6 @@ fn is_sensitive(name: &str) -> bool {
         .any(|sensitive| name_lower.contains(sensitive))
 }
 
-/// Serialize a single configuration value to JSON.
 fn value_to_json(value: &ferron_core::config::ServerConfigurationValue) -> Value {
     match value {
         ferron_core::config::ServerConfigurationValue::String(s, _) => Value::String(s.clone()),
@@ -77,11 +71,9 @@ fn block_to_json(
             .map(|entry| {
                 let mut entry_map = Map::new();
 
-                // Serialize args
                 let args_json: Vec<Value> = entry.args.iter().map(value_to_json).collect();
                 entry_map.insert("args".to_string(), Value::Array(args_json));
 
-                // Serialize children if present
                 if let Some(children) = &entry.children {
                     let sensitive_users = name == "users"; // Used by ferron-http-basicauth
                     entry_map.insert(
@@ -108,13 +100,11 @@ pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
     } = config;
     let mut result = Map::new();
 
-    // Global config
     result.insert(
         "global_config".to_string(),
         block_to_json(global_config, false),
     );
 
-    // Ports
     let ports_map: Map<String, Value> = ports
         .iter()
         .map(|(protocol, port_configs)| {
@@ -131,7 +121,6 @@ pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
                         .map(|(filters, block)| {
                             let mut host_map = Map::new();
 
-                            // Filters
                             let ServerConfigurationHostFilters { ip, host } = filters;
                             let mut filters_map = Map::new();
                             if let Some(ip) = ip {
@@ -142,7 +131,6 @@ pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
                             }
                             host_map.insert("filters".to_string(), Value::Object(filters_map));
 
-                            // Block (sanitized)
                             host_map.insert("config".to_string(), block_to_json(block, false));
 
                             Value::Object(host_map)
@@ -195,8 +183,8 @@ mod tests {
         assert!(!is_sensitive("log_level"));
         assert!(!is_sensitive("max_connections"));
 
-        // Single characters that previously caused false positives
-        // (e.g. "m" in "max_memory" was matching "m" from "password"/"secret")
+        // A keyword matches only as a whole substring, so one character
+        // taken from a keyword does not match on its own.
         assert!(!is_sensitive("m"));
         assert!(!is_sensitive("k"));
         assert!(!is_sensitive("s"));

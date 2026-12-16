@@ -1,8 +1,3 @@
-//! Admin API server module.
-//!
-//! Spawns a standalone axum HTTP server on a secondary Tokio runtime
-//! for administrative endpoints.
-
 mod mutex;
 mod router;
 
@@ -27,10 +22,8 @@ const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
 /// Longest wait between `accept` attempts while they keep failing.
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
-/// Admin API module implementing the `Module` trait.
-///
-/// Runs a separate axum HTTP server on a configurable port
-/// using a secondary Tokio runtime (control plane isolation).
+/// Runs the admin HTTP listener on the secondary Tokio runtime, apart from
+/// the runtime that serves client traffic.
 pub struct AdminApiModule {
     generation: ArcSwap<ListenerGeneration>,
 }
@@ -48,8 +41,6 @@ struct ListenerGeneration {
 }
 
 impl AdminApiModule {
-    /// Create a new admin API module.
-    ///
     /// # Errors
     ///
     /// Returns an error when the observability sink for the admin API cannot be
@@ -72,11 +63,8 @@ impl AdminApiModule {
         })
     }
 
-    /// Reload the module with new admin configuration.
-    ///
-    /// Called during configuration reload (SIGHUP) when the `admin {}` block changes.
-    /// Atomically replaces the config and cancels the old reload token to gracefully
-    /// shut down the existing listener.
+    /// Cancels the token of the running listener, which shuts it down
+    /// gracefully, and publishes a new generation for the next `start`.
     ///
     /// # Errors
     ///
@@ -89,10 +77,8 @@ impl AdminApiModule {
         admin_config: AdminConfig,
         full_config: Arc<ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Cancel the old reload token to trigger graceful shutdown
         self.generation.load().reload_token.cancel();
 
-        // Rebuild the observability sink with the new config
         let events =
             ferron_observability::build_composite_sink(registry, &full_config.global_config, None)?;
 
@@ -119,7 +105,6 @@ impl Module for AdminApiModule {
         let events = Arc::clone(&generation.events);
         let reload_token = generation.reload_token.clone();
 
-        // Spawn on secondary runtime (control plane isolation)
         runtime.spawn_secondary_task(async move {
             let listener_mutex = mutex::ListenerMutexGuard::acquire().await;
             let state = AdminState {

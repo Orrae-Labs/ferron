@@ -1,46 +1,29 @@
-//! Admin API configuration parsing.
-//!
-//! Parses the `admin { ... }` block from global configuration.
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use ferron_core::config::ServerConfigurationBlock;
 
-/// Parsed admin API configuration.
-///
-/// Created from the `admin { ... }` global configuration block.
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each bool is an independent on/off switch for one endpoint, read from its own directive; every combination is valid, so there is no state machine to model"
 )]
 pub struct AdminConfig {
-    /// Address to bind the admin HTTP listener.
     pub listen: SocketAddr,
-    /// Optional bearer token for authenticating admin API requests.
-    /// When `Some`, clients must send `Authorization: Bearer <token>` header.
+    /// When `Some`, clients must send an `Authorization: Bearer <token>` header.
     /// The `/health` endpoint is always exempt from authentication.
     pub auth_token: Option<String>,
-    /// Whether the `/health` endpoint is enabled.
     pub health: bool,
-    /// Whether the `/status` endpoint is enabled.
     pub status: bool,
-    /// Whether the `/config` endpoint is enabled.
     pub config: bool,
-    /// Whether the `/reload` POST endpoint is enabled.
-    pub reload: bool,
-    /// Whether the `/reload` GET endpoint is enabled.
+    pub reload_post: bool,
     pub reload_get: bool,
-    /// Whether the `/runtime` endpoint is enabled.
     pub runtime: bool,
 }
 
 impl AdminConfig {
-    /// Parse admin configuration from the global config block.
-    ///
-    /// Looks for the `admin` directive with a nested configuration block.
-    /// Returns `None` if the `admin` directive is not present (admin API disabled).
+    /// Returns `None` when the global block has no `admin` directive, which
+    /// disables the admin API.
     #[must_use]
     pub fn from_global(global_config: &ServerConfigurationBlock) -> Option<Self> {
         let admin_entries = global_config.directives.get("admin")?;
@@ -54,7 +37,7 @@ impl AdminConfig {
         let health = parse_bool_flag(admin_block, "health").unwrap_or(true);
         let status = parse_bool_flag(admin_block, "status").unwrap_or(true);
         let config = parse_bool_flag(admin_block, "config").unwrap_or(true);
-        let reload = parse_bool_flag(admin_block, "reload").unwrap_or(true);
+        let reload_post = parse_bool_flag(admin_block, "reload").unwrap_or(true);
         let reload_get = parse_bool_flag(admin_block, "reload_get").unwrap_or(true);
         let runtime = parse_bool_flag(admin_block, "runtime").unwrap_or(true);
 
@@ -64,14 +47,13 @@ impl AdminConfig {
             health,
             status,
             config,
-            reload,
+            reload_post,
             reload_get,
             runtime,
         })
     }
 }
 
-/// Parse the `listen` directive from the admin config block.
 fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
     let entries = block.directives.get("listen")?;
     let entry = entries.first()?;
@@ -80,9 +62,6 @@ fn parse_listen(block: &ServerConfigurationBlock) -> Option<SocketAddr> {
     addr_str.parse().ok()
 }
 
-/// Parse a string value from the config block.
-///
-/// Returns `None` if the directive is not present.
 fn parse_string_value(block: &ServerConfigurationBlock, directive: &str) -> Option<String> {
     let entries = block.directives.get(directive)?;
     let entry = entries.first()?;
@@ -92,9 +71,6 @@ fn parse_string_value(block: &ServerConfigurationBlock, directive: &str) -> Opti
         .and_then(|v| v.as_string_with_interpolations(&HashMap::new()))
 }
 
-/// Parse a boolean flag from the admin config block.
-///
-/// Returns `None` if the directive is not present.
 /// Accepts `true`, `false`, or bare presence (counts as `true`).
 fn parse_bool_flag(block: &ServerConfigurationBlock, directive: &str) -> Option<bool> {
     let entries = block.directives.get(directive)?;
