@@ -122,7 +122,6 @@ pub struct AcmeConfig {
     pub domains: Vec<String>,
     /// The port of the TLS listener the certificate is for.
     pub port: u16,
-    /// The type of challenge to use.
     pub challenge_type: ChallengeType,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
@@ -152,7 +151,6 @@ pub struct AcmeConfig {
     pub save_paths: Option<(PathBuf, PathBuf)>,
     /// Command to run after certificate issuance.
     pub post_obtain_command: Option<String>,
-    /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
 }
@@ -161,7 +159,6 @@ pub struct AcmeConfig {
 pub struct AcmeOnDemandConfig {
     /// The Rustls client configuration for ACME communication.
     pub rustls_client_config: ClientConfig,
-    /// The type of challenge to use.
     pub challenge_type: ChallengeType,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
@@ -183,7 +180,6 @@ pub struct AcmeOnDemandConfig {
     pub port: u16,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<AskEndpoint>,
-    /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// The profile for this provider.
     pub profile: Option<String>,
@@ -198,7 +194,6 @@ pub struct AcmeOnDemandConfig {
 pub struct AcmeOnDemandConfigData {
     /// The Rustls client configuration for ACME communication.
     pub rustls_client_config: ClientConfig,
-    /// The type of challenge to use.
     pub challenge_type: ChallengeType,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
@@ -220,7 +215,6 @@ pub struct AcmeOnDemandConfigData {
     pub port: u16,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<AskEndpoint>,
-    /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
 }
@@ -344,7 +338,6 @@ impl AcmeOnDemandConfig {
     }
 }
 
-/// Get the first string value for a directive.
 fn first_value(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
     config
         .get_value(name)

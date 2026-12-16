@@ -38,7 +38,6 @@ pub enum AcmeCache {
 }
 
 impl AcmeCache {
-    /// Returns the backing directory for file caches.
     #[must_use]
     pub fn cache_dir(&self) -> Option<PathBuf> {
         match self {
@@ -47,7 +46,6 @@ impl AcmeCache {
         }
     }
 
-    /// Gets data from the cache.
     pub async fn get(&self, key: &str) -> Option<Vec<u8>> {
         if !is_valid_key(key) {
             return None;
@@ -58,8 +56,6 @@ impl AcmeCache {
         }
     }
 
-    /// Sets data in the cache.
-    ///
     /// File writes are atomic (`tmp + fsync + rename`) so peers on a shared
     /// filesystem never observe partially written JSON. Temp files are
     /// dot-prefixed (`.<key>.tmp.<pid>.<n>`) so `challenge_*` / `lock_*`
@@ -114,7 +110,6 @@ impl AcmeCache {
         }
     }
 
-    /// Removes data from the cache.
     pub async fn remove(&self, key: &str) {
         if !is_valid_key(key) {
             return;
@@ -150,7 +145,6 @@ pub fn is_valid_key(key: &str) -> bool {
     true
 }
 
-/// Serialized certificate cache data.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CertificateCacheData {
     pub certificate_chain_pem: String,
@@ -262,13 +256,11 @@ pub fn get_cert_lock_key(config: &crate::config::AcmeConfig) -> String {
     format!("lock_{}", get_certificate_cache_key(config))
 }
 
-/// Generates the lockfile key paired with an account cache key.
 #[must_use]
 pub fn get_account_lock_key(contact: &[String], directory: &str) -> String {
     format!("lock_{}", get_account_cache_key(contact, directory))
 }
 
-/// Generates the lockfile key paired with a hostname (on-demand) cache key.
 #[must_use]
 pub fn get_hostname_lock_key(port: u16, sni_hostname: Option<&str>) -> String {
     format!("lock_{}", get_hostname_cache_key(port, sni_hostname))

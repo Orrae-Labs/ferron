@@ -27,7 +27,9 @@ pub enum AcmeResolverInner {
     OnDemand(SniResolverLock),
 }
 
-/// An ACME resolver that resolves a single certified key.
+/// Resolves the ACME-obtained certificate for a handshake from its
+/// [`AcmeResolverInner`] source, and queues an on-demand request when there is
+/// none yet.
 ///
 /// Used as the inner resolver in `TlsAcmeResolver`.
 #[derive(Debug)]
@@ -37,7 +39,6 @@ pub struct AcmeResolver {
 }
 
 impl AcmeResolver {
-    /// Creates a new `AcmeResolver` from its certificate source.
     #[must_use]
     pub const fn new(
         source: AcmeResolverInner,
@@ -85,48 +86,31 @@ use ferron_tls::config::OcspConfig;
 /// `ServerConfig`. If the client sends the `acme-tls/1` ALPN, the resolver looks
 /// up the matching challenge certificate from the shared TLS-ALPN-01 locks.
 pub struct TlsAcmeResolver {
-    /// TLS configuration builder used for constructing server configs
     tls_config_builder:
         rustls::ConfigBuilder<rustls::ServerConfig, rustls::server::WantsServerCert>,
-    /// The main resolver for the ACME-obtained certificate.
     acme_resolver: Arc<AcmeResolver>,
-    /// Optional shared list of TLS-ALPN-01 data locks.
     tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
-    /// ALPN protocols to advertise (e.g. h2, http/1.1).
     alpn_protocols: Vec<Vec<u8>>,
     /// Set when OCSP stapling is enabled.
     ocsp_handle: OcspHandle,
-    /// Ticket key ticketer.
     ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
-    /// Error message lock
     error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// Shared file cache dirs for distributed TLS-ALPN-01 fallback.
     challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
 }
 
-/// OCSP service handle type alias.
 type OcspHandle = Option<ferron_ocsp::OcspServiceHandle>;
 
 /// Per-listener settings applied to every served `ServerConfig`.
 pub struct TlsServingOptions {
-    /// ALPN protocols to advertise in the TLS handshake.
     pub alpn_protocols: Vec<Vec<u8>>,
     /// Set when OCSP stapling is enabled; see [`get_ocsp_handle_if_enabled`].
     pub ocsp_handle: OcspHandle,
-    /// Optional ticket key ticketer.
     pub ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
 }
 
 impl TlsAcmeResolver {
-    /// Creates a new `TlsAcmeResolver`.
-    ///
-    /// # Arguments
-    /// * `source` - Where the resolver finds the ACME-obtained certified key.
-    /// * `tls_alpn_01_resolvers` - Optional shared list of TLS-ALPN-01 data locks.
-    /// * `serving` - ALPN, OCSP and session ticket settings.
-    /// * `on_demand_tx` - On-demand request channel and port, in on-demand mode.
-    /// * `error_message` - Lock for provisioning error message
-    /// * `challenge_cache_dirs` - Shared file cache dirs for TLS-ALPN-01 fallback.
+    /// `on_demand_tx` is set in on-demand mode only, with the listener port.
     #[must_use]
     pub fn new(
         tls_config_builder: rustls::ConfigBuilder<
@@ -169,9 +153,8 @@ impl TlsAcmeResolver {
 
     /// Falls back to challenge files published by peers on the shared cache.
     ///
-    /// Fully synchronous (`blocking_read` + `std::fs`) because the handshake
-    /// runs on the primary runtime without a Tokio reactor, where `tokio::fs`
-    /// would panic.
+    /// Uses `try_read` and `zincio::fs` because the handshake runs on the
+    /// primary runtime without a Tokio reactor, where `tokio::fs` would panic.
     #[expect(
         clippy::future_not_send,
         reason = "TLS handshakes run on the thread-per-core runtime with zincio filesystem calls, so the future never moves between threads"

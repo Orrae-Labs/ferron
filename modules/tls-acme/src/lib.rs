@@ -976,7 +976,6 @@ async fn provision_and_report(
     }
 }
 
-/// Helper to emit log events through the event sink.
 pub fn emit_log(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     level: LogLevel,
@@ -995,7 +994,6 @@ pub fn emit_log(
     }));
 }
 
-/// Helper to emit metric events through the event sink.
 pub(crate) fn emit_metric(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
     name: &'static str,
