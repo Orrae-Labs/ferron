@@ -87,8 +87,6 @@ pub struct ConfigurationMetadata {
     pub config_files: Vec<PathBuf>,
 }
 
-/// Result type for `ConfigurationAdapter::adapt()`.
-///
 /// Contains the parsed configuration, a watcher for future changes,
 /// and metadata about the configuration source.
 pub type AdaptResult = Result<

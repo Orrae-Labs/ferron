@@ -80,7 +80,6 @@ impl Default for LayeredConfiguration {
 }
 
 impl LayeredConfiguration {
-    /// Create a new empty layered configuration.
     #[inline]
     #[must_use]
     pub fn new() -> Self {

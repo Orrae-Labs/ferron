@@ -43,7 +43,9 @@ pub struct ConfigurationValidatorScopedKey {
     pub module: String,
 }
 
-/// Macro for creating [`ConfigurationValidatorScopedKey`] values.
+/// Builds a [`ConfigurationValidatorScopedKey`]. The namespace must be a
+/// string literal; the module is any value with `to_string`. The expansion
+/// names `::ferron_core`, so it is for use outside this crate.
 #[macro_export]
 macro_rules! config_validator_scoped_key {
     ($namespace:literal, $module:expr_2021) => {
@@ -307,11 +309,8 @@ fn format_location(block_name: Option<&str>, span: Option<&ServerConfigurationSp
 /// reported to the user (or exposed via the admin API as JSON).
 #[derive(Clone, Debug, Serialize)]
 pub struct ConfigurationValidatorDiagnostic {
-    /// The kind of the diagnostic.
     pub kind: ConfigurationValidatorDiagnosticKind,
-    /// A human-readable message describing the diagnostic.
     pub message: String,
-    /// The span in the configuration file where this diagnostic occurred.
     pub span: Option<ServerConfigurationSpan>,
     /// Optional scope for the diagnostic (e.g., a specific block).
     pub scope: Option<String>,
@@ -387,7 +386,6 @@ impl Serialize for ConfigurationValidatorDiagnosticKind {
 // data in fields, keeping the span.
 #[derive(Debug)]
 pub struct ConfigurationValidationError {
-    /// The underlying error that occurred.
     pub inner: Box<dyn std::error::Error>,
     /// The span of the configuration that caused the error, if known.
     pub span: Option<ServerConfigurationSpan>,

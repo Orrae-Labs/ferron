@@ -41,7 +41,6 @@ mod macros;
 pub mod validator;
 
 pub use duration::*;
-//pub use macros::*;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -134,7 +133,6 @@ pub struct ServerConfigurationBlock {
     pub directives: Arc<FxHashMap<String, Vec<ServerConfigurationDirectiveEntry>>>,
     /// Named matcher expressions for conditional directives
     pub matchers: FxHashMap<String, ServerConfigurationMatcher>,
-    /// Source location of this block
     pub span: Option<ServerConfigurationSpan>,
 }
 
@@ -226,16 +224,13 @@ impl ServerConfigurationBlock {
 /// arguments and optional child block.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ServerConfigurationDirectiveEntry {
-    /// Arguments provided to this directive
     pub args: Vec<ServerConfigurationValue>,
     /// Optional nested configuration block
     pub children: Option<ServerConfigurationBlock>,
-    /// Source location of this directive
     pub span: Option<ServerConfigurationSpan>,
 }
 
 impl ServerConfigurationDirectiveEntry {
-    /// Get the first argument value.
     #[inline]
     #[must_use]
     pub fn get_value(&self) -> Option<&ServerConfigurationValue> {
@@ -293,7 +288,6 @@ fn push_unresolved_variable(result: &mut String, var: &str) {
 }
 
 impl ServerConfigurationValue {
-    /// Get this value as a string reference, if it is a string.
     #[inline]
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
@@ -343,7 +337,6 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// Get this value as an integer, if it is a number.
     #[inline]
     #[must_use]
     pub const fn as_number(&self) -> Option<i64> {
@@ -354,7 +347,6 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// Get this value as a float, if it is a float.
     #[inline]
     #[must_use]
     pub const fn as_float(&self) -> Option<f64> {
@@ -365,7 +357,6 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// Get this value as a boolean, if it is a boolean.
     #[inline]
     #[must_use]
     pub const fn as_boolean(&self) -> Option<bool> {
@@ -376,7 +367,14 @@ impl ServerConfigurationValue {
         }
     }
 
-    /// Get this value as a duration, if it is a duration.
+    /// `Number` is whole seconds (`None` when negative), `Float` is seconds,
+    /// and `String` is parsed by [`parse_duration`] (`None` when it does not
+    /// parse). Other variants give `None`.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a `Float` that is negative, not finite, or too large for a
+    /// [`Duration`].
     // FIXME: `None` means both "not a duration type" and "a malformed
     // duration string"; `parse_duration`'s error is dropped, so validators
     // can only print a generic message. Return a typed error instead.
@@ -508,7 +506,6 @@ pub enum ServerConfigurationMatcherOperator {
 /// [`HashMap<String, String>`](std::collections::HashMap) does direct
 /// key lookup.
 pub trait Variables {
-    /// Resolve a variable by name, returning its string value if found.
     fn resolve(&self, name: &str) -> Option<String>;
 
     /// Resolve `{{env.NAME}}`; `name` is `NAME`. The default reads the
@@ -520,7 +517,6 @@ pub trait Variables {
 }
 
 impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
-    /// Resolve variables from a `HashMap` by direct lookup.
     #[inline]
     fn resolve(&self, name: &str) -> Option<String> {
         self.get(name).cloned()
