@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use protox::prost::Message;
 
@@ -110,8 +110,10 @@ fn main() -> BuildResult {
     Ok(())
 }
 
-/// List all `.proto` files under the `opentelemetry-proto` directory.
-fn walkdir_proto_files(dir: &PathBuf) -> Vec<PathBuf> {
+// FIXME: an unreadable directory or entry is skipped, so its `.proto` files
+// get no `cargo:rerun-if-changed` line and a change to them does not rerun the
+// build script. Return the read error instead.
+fn walkdir_proto_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
