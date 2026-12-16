@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::cert;
-use crate::fetch::{OcspHttpClient, build_https_connector, fetch_ocsp_response};
+use crate::fetch::{FetchError, OcspHttpClient, build_https_connector, fetch_ocsp_response};
 use crate::telemetry::{emit_log, emit_metric};
 
 /// Logging target used by all events emitted from this module.
@@ -263,7 +263,7 @@ fn report_fetch_error(
     cert: &[CertificateDer<'static>],
     host: String,
     duration: f64,
-    error: &anyhow::Error,
+    error: &FetchError,
 ) {
     let ident = cert::cert_identifier(cert);
     emit_log(
