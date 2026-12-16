@@ -264,6 +264,12 @@ impl Module for StatsdObservabilityModule {
     }
 }
 
+struct ConnectedTarget {
+    host: String,
+    port: u16,
+    socket: tokio::net::UdpSocket,
+}
+
 /// Consume metric events from the channel and send them to the `StatsD` server
 /// as UDP datagrams. The UDP socket is recreated when the target address
 /// changes (for example, after a configuration reload).
@@ -272,7 +278,7 @@ async fn run_statsd_consumer(
     cancel_token: tokio_util::sync::CancellationToken,
 ) {
     let reload_token = RELOAD_TOKEN.load_full();
-    let mut sender: Option<(String, u16, tokio::net::UdpSocket, SocketAddr)> = None;
+    let mut target: Option<ConnectedTarget> = None;
     let mut baggage_tracker = DistinctValueTracker::new();
 
     while let Some(msg) = tokio::select! {
@@ -290,8 +296,8 @@ async fn run_statsd_consumer(
 
         let config = StatsdBackendConfig::parse_config(&msg.log_config);
 
-        let needs_socket = match sender.as_ref() {
-            Some((host, port, _, _)) => *host != config.host || *port != config.port,
+        let needs_socket = match target.as_ref() {
+            Some(connected) => connected.host != config.host || connected.port != config.port,
             None => true,
         };
 
@@ -307,7 +313,11 @@ async fn run_statsd_consumer(
             match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
                 Ok(socket) => match socket.connect(addr).await {
                     Ok(()) => {
-                        sender = Some((config.host.clone(), config.port, socket, addr));
+                        target = Some(ConnectedTarget {
+                            host: config.host.clone(),
+                            port: config.port,
+                            socket,
+                        });
                     }
                     Err(err) => {
                         ferron_core::log_warn!(
@@ -325,7 +335,7 @@ async fn run_statsd_consumer(
             }
         }
 
-        let Some((_, _, socket, _)) = sender.as_ref() else {
+        let Some(ConnectedTarget { socket, .. }) = target.as_ref() else {
             continue;
         };
 
