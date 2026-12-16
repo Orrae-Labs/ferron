@@ -293,7 +293,7 @@ fn config_cache_key(config: &PrometheusBackendConfig) -> String {
 
 fn init_provider(
     config: &PrometheusBackendConfig,
-    reload_token: CancellationToken,
+    module_cancel_token: CancellationToken,
     control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     listener_mutex: &ListenerMutexGuard,
 ) -> PrometheusProviderCache {
@@ -339,7 +339,7 @@ fn init_provider(
         if let Err(err) = endpoint_listener_fn(
             socket_addr,
             auth_token,
-            reload_token,
+            module_cancel_token,
             endpoint_state,
             listener_mutex,
         )

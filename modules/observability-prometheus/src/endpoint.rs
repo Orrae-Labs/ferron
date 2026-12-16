@@ -40,7 +40,7 @@ fn plain_response(status: http::StatusCode, body: &'static [u8]) -> Response<Ful
 }
 
 /// A middleware that enforces Bearer token authentication for the metrics endpoint.
-fn bearer_auth_middleware(
+fn reject_unauthorized(
     request: &Request<Incoming>,
     auth_token: Option<&str>,
 ) -> Option<Response<Full<Bytes>>> {
@@ -73,7 +73,7 @@ fn bearer_auth_middleware(
 pub(crate) async fn endpoint_listener_fn(
     listen: SocketAddr,
     auth_token: Option<Arc<str>>,
-    reload_token: CancellationToken,
+    module_cancel_token: CancellationToken,
     endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -122,7 +122,7 @@ pub(crate) async fn endpoint_listener_fn(
     };
 
     tokio::select! {
-        () = reload_token.cancelled() => {
+        () = module_cancel_token.cancelled() => {
             ferron_core::log_info!("Prometheus endpoint shutting down (reload)");
         }
         _ = server => {}
@@ -138,8 +138,8 @@ async fn request_fn(
     auth_token: Option<Arc<str>>,
     endpoint_state: EndpointState,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
-    if let Some(auth_res) = bearer_auth_middleware(&request, auth_token.as_deref()) {
-        return Ok(auth_res);
+    if let Some(rejection) = reject_unauthorized(&request, auth_token.as_deref()) {
+        return Ok(rejection);
     }
 
     if request.uri().path() == "/metrics" {
