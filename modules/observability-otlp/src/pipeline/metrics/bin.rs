@@ -50,8 +50,6 @@
 //! the property tests therefore accept a tolerance of one tenth of the
 //! bucket width, so only real mapping errors are rejected.
 
-use std::sync::OnceLock;
-
 use ferron_core::cast::f64_to_i64_saturating;
 
 /// Maximum scale of the Base2 exponential histogram (parity with the SDK
@@ -136,12 +134,9 @@ pub(super) fn get_bin(value: f64, scale: Scale) -> i32 {
         // integer; no floating rounding.
         return ((exp - 1) << scale) - 1;
     }
-    // `scale` is in 1..=EXPO_MAX_SCALE here, so the table always has it; the
-    // fallback computes the same factor directly.
-    let factor = usize::try_from(scale)
-        .ok()
-        .and_then(|index| scale_factors().get(index).copied())
-        .unwrap_or_else(|| std::f64::consts::LOG2_E * 2f64.powi(i32::from(scale)));
+    // `scale` is in 1..=EXPO_MAX_SCALE here, so the shift cannot overflow,
+    // and scaling by a power of two is exact: this is `LOG2_E * 2^scale`.
+    let factor = std::f64::consts::LOG2_E * f64::from(1u32 << scale.unsigned_abs());
     // `log2(frac) * 2^s` lies in (-2^s, 0], which always fits in `i32`.
     let fraction_bins =
         i32::try_from(f64_to_i64_saturating(frac.ln() * factor)).unwrap_or(i32::MIN);
@@ -179,22 +174,6 @@ pub(super) const fn scale_delta(max_size: i32, bin: i32, start_bin: i32, length:
         }
     }
     count
-}
-
-static SCALE_FACTORS: OnceLock<[f64; 21]> = OnceLock::new();
-
-/// Precomputed `LOG2_E * 2^scale` factors used by the bin formula.
-#[inline]
-fn scale_factors() -> &'static [f64; 21] {
-    SCALE_FACTORS.get_or_init(|| {
-        // Doubling is exact in f64, so entry `i` is exactly `LOG2_E * 2^i`.
-        let mut factor = std::f64::consts::LOG2_E;
-        std::array::from_fn(|_| {
-            let current = factor;
-            factor *= 2.0;
-            current
-        })
-    })
 }
 
 /// Break a positive float into `(frac, exp)` with `value == frac * 2^exp`
