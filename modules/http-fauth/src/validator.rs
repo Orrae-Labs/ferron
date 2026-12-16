@@ -27,38 +27,36 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
         let mut no_verification_warn: Option<ServerConfigurationSpan> = None;
         {
             let used_directives = &mut ctx.used_directives;
-            if is_global {
-                // Manual validation for auth_to_concurrent_conns directive
-                if let Some(directives) =
+            if is_global
+                && let Some(directives) =
                     config.directives.get(stringify!(auth_to_concurrent_conns))
-                {
-                    used_directives.insert(stringify!(auth_to_concurrent_conns).to_string());
-                    for directive in directives {
-                        let [arg] = directive.args.as_slice() else {
+            {
+                used_directives.insert(stringify!(auth_to_concurrent_conns).to_string());
+                for directive in directives {
+                    let [arg] = directive.args.as_slice() else {
+                        return Err(ConfigurationValidationError::from(format!(
+                            "Invalid directive '{}': expected {} argument(s), got {}",
+                            stringify!(auth_to_concurrent_conns),
+                            1,
+                            directive.args.len()
+                        ))
+                        .with_span(entry_span(directive)));
+                    };
+                    match arg {
+                        ServerConfigurationValue::Number(limit, _) if *limit > 0 => {}
+                        ServerConfigurationValue::Boolean(false, _) => {
+                            concurrent_conns_warn = entry_span(directive);
+                        }
+                        ServerConfigurationValue::Number(..)
+                        | ServerConfigurationValue::String(..)
+                        | ServerConfigurationValue::Float(..)
+                        | ServerConfigurationValue::Boolean(true, _)
+                        | ServerConfigurationValue::InterpolatedString(..) => {
                             return Err(ConfigurationValidationError::from(format!(
-                                "Invalid directive '{}': expected {} argument(s), got {}",
-                                stringify!(auth_to_concurrent_conns),
-                                1,
-                                directive.args.len()
+                                "Invalid directive '{}': invalid type",
+                                stringify!(auth_to_concurrent_conns)
                             ))
                             .with_span(entry_span(directive)));
-                        };
-                        match arg {
-                            ServerConfigurationValue::Number(limit, _) if *limit > 0 => {}
-                            ServerConfigurationValue::Boolean(false, _) => {
-                                concurrent_conns_warn = entry_span(directive);
-                            }
-                            ServerConfigurationValue::Number(..)
-                            | ServerConfigurationValue::String(..)
-                            | ServerConfigurationValue::Float(..)
-                            | ServerConfigurationValue::Boolean(true, _)
-                            | ServerConfigurationValue::InterpolatedString(..) => {
-                                return Err(ConfigurationValidationError::from(format!(
-                                    "Invalid directive '{}': invalid type",
-                                    stringify!(auth_to_concurrent_conns)
-                                ))
-                                .with_span(entry_span(directive)));
-                            }
                         }
                     }
                 }

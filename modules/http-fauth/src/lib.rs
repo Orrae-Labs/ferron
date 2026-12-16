@@ -19,20 +19,16 @@ mod validator;
 const DEFAULT_CONCURRENT_CONNECTIONS: usize = 16384;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Body type used for forwarded auth requests.
 type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
 
-/// Connection pool key for forwarded authentication.
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
 struct ConnpoolKey {
     url: String,
     unix_socket: Option<String>,
 }
 
-/// Connection pool item containing the HTTP client.
 type ConnpoolItem = connpool::Item<ConnpoolKey, ConnpoolItemInner>;
 
-/// Inner connection pool item.
 struct ConnpoolItemInner {
     client: SendRequestWrapper,
 }

@@ -72,8 +72,9 @@ impl SendRequestWrapper {
                         && self.last_used.elapsed()
                             > dl - std::time::Instant::now() + self.last_used.elapsed()
                     {
-                        // Hmm... This shoudldn't happen since timeout check is in
-                        // Poll::Pending...
+                        // FIXME: this branch is empty, so a ready pooled connection is reused
+                        // however long it sat idle; the deadline is checked only while the
+                        // connection is pending, and only when the connection wakes the task.
                     }
                     Poll::Ready(true)
                 }
@@ -218,7 +219,6 @@ where
     }
 }
 
-/// Establish a new connection to the authentication backend.
 #[expect(
     clippy::future_not_send,
     reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -261,18 +261,13 @@ async fn establish_connection(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ForwardedAuthClient {
-    /// Connection pool
     pool: Arc<connpool::Pool<ConnpoolKey, ConnpoolItemInner>>,
-    /// TLS client config
     tls_config: Arc<ClientConfig>,
-    /// Keep-alive idle timeout
     idle_timeout: Option<Duration>,
-    /// Per-upstream local limits
-    local_limits: Arc<RwLock<HashMap<String, usize>>>,
+    local_limit_index_by_upstream: Arc<RwLock<HashMap<String, usize>>>,
 }
 
 impl ForwardedAuthClient {
-    /// Create a new forwarded authentication client.
     #[expect(
         clippy::expect_used,
         reason = "the aws-lc-rs default provider supports TLS 1.2 and 1.3, so selecting the safe default protocol versions cannot fail"
@@ -291,11 +286,10 @@ impl ForwardedAuthClient {
             pool: Arc::new(connpool::Pool::new(global_limit)),
             tls_config,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
-            local_limits: Arc::new(RwLock::new(HashMap::new())),
+            local_limit_index_by_upstream: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// Establish a new connection to the authentication backend.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -313,7 +307,7 @@ impl ForwardedAuthClient {
             // platforms; the full implementation is the `#[cfg(unix)]` branch below.
             #[cfg(not(unix))]
             {
-                let _ = unix_path; // Discard the variable to avoid unused variable warning
+                let _ = unix_path;
                 Err("Unix sockets are not supported on this platform".into())
             }
 
@@ -345,7 +339,6 @@ impl ForwardedAuthClient {
         }
     }
 
-    /// Get or create a connection from the pool.
     #[expect(
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
@@ -354,18 +347,16 @@ impl ForwardedAuthClient {
         &self,
         key: &ConnpoolKey,
         no_verification: bool,
-        local_limit: Option<usize>,
+        local_limit_index: Option<usize>,
     ) -> Result<ConnpoolItem, Box<dyn std::error::Error + Send + Sync>> {
-        // Try to get from pool first
         let mut item = self
             .pool
-            .pull_with_wait_local_limit(key.clone(), local_limit)
+            .pull_with_wait_local_limit(key.clone(), local_limit_index)
             .await;
-        if let Some(inner) = item.inner_mut() {
-            // Check if connection is still alive
-            if inner.client.wait_ready(self.idle_timeout).await {
-                return Ok(item);
-            }
+        if let Some(inner) = item.inner_mut()
+            && inner.client.wait_ready(self.idle_timeout).await
+        {
+            return Ok(item);
         }
 
         let established = self.establish_connection(key, no_verification).await?;
@@ -375,22 +366,24 @@ impl ForwardedAuthClient {
         Ok(item)
     }
 
-    /// Set local connection limit for a specific upstream.
     pub(crate) async fn set_local_limit(&self, upstream_url: &str, limit: usize) {
-        if self.local_limits.read().await.contains_key(upstream_url) {
-            // Fast path: limit is already set, no need to update
+        if self
+            .local_limit_index_by_upstream
+            .read()
+            .await
+            .contains_key(upstream_url)
+        {
             return;
         }
-        let mut limits = self.local_limits.write().await;
+        let mut limits = self.local_limit_index_by_upstream.write().await;
         if let std::collections::hash_map::Entry::Vacant(e) = limits.entry(upstream_url.to_string())
         {
             e.insert(self.pool.set_local_limit(limit));
         }
     }
 
-    /// Get local connection limit for a specific upstream.
-    pub(crate) async fn get_local_limit(&self, upstream_url: &str) -> Option<usize> {
-        let limits = self.local_limits.read().await;
+    pub(crate) async fn local_limit_index(&self, upstream_url: &str) -> Option<usize> {
+        let limits = self.local_limit_index_by_upstream.read().await;
         limits.get(upstream_url).copied()
     }
 }

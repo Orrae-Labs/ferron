@@ -17,18 +17,15 @@ use crate::client::ForwardedAuthClient;
 use crate::config::{ForwardedAuthConfig, parse_forwarded_auth_from_context};
 use crate::{ConnpoolKey, ProxyBody};
 
-/// Pipeline stage that handles forwarded authentication.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ForwardedAuthenticationStage {
-    /// Shared HTTP client for authentication requests.
     client: Arc<ForwardedAuthClient>,
 }
 
 impl ForwardedAuthenticationStage {
-    /// Create a new forwarded authentication stage.
     pub(crate) const fn new(client: Arc<ForwardedAuthClient>) -> Self {
         Self { client }
     }
@@ -102,7 +99,6 @@ impl ForwardedAuthenticationStage {
         )
     }
 
-    /// Build the authentication request to send to the backend.
     fn build_auth_request(
         ctx: &HttpContext,
         config: &ForwardedAuthConfig,
@@ -124,7 +120,6 @@ impl ForwardedAuthenticationStage {
             .uri(auth_uri)
             .method(config.method.clone());
 
-        // Copy headers from original request to auth request
         let Some(headers) = auth_request.headers_mut() else {
             return Err("Failed to get headers for auth request".into());
         };
@@ -238,11 +233,11 @@ impl ForwardedAuthenticationStage {
         if let Some(limit) = config.connection_limit {
             self.client.set_local_limit(&pool_key.url, limit).await;
         }
-        let local_limit = self.client.get_local_limit(&pool_key.url).await;
+        let local_limit_index = self.client.local_limit_index(&pool_key.url).await;
 
         let mut conn_item = match self
             .client
-            .get_connection(&pool_key, config.no_verification, local_limit)
+            .get_connection(&pool_key, config.no_verification, local_limit_index)
             .await
         {
             Ok(conn) => conn,
@@ -336,7 +331,6 @@ fn on_auth_success<B>(
         for header_name in &config.copy_headers {
             if auth_headers.contains_key(header_name) {
                 request_headers.remove(header_name);
-                // Copy all values from auth response
                 for header_value in auth_headers.get_all(header_name) {
                     request_headers.append(header_name.clone(), header_value.clone());
                 }
@@ -381,7 +375,6 @@ fn on_auth_failure(
     auth_response: http::Response<hyper::body::Incoming>,
 ) {
     let auth_status = auth_response.status();
-    // Authentication failed - return the auth response as the final response
     if config.intercept_errors {
         ctx.res = Some(ferron_http::HttpResponse::BuiltinError(
             auth_status.as_u16(),
@@ -445,7 +438,7 @@ impl Stage<HttpContext> for ForwardedAuthenticationStage {
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         let configs = match parse_forwarded_auth_from_context(ctx) {
-            Ok(cfgs) if cfgs.is_empty() => return Ok(StageOutcome::Continue), // No forwarded auth configured
+            Ok(cfgs) if cfgs.is_empty() => return Ok(StageOutcome::Continue),
             Ok(cfgs) => cfgs,
             Err(e) => {
                 respond_internal_error(

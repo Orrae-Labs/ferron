@@ -6,24 +6,18 @@ use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use http::Method;
 use http::header::HeaderName;
 
-/// Parsed forwarded authentication configuration.
 #[derive(Clone, Debug)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ForwardedAuthConfig {
-    /// Authentication backend URL
     pub backend_url: String,
-    /// Unix socket path (optional)
     pub unix_socket: Option<String>,
-    /// Connection limit for this backend
     pub connection_limit: Option<usize>,
-    /// Disable TLS certificate verification
     pub no_verification: bool,
     /// Headers to copy from auth response to original request
     pub copy_headers: Vec<HeaderName>,
-    /// Whether to intercept upstream error responses
     pub intercept_errors: bool,
     /// Headers to add to the auth request (`request_header +Name`)
     pub headers_to_add: Vec<(HeaderName, String)>,
@@ -31,9 +25,7 @@ pub(crate) struct ForwardedAuthConfig {
     pub headers_to_replace: Vec<(HeaderName, String)>,
     /// Headers to remove from the auth request (`request_header -Name`)
     pub headers_to_remove: Vec<HeaderName>,
-    /// Whether to append the original URI to the auth request URL
     pub append_uri: bool,
-    /// HTTP method used for forwarded authentication:
     pub method: Method,
 }
 
@@ -113,7 +105,6 @@ impl<'spec> RequestHeaderSpec<'spec> {
     }
 }
 
-/// Parse a single `request_header` entry.
 fn parse_request_header_entry(
     entry: &ferron_core::config::ServerConfigurationDirectiveEntry,
     ctx: &ferron_http::HttpContext,
@@ -148,7 +139,6 @@ fn parse_request_header_entry(
     }
 }
 
-/// Parse forwarded authentication configuration from HTTP context.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -162,7 +152,6 @@ pub(crate) fn parse_forwarded_auth_from_context(
     let mut parsed_auth_to_entries = Vec::with_capacity(auth_to_entries.len());
 
     for auth_to_entry in auth_to_entries {
-        // Parse backend URL (required)
         let directive_url = match &auth_to_entry.args.first() {
             Some(ServerConfigurationValue::String(url, _)) => Some(url.clone()),
             Some(url @ ServerConfigurationValue::InterpolatedString(_, _)) => {
