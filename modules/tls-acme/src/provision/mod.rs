@@ -1061,21 +1061,8 @@ async fn store_and_install_certificate(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let certs = CertificateDer::pem_slice_iter(certificate_chain_pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| match e {
-            rustls_pki_types::pem::Error::Io(err) => err,
-            err @ (rustls_pki_types::pem::Error::MissingSectionEnd { .. }
-            | rustls_pki_types::pem::Error::IllegalSectionStart { .. }
-            | rustls_pki_types::pem::Error::Base64Decode(_)
-            | rustls_pki_types::pem::Error::NoItemsFound
-            | rustls_pki_types::pem::Error::SectionTooLarge
-            | _) => std::io::Error::other(err),
-        })?;
-    let private_key = match PrivateKeyDer::from_pem_slice(private_key_pem.as_bytes()) {
-        Ok(k) => k,
-        Err(rustls_pki_types::pem::Error::Io(err)) => return Err(Box::new(err).into()),
-        Err(err) => return Err(Box::new(std::io::Error::other(err)).into()),
-    };
+        .collect::<Result<Vec<_>, _>>()?;
+    let private_key = PrivateKeyDer::from_pem_slice(private_key_pem.as_bytes())?;
 
     let cache_data = CertificateCacheData {
         certificate_chain_pem,
