@@ -276,13 +276,16 @@ async fn provision_with_providers(
     providers.extend(provider_list.fallbacks.iter().cloned());
     drop(provider_list);
 
-    for (idx, provider) in providers.iter().enumerate() {
+    let last_idx = providers.len() - 1;
+    for (idx, provider) in providers.into_iter().enumerate() {
         let provider_name = if idx == 0 { "primary" } else { "fallback" };
 
-        let directory = provider.directory.clone();
-        let contact = provider.contact.clone();
-        let eab_key = provider.eab_key.clone();
-        let profile = provider.profile.clone();
+        let crate::config::AcmeProviderConfig {
+            directory,
+            contact,
+            eab_key,
+            profile,
+        } = provider;
 
         let client_config = config.rustls_client_config.clone();
 
@@ -332,7 +335,7 @@ async fn provision_with_providers(
                 {
                     Err(e) => {
                         // Try the next provider
-                        if idx == providers.len() - 1 {
+                        if idx == last_idx {
                             return Err(anyhow::anyhow!(
                                 "Error provisioning certificate from {provider_name} provider: {e}"
                             )
@@ -370,7 +373,7 @@ async fn provision_with_providers(
                 );
 
                 // Try the next provider
-                if idx == providers.len() - 1 {
+                if idx == last_idx {
                     return Err(e);
                 }
             }

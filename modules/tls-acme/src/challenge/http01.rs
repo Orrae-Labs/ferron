@@ -13,12 +13,11 @@ pub const ACME_CHALLENGE_PATH_PREFIX: &str = "/.well-known/acme-challenge/";
 pub fn find_key_authorization(path: &str, resolvers: &[Http01DataLock]) -> Option<String> {
     let token = path.strip_prefix(ACME_CHALLENGE_PATH_PREFIX)?;
 
-    for lock in resolvers {
-        if let Some(data) = lock.try_read().ok().and_then(|guard| guard.clone())
-            && data.0 == token
-        {
-            return Some(data.1);
-        }
-    }
-    None
+    resolvers.iter().find_map(|lock| {
+        lock.try_read()
+            .ok()?
+            .as_ref()
+            .filter(|(published_token, _)| published_token == token)
+            .map(|(_, key_authorization)| key_authorization.clone())
+    })
 }

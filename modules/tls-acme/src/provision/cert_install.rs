@@ -129,10 +129,8 @@ async fn run_post_obtain_command(
 
     if let Some((program, args)) = parts.split_first() {
         let mut cmd = tokio::process::Command::new(program);
-        for arg in args {
-            cmd.arg(arg);
-        }
-        cmd.env("FERRON_ACME_DOMAIN", config.domains.join(","))
+        cmd.args(args)
+            .env("FERRON_ACME_DOMAIN", config.domains.join(","))
             .env("FERRON_ACME_CERT_PATH", cert_path)
             .env("FERRON_ACME_KEY_PATH", key_path)
             .stdin(std::process::Stdio::null())

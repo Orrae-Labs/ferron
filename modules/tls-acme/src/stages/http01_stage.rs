@@ -45,7 +45,7 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
             return Ok(StageOutcome::Continue);
         };
 
-        let path = req.uri().path().to_string();
+        let path = req.uri().path();
 
         if !path.starts_with("/.well-known/acme-challenge/") {
             return Ok(StageOutcome::Continue);
@@ -56,7 +56,7 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
         let task_state = get_or_init_task_state();
         let key_authorization = {
             let resolvers = task_state.http_01_resolvers.read().await;
-            find_key_authorization(&path, &resolvers)
+            find_key_authorization(path, &resolvers)
         };
         let key_authorization = if let Some(ka) = key_authorization {
             Some(ka)
