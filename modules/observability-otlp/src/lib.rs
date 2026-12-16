@@ -89,15 +89,22 @@ struct OtlpEventSink {
     control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
 }
 
-impl EventSink for OtlpEventSink {
+impl OtlpEventSink {
+    /// Whether this sink exports the signal `event` belongs to.
     #[inline]
-    fn emit(&self, event: Event) {
-        let emit = match event {
+    const fn accepts(&self, event: &Event) -> bool {
+        match event {
             Event::Access(_) | Event::Log(_) => self.has_logs,
             Event::Metric(_) => self.has_metrics,
             Event::Trace(_) => self.has_traces,
-        };
-        if emit {
+        }
+    }
+}
+
+impl EventSink for OtlpEventSink {
+    #[inline]
+    fn emit(&self, event: Event) {
+        if self.accepts(&event) {
             try_send_event(
                 &self.inner,
                 Arc::new(event),
@@ -110,12 +117,7 @@ impl EventSink for OtlpEventSink {
 
     #[inline]
     fn emit_arc(&self, event: std::sync::Arc<Event>) {
-        let emit = match &*event {
-            Event::Access(_) | Event::Log(_) => self.has_logs,
-            Event::Metric(_) => self.has_metrics,
-            Event::Trace(_) => self.has_traces,
-        };
-        if emit {
+        if self.accepts(&event) {
             try_send_event(
                 &self.inner,
                 event,
@@ -162,36 +164,25 @@ impl TracePipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = config.traces.as_ref().map_or_else(
-            || None,
-            |signal| match OtlpTransport::from_config(config) {
-                Ok(transport) => {
-                    let exporter: Arc<dyn TraceExporter> = Arc::new(transport);
-                    Some(TracePipeline::spawn_with_config(
-                        exporter,
-                        config.service_name.clone(),
-                        cancel_token,
-                        batch_config(signal),
-                    ))
-                }
-                Err(err) => {
-                    if let Some(sink) = event_sink {
-                        sink.emit(Event::Log(LogEvent {
-                            level: LogLevel::Warn,
-                            message: format!("Error with traces pipeline: {err}"),
-                            summary: "Error with traces pipeline".into(),
-                            target: "ferron-observability-otlp",
-                            attributes: vec![(
-                                "error.message",
-                                LogAttributeValue::String(err.to_string()),
-                            )],
-                            trace_context: None,
-                        }));
+        let pipeline =
+            config
+                .traces
+                .as_ref()
+                .and_then(|signal| match OtlpTransport::from_config(config) {
+                    Ok(transport) => {
+                        let exporter: Arc<dyn TraceExporter> = Arc::new(transport);
+                        Some(TracePipeline::spawn_with_config(
+                            exporter,
+                            config.service_name.clone(),
+                            cancel_token,
+                            batch_config(signal),
+                        ))
                     }
-                    None
-                }
-            },
-        );
+                    Err(err) => {
+                        report_pipeline_error(event_sink, "traces", &err);
+                        None
+                    }
+                });
         Self {
             pipeline,
             correlation: CorrelationContext::new(),
@@ -217,36 +208,25 @@ impl LogPipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = config.logs.as_ref().map_or_else(
-            || None,
-            |signal| match OtlpTransport::from_config(config) {
-                Ok(transport) => {
-                    let exporter: Arc<dyn LogExporter> = Arc::new(transport);
-                    Some(LogPipeline::spawn_with_config(
-                        exporter,
-                        config.service_name.clone(),
-                        cancel_token,
-                        batch_config(signal),
-                    ))
-                }
-                Err(err) => {
-                    if let Some(sink) = event_sink {
-                        sink.emit(Event::Log(LogEvent {
-                            level: LogLevel::Warn,
-                            message: format!("Error with logs pipeline: {err}"),
-                            summary: "Error with logs pipeline".into(),
-                            target: "ferron-observability-otlp",
-                            attributes: vec![(
-                                "error.message",
-                                LogAttributeValue::String(err.to_string()),
-                            )],
-                            trace_context: None,
-                        }));
+        let pipeline =
+            config
+                .logs
+                .as_ref()
+                .and_then(|signal| match OtlpTransport::from_config(config) {
+                    Ok(transport) => {
+                        let exporter: Arc<dyn LogExporter> = Arc::new(transport);
+                        Some(LogPipeline::spawn_with_config(
+                            exporter,
+                            config.service_name.clone(),
+                            cancel_token,
+                            batch_config(signal),
+                        ))
                     }
-                    None
-                }
-            },
-        );
+                    Err(err) => {
+                        report_pipeline_error(event_sink, "logs", &err);
+                        None
+                    }
+                });
         Self {
             pipeline,
             baggage_promotions: config.baggage_promotions.clone(),
@@ -270,9 +250,10 @@ impl MetricPipelineEntry {
         cancel_token: tokio_util::sync::CancellationToken,
         event_sink: Option<&CompositeEventSink>,
     ) -> Self {
-        let pipeline = config.metrics.as_ref().map_or_else(
-            || None,
-            |signal| match OtlpTransport::from_config(config) {
+        let pipeline = config
+            .metrics
+            .as_ref()
+            .and_then(|signal| match OtlpTransport::from_config(config) {
                 Ok(transport) => {
                     let exporter: Arc<dyn MetricExporter> = Arc::new(transport);
                     Some(MetricPipeline::spawn_with_config(
@@ -286,28 +267,34 @@ impl MetricPipelineEntry {
                     ))
                 }
                 Err(err) => {
-                    if let Some(sink) = event_sink {
-                        sink.emit(Event::Log(LogEvent {
-                            level: LogLevel::Warn,
-                            message: format!("Error with metrics pipeline: {err}"),
-                            summary: "Error with metrics pipeline".into(),
-                            target: "ferron-observability-otlp",
-                            attributes: vec![(
-                                "error.message",
-                                LogAttributeValue::String(err.to_string()),
-                            )],
-                            trace_context: None,
-                        }));
-                    }
+                    report_pipeline_error(event_sink, "metrics", &err);
                     None
                 }
-            },
-        );
+            });
         Self {
             pipeline,
             baggage_promotions: config.baggage_promotions.clone(),
             baggage_tracker: DistinctValueTracker::new(),
         }
+    }
+}
+
+/// Report a signal pipeline that could not be set up as a warning log event.
+#[inline]
+fn report_pipeline_error(
+    event_sink: Option<&CompositeEventSink>,
+    signal: &'static str,
+    err: &dyn std::fmt::Display,
+) {
+    if let Some(sink) = event_sink {
+        sink.emit(Event::Log(LogEvent {
+            level: LogLevel::Warn,
+            message: format!("Error with {signal} pipeline: {err}"),
+            summary: format!("Error with {signal} pipeline").into(),
+            target: "ferron-observability-otlp",
+            attributes: vec![("error.message", LogAttributeValue::String(err.to_string()))],
+            trace_context: None,
+        }));
     }
 }
 
