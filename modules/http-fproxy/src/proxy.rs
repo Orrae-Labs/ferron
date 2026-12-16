@@ -719,9 +719,13 @@ fn parse_host_port(addr: &str, default_port: u16) -> (String, u16) {
     )
 }
 
-/// Resolve a hostname to an IP and check against the deny list.
-/// Returns `Ok(Some(ip))` if resolved, `Ok(None)` if resolution failed,
-/// or `Err` if the resolved IP is denied.
+/// Resolves `host` and checks every address against the deny list.
+///
+/// Returns `Ok(None)` when the DNS runtime is unavailable or the name has no addresses.
+///
+/// # Errors
+///
+/// Returns an error when the lookup fails or any resolved address is denied.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
@@ -747,47 +751,34 @@ async fn resolve_and_validate_ip(
         return Ok(None);
     };
 
-    let host_str = host.to_string();
-    let deny_ips = deny_ips.to_vec();
-
-    let result = handle
-        .spawn({
-            let host_str = host_str.clone();
-            async move {
-                match tokio::net::lookup_host(format!("{host_str}:0")).await {
-                    Ok(addrs) => {
-                        let ips = addrs.map(|a| a.ip()).collect::<Vec<_>>();
-                        if ips.is_empty() {
-                            Ok(None)
-                        } else {
-                            for ip in &ips {
-                                if ip_denied(&deny_ips, *ip) {
-                                    return Err(ForwardProxyError::DnsDeniedIp {
-                                        host: host_str,
-                                        ip: *ip,
-                                    });
-                                }
-                            }
-                            Ok(Some(ips))
-                        }
-                    }
-                    Err(e) => Err(ForwardProxyError::DnsUnresolved(format!(
-                        "DNS lookup failed: {e}"
-                    ))),
-                }
-            }
+    let lookup_target = format!("{host}:0");
+    let lookup = handle
+        .spawn(async move {
+            tokio::net::lookup_host(lookup_target)
+                .await
+                .map(|addrs| addrs.map(|addr| addr.ip()).collect::<Vec<_>>())
         })
         .await
         .map_err(|_| {
-            ForwardProxyError::DnsUnresolved(format!("DNS resolution task panicked for {host_str}"))
-        })??;
+            ForwardProxyError::DnsUnresolved(format!("DNS resolution task panicked for {host}"))
+        })?;
+    let ips =
+        lookup.map_err(|e| ForwardProxyError::DnsUnresolved(format!("DNS lookup failed: {e}")))?;
 
-    if result.is_none() {
-        let err = ForwardProxyError::DnsUnresolved(host_str.clone());
-        emit_error_log(ctx, &err);
+    if let Some(&ip) = ips.iter().find(|&&ip| ip_denied(deny_ips, ip)) {
+        return Err(ForwardProxyError::DnsDeniedIp {
+            host: host.to_string(),
+            ip,
+        });
     }
 
-    Ok(result)
+    if ips.is_empty() {
+        let err = ForwardProxyError::DnsUnresolved(host.to_string());
+        emit_error_log(ctx, &err);
+        return Ok(None);
+    }
+
+    Ok(Some(ips))
 }
 
 /// Emit a structured log event for a `ForwardProxyError`, using its `summary()`
