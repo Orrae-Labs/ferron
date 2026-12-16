@@ -3,20 +3,21 @@
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, anyhow};
-use aws_lc_rs::digest::Context;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use rand::random_range;
 use rasn::prelude::*;
-use rasn::types::{ObjectIdentifier, OctetString, Oid};
+use rasn::types::{OctetString, Oid};
 use rasn_ocsp::{
     BasicOcspResponse, CertId, OcspRequest, OcspResponse, OcspResponseStatus,
     Request as RasnOcspRequest, TbsRequest,
 };
 use rasn_pkix::AlgorithmIdentifier;
 use rustls_pki_types::CertificateDer;
+
+use crate::crypto::CertIdHash;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -94,47 +95,6 @@ pub(crate) fn build_https_connector() -> Result<
 
 const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
 
-/// STUB: Intentional FIPS stub behavior documented here. Build a fresh digest context
-/// for the requested hash algorithm, honoring the `fips` feature (which disallows SHA-1).
-/// Under `fips`, `use_sha256` is ignored and SHA-256 is always used; the full
-/// implementation is the `#[cfg(not(feature = "fips"))]` branch below.
-fn hash_context(use_sha256: bool) -> Context {
-    #[cfg(not(feature = "fips"))]
-    {
-        if use_sha256 {
-            Context::new(&aws_lc_rs::digest::SHA256)
-        } else {
-            Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY)
-        }
-    }
-    #[cfg(feature = "fips")]
-    {
-        let _ = use_sha256;
-        Context::new(&aws_lc_rs::digest::SHA256)
-    }
-}
-
-/// STUB: Intentional FIPS stub behavior documented here. Select the hash algorithm OID
-/// for the OCSP `CertId`, honoring the `fips` feature (which disallows SHA-1).
-/// Under `fips`, `use_sha256` is ignored and the SHA-256 OID is always returned; the full
-/// implementation is the `#[cfg(not(feature = "fips"))]` branch below.
-fn ocsp_hash_oid(use_sha256: bool) -> ObjectIdentifier {
-    #[cfg(not(feature = "fips"))]
-    {
-        if use_sha256 {
-            Oid::JOINT_ISO_ITU_T_COUNTRY_US_ORGANIZATION_GOV_CSOR_NIST_ALGORITHMS_HASH_SHA256
-                .to_owned()
-        } else {
-            Oid::ISO_IDENTIFIED_ORGANISATION_OIW_SECSIG_ALGORITHM_SHA1.to_owned()
-        }
-    }
-    #[cfg(feature = "fips")]
-    {
-        let _ = use_sha256;
-        Oid::JOINT_ISO_ITU_T_COUNTRY_US_ORGANIZATION_GOV_CSOR_NIST_ALGORITHMS_HASH_SHA256.to_owned()
-    }
-}
-
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -147,7 +107,7 @@ pub(crate) async fn fetch_ocsp_response(
     {
         // RFC 5019 section 2.1.1 requires lightweight OCSP clients to use SHA-1
         // for the CertID hashes, so SHA-1 is tried first.
-        let response = fetch_ocsp_response_inner(client, chain, false).await;
+        let response = fetch_ocsp_response_inner(client, chain, CertIdHash::Sha1).await;
 
         // If SHA-1 succeeded (or failed unrecoverably), return immediately
         // (do not upgrade to SHA-256)
@@ -161,13 +121,13 @@ pub(crate) async fn fetch_ocsp_response(
         }
     }
 
-    fetch_ocsp_response_inner(client, chain, true).await
+    fetch_ocsp_response_inner(client, chain, CertIdHash::Sha256).await
 }
 
 async fn fetch_ocsp_response_inner(
     client: &OcspHttpClient,
     chain: &[CertificateDer<'_>],
-    use_sha256: bool,
+    hash: CertIdHash,
 ) -> anyhow::Result<Option<(Vec<u8>, SystemTime, Option<rasn_ocsp::CertStatus>)>> {
     let [leaf, issuer, ..] = chain else {
         return Ok(None);
@@ -182,7 +142,7 @@ async fn fetch_ocsp_response_inner(
         return Ok(None);
     };
 
-    let req_der = create_ocsp_request(&leaf_cert, &issuer_cert, use_sha256)?;
+    let req_der = create_ocsp_request(&leaf_cert, &issuer_cert, hash)?;
 
     let req = Request::builder()
         .method("POST")
@@ -284,11 +244,9 @@ fn extract_ocsp_url(cert: &rasn_pkix::Certificate) -> Option<String> {
 fn create_ocsp_request(
     leaf: &rasn_pkix::Certificate,
     issuer: &rasn_pkix::Certificate,
-    use_sha256: bool,
+    hash: CertIdHash,
 ) -> anyhow::Result<Vec<u8>> {
-    let mut issuer_name_ctx = hash_context(use_sha256);
-    issuer_name_ctx.update(&rasn::der::encode(&issuer.tbs_certificate.subject)?);
-    let issuer_name_hash = issuer_name_ctx.finish().as_ref().to_vec();
+    let issuer_name_hash = hash.digest(&rasn::der::encode(&issuer.tbs_certificate.subject)?);
 
     // Hash issuer public key value (excluding tag/length per RFC 6960)
     let pub_key_bytes = &issuer
@@ -296,15 +254,13 @@ fn create_ocsp_request(
         .subject_public_key_info
         .subject_public_key
         .as_raw_slice();
-    let mut issuer_key_ctx = hash_context(use_sha256);
-    issuer_key_ctx.update(pub_key_bytes);
-    let issuer_key_hash = issuer_key_ctx.finish().as_ref().to_vec();
+    let issuer_key_hash = hash.digest(pub_key_bytes);
 
     let serial_int = leaf.tbs_certificate.serial_number.clone();
 
     let cert_id = CertId {
         hash_algorithm: AlgorithmIdentifier {
-            algorithm: ocsp_hash_oid(use_sha256),
+            algorithm: hash.oid().to_owned(),
             parameters: None,
         },
         issuer_name_hash: OctetString::from(issuer_name_hash),
