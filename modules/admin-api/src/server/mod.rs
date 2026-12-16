@@ -115,15 +115,15 @@ impl Module for AdminApiModule {
             match tokio::net::TcpListener::bind(config.listen).await {
                 Ok(listener) => {
                     ferron_core::log_info!("Admin API listening on {}", config.listen);
-                    let reload_tokenc = reload_token.clone();
+                    let accept_loop_reload_token = reload_token.clone();
                     let mut server = Box::pin(async move {
                         let mut accept_backoff = ACCEPT_BACKOFF_MIN;
                         loop {
                             let accepted = tokio::select! {
                                 // Leaving the loop ends this future, which drops the
                                 // listener before the listener mutex is released.
-                                () = reload_tokenc.cancelled() => break,
-                                r = listener.accept() => r,
+                                () = accept_loop_reload_token.cancelled() => break,
+                                accept_result = listener.accept() => accept_result,
                             };
                             let sock = match accepted {
                                 Ok((sock, _)) => {
@@ -137,7 +137,7 @@ impl Module for AdminApiModule {
                                     // Errors such as EMFILE repeat until descriptors are
                                     // freed, so wait instead of spinning on them.
                                     tokio::select! {
-                                        () = reload_tokenc.cancelled() => break,
+                                        () = accept_loop_reload_token.cancelled() => break,
                                         () = tokio::time::sleep(accept_backoff) => {}
                                     }
                                     accept_backoff =
@@ -151,7 +151,7 @@ impl Module for AdminApiModule {
 
                             let state = state.clone();
                             let config = config.clone();
-                            let reload_token = reload_tokenc.clone();
+                            let reload_token = accept_loop_reload_token.clone();
 
                             tokio::spawn(async move {
                                 let mut conn_fut = hyper::server::conn::http1::Builder::new()

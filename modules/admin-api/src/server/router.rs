@@ -54,8 +54,10 @@ pub(super) async fn request_fn(
     let state = &state;
     Ok(
         admin_metrics_middleware(request, &state.events, |request| async move {
-            if let Some(auth_res) = bearer_auth_middleware(&request, config.auth_token.as_deref()) {
-                return auth_res;
+            if let Some(unauthorized) =
+                bearer_auth_middleware(&request, config.auth_token.as_deref())
+            {
+                return unauthorized;
             }
 
             if config.health

@@ -112,9 +112,9 @@ pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
                 .iter()
                 .map(|port_config| {
                     let ServerConfigurationPort { port, hosts } = port_config;
-                    let mut pc_map = Map::new();
+                    let mut port_map = Map::new();
                     if let Some(port) = port {
-                        pc_map.insert("port".to_string(), Value::Number((*port).into()));
+                        port_map.insert("port".to_string(), Value::Number((*port).into()));
                     }
                     let hosts_json: Vec<Value> = hosts
                         .iter()
@@ -136,9 +136,9 @@ pub(super) fn sanitize_config(config: &ServerConfiguration) -> Value {
                             Value::Object(host_map)
                         })
                         .collect();
-                    pc_map.insert("hosts".to_string(), Value::Array(hosts_json));
+                    port_map.insert("hosts".to_string(), Value::Array(hosts_json));
 
-                    Value::Object(pc_map)
+                    Value::Object(port_map)
                 })
                 .collect();
 
