@@ -48,6 +48,12 @@ static EMPTY_LAYERS: LazyLock<Arc<Vec<Arc<crate::config::ServerConfigurationBloc
 /// let root = layered.get_value("root", true)
 ///     .and_then(|v| v.as_str());
 /// ```
+// FIXME: the build order (global layers, `mark_end_of_global_layers`, host
+// layers, `mark_current_skip_noinherit`, nested layers) is an implicit state
+// machine kept by call order, with `usize::MAX` as the "not marked" value,
+// and `layers` is public, so modules read `.first()` and `.last()` past the
+// inherit rules. Build it through a typestate builder and make `layers`
+// private.
 #[derive(Clone)]
 pub struct LayeredConfiguration {
     /// Configuration layers, searched in reverse order
@@ -256,6 +262,10 @@ impl LayeredConfiguration {
     /// With `inherit`, that is every layer. Without it, the walk stops at
     /// the matched host layer (the one below the `mark_current_skip_noinherit`
     /// index) and then continues with the global-scope layers.
+    // FIXME: when both marks are set with no host layer between them (no
+    // host matched), the host chain starts at the last global layer, which
+    // the global fallback then yields again, so `get_entries(_, false)`
+    // returns that layer's entries twice.
     fn effective_layers(
         &self,
         inherit: bool,
