@@ -279,6 +279,13 @@ impl MetricPipelineEntry {
     }
 }
 
+/// The pipelines of one OTLP configuration, one per signal.
+struct PipelineEntries {
+    trace: TracePipelineEntry,
+    log: LogPipelineEntry,
+    metrics: MetricPipelineEntry,
+}
+
 /// Report a signal pipeline that could not be set up as a warning log event.
 #[inline]
 fn report_pipeline_error(
@@ -303,10 +310,13 @@ fn route_event(
     msg: &ConfiguredEvent,
     config: &OtlpBackendConfig,
     registry: &Registry,
-    trace: &mut TracePipelineEntry,
-    log: &LogPipelineEntry,
-    metrics: &mut MetricPipelineEntry,
+    entries: &mut PipelineEntries,
 ) {
+    let PipelineEntries {
+        trace,
+        log,
+        metrics,
+    } = entries;
     match &*msg.event {
         Event::Log(log_event) => {
             if let Some(pipeline) = &log.pipeline {
@@ -376,21 +386,8 @@ impl Module for OtlpObservabilityModule {
         let event_sink = self.event_sink.clone();
 
         runtime.spawn_secondary_task(async move {
-            // Per-config trace pipelines
-            let mut trace_pipelines: HashMap<
-                String,
-                TracePipelineEntry,
-                foldhash::fast::RandomState,
-            > = HashMap::default();
-            // Per-config log pipelines
-            let mut log_pipelines: HashMap<String, LogPipelineEntry, foldhash::fast::RandomState> =
+            let mut pipelines: HashMap<String, PipelineEntries, foldhash::fast::RandomState> =
                 HashMap::default();
-            // Per-config metric pipelines
-            let mut metric_pipelines: HashMap<
-                String,
-                MetricPipelineEntry,
-                foldhash::fast::RandomState,
-            > = HashMap::default();
 
             while let Some(msg) = tokio::select! {
                 result = rx.recv() => result.ok(),
@@ -400,56 +397,59 @@ impl Module for OtlpObservabilityModule {
                     .observability_event_queue_len
                     .fetch_sub(1, Ordering::Relaxed);
 
+                // FIXME: every event re-parses its configuration block and
+                // re-formats the cache key, although both are a function of the
+                // same `Arc<ServerConfigurationBlock>`. Parsing once per
+                // configuration needs a per-backend payload on the
+                // `ConfiguredEvent` that all observability backends share.
                 let config = OtlpBackendConfig::parse_config(&msg.log_config);
 
-                let cache_key = config_cache_key(&config);
-                let trace = trace_pipelines.entry(cache_key.clone()).or_insert_with(|| {
-                    TracePipelineEntry::init(
-                        &config,
-                        msg.control_plane_metadata.clone(),
-                        cancel_token.clone(),
-                        event_sink.as_deref(),
-                    )
-                });
-                let log = log_pipelines.entry(cache_key.clone()).or_insert_with(|| {
-                    LogPipelineEntry::init(
-                        &config,
-                        msg.control_plane_metadata.clone(),
-                        cancel_token.clone(),
-                        event_sink.as_deref(),
-                    )
-                });
-                let metrics = metric_pipelines.entry(cache_key).or_insert_with(|| {
-                    MetricPipelineEntry::init(&config, cancel_token.clone(), event_sink.as_deref())
-                });
+                let entries = pipelines
+                    .entry(config_cache_key(&config))
+                    .or_insert_with(|| PipelineEntries {
+                        trace: TracePipelineEntry::init(
+                            &config,
+                            msg.control_plane_metadata.clone(),
+                            cancel_token.clone(),
+                            event_sink.as_deref(),
+                        ),
+                        log: LogPipelineEntry::init(
+                            &config,
+                            msg.control_plane_metadata.clone(),
+                            cancel_token.clone(),
+                            event_sink.as_deref(),
+                        ),
+                        metrics: MetricPipelineEntry::init(
+                            &config,
+                            cancel_token.clone(),
+                            event_sink.as_deref(),
+                        ),
+                    });
 
-                route_event(&msg, &config, &registry, trace, log, metrics);
+                route_event(&msg, &config, &registry, entries);
+            }
+
+            cancel_token.cancel();
+            let mut trace_pipelines: Vec<TracePipeline> = Vec::new();
+            let mut log_pipelines: Vec<LogPipeline> = Vec::new();
+            let mut metric_pipelines: Vec<MetricPipeline> = Vec::new();
+            for entries in pipelines.into_values() {
+                trace_pipelines.extend(entries.trace.pipeline);
+                log_pipelines.extend(entries.log.pipeline);
+                metric_pipelines.extend(entries.metrics.pipeline);
             }
 
             // Shutdown trace pipelines: flush remaining spans.
-            cancel_token.cancel();
-            let trace_pipelines: Vec<TracePipeline> = trace_pipelines
-                .into_values()
-                .filter_map(|entry| entry.pipeline)
-                .collect();
             for pipeline in trace_pipelines {
                 pipeline.wait_done().await;
             }
 
             // Shutdown log pipelines: flush remaining records.
-            let log_pipelines: Vec<LogPipeline> = log_pipelines
-                .into_values()
-                .filter_map(|entry| entry.pipeline)
-                .collect();
             for pipeline in log_pipelines {
                 pipeline.wait_done().await;
             }
 
             // Shutdown metric pipelines: one final collection.
-            let metric_pipelines: Vec<MetricPipeline> = metric_pipelines
-                .into_values()
-                .filter_map(|entry| entry.pipeline)
-                .collect();
             for pipeline in metric_pipelines {
                 pipeline.wait_done().await;
             }
