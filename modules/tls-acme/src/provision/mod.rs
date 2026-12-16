@@ -32,7 +32,7 @@ use self::account::{
 use self::cert_install::install_certified_key;
 use self::challenge::{cleanup_challenge_data, wait_for_dns_propagation};
 use self::csr::generate_csr;
-use self::keyed_lock::{ACCOUNT_LOCKS, NAME_LOCKS};
+use self::keyed_lock::{ACCOUNT_LOCKS, KeyedLockGuard, NAME_LOCKS};
 use self::validity::check_certificate_validity_or_install_cached;
 
 /// Emits a lock lifecycle counter (`ferron.acme.lock_*_total`).
@@ -1103,7 +1103,7 @@ async fn store_and_install_certificate(
 
 /// Takes the locks for the names in `domains`, compared the way DNS compares
 /// them and taken in a fixed order, so orders sharing names can't deadlock.
-async fn lock_names(domains: &[String]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+async fn lock_names(domains: &[String]) -> Vec<KeyedLockGuard<'static>> {
     let names: std::collections::BTreeSet<String> = domains
         .iter()
         .map(|domain| {
