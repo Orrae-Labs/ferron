@@ -92,27 +92,22 @@ pub async fn provision_certificate(
     // Fast path found nothing valid; serialize orders across nodes sharing the cache.
     let lock_dir = crate::challenge_sync::shared_cache_dir(config);
     let domains_label = config.domains.join(", ");
-    let guard =
+    let permit =
         match acquire_provisioning_lock(config, lock_dir.as_deref(), &domains_label, event_sink)
             .await
         {
-            ProvisioningLock::Held(guard) => Some(guard),
-            ProvisioningLock::NotShared | ProvisioningLock::Failed => None,
+            ProvisioningLock::Permit(permit) => permit,
             ProvisioningLock::PeerHolds => return Ok(ProvisionOutcome::LeftToPeer),
         };
 
     // Re-check after acquiring: a peer may have installed the cert while we waited.
     if check_certificate_validity_or_install_cached(config, event_sink).await? {
-        if let Some(g) = guard {
-            g.release().await;
-        }
+        permit.release().await;
         return Ok(ProvisionOutcome::AlreadyValid);
     }
 
-    let outcome = provision_with_providers(config, event_sink).await;
-    if let Some(g) = guard {
-        g.release().await;
-    }
+    let outcome = provision_with_providers(config, &permit, event_sink).await;
+    permit.release().await;
     outcome.map(|()| ProvisionOutcome::Issued)
 }
 
@@ -130,14 +125,29 @@ pub enum ProvisionOutcome {
 
 /// Outcome of trying to take the cross-node provisioning lock.
 enum ProvisioningLock {
-    /// This node holds the lock and may order.
+    /// This node may order.
+    Permit(OrderPermit),
+    /// A live peer holds the lock; skip this cycle.
+    PeerHolds,
+}
+
+/// Why this node may place an order. Ordering requires one.
+enum OrderPermit {
+    /// This node holds the cross-node lock.
     Held(dist_lock::DistributedLockGuard),
     /// The cache is not file-backed, so there is no lock to take.
     NotShared,
     /// Taking the lock failed; ordering proceeds without it (fail open).
     Failed,
-    /// A live peer holds the lock; skip this cycle.
-    PeerHolds,
+}
+
+impl OrderPermit {
+    async fn release(self) {
+        match self {
+            Self::Held(guard) => guard.release().await,
+            Self::NotShared | Self::Failed => {}
+        }
+    }
 }
 
 /// Logs and counts a stale provisioning lock that was broken while waiting.
@@ -184,7 +194,7 @@ async fn acquire_provisioning_lock(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> ProvisioningLock {
     let Some(dir) = lock_dir else {
-        return ProvisioningLock::NotShared;
+        return ProvisioningLock::Permit(OrderPermit::NotShared);
     };
     let lock_key = crate::cache::get_cert_lock_key(config);
     match dist_lock::acquire_with_timeout(
@@ -210,7 +220,7 @@ async fn acquire_provisioning_lock(
                 domains_label,
                 &lock_key,
             );
-            ProvisioningLock::Held(guard)
+            ProvisioningLock::Permit(OrderPermit::Held(guard))
         }
         Ok(dist_lock::LockAcquisition::TimedOut { stale_broken }) => {
             if stale_broken {
@@ -263,17 +273,15 @@ async fn acquire_provisioning_lock(
                     ),
                 ],
             );
-            ProvisioningLock::Failed
+            ProvisioningLock::Permit(OrderPermit::Failed)
         }
     }
 }
 
 /// Runs the provider (primary + fallbacks) ordering loop.
-///
-/// Must be called with the distributed lock held (or with no lock for
-/// in-memory caches).
 async fn provision_with_providers(
     config: &mut AcmeConfig,
+    _permit: &OrderPermit,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = config.domains.join(", ");
