@@ -5,15 +5,9 @@ use crate::proto::opentelemetry::proto::metrics::v1::{
     ExponentialHistogramDataPoint, HistogramDataPoint, exponential_histogram_data_point::Buckets,
 };
 
-use super::bin;
+use super::bin::{self, Scale};
 
-/// Scale limits, bucket limit, and the binning formulas live in
-/// [`super::bin`]; this module re-exports the bounds it is configured with.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) use super::bin::EXPO_MAX_SIZE;
+#[cfg(any(test, feature = "fuzz"))]
 #[cfg_attr(
     not(feature = "fuzz"),
     expect(
@@ -21,7 +15,16 @@ pub(crate) use super::bin::EXPO_MAX_SIZE;
         reason = "public only for the `fuzz` facade, which non-fuzz builds leave out"
     )
 )]
-pub use super::bin::{EXPO_MAX_SCALE, EXPO_MIN_SCALE};
+pub use super::bin::EXPO_MAX_SCALE;
+/// Scale limits, bucket limit, and the binning formulas live in
+/// [`super::bin`]; this module re-exports the bounds it is configured with.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use super::bin::EXPO_MAX_SIZE;
+#[cfg(feature = "fuzz")]
+pub use super::bin::EXPO_MIN_SCALE;
 
 /// The default upper bounds of the buckets; the final bucket has no upper bound.
 pub(super) const DEFAULT_EXPLICIT_BOUNDS: &[f64] = &[
@@ -134,7 +137,7 @@ pub struct ExpoHistogram {
     min: f64,
     max: f64,
     sum: f64,
-    scale: i8,
+    scale: Scale,
     positive: ExpoBuckets,
     negative: ExpoBuckets,
     zero_count: u64,
@@ -157,29 +160,11 @@ impl ExpoHistogram {
             min: f64::MAX,
             max: f64::MIN,
             sum: 0.0,
-            scale: EXPO_MAX_SCALE,
+            scale: Scale::MAX,
             positive: ExpoBuckets::default(),
             negative: ExpoBuckets::default(),
             zero_count: 0,
         }
-    }
-
-    /// Rescale to a smaller scale (fewer buckets; `delta` bucket rows are
-    /// merged). Used when a range of bins no longer fits and to honor the
-    /// "downscale" semantic of cumulative histograms.
-    #[inline]
-    fn downscale(&mut self, delta: u32) {
-        if delta == 0 {
-            return;
-        }
-        // Callers check that the new scale stays at or above
-        // `EXPO_MIN_SCALE`, so `delta` fits in `i8` and the subtraction does
-        // not saturate.
-        self.scale = self
-            .scale
-            .saturating_sub(i8::try_from(delta).unwrap_or(i8::MAX));
-        self.positive.downscale(delta);
-        self.negative.downscale(delta);
     }
 
     /// Record one measurement into the histogram, resizing the buckets if
@@ -222,16 +207,14 @@ impl ExpoHistogram {
                 i32::try_from(bucket.counts.len()).unwrap_or(i32::MAX),
             );
             if delta > 0 {
-                let fits = i8::try_from(delta)
-                    .ok()
-                    .and_then(|delta| self.scale.checked_sub(delta))
-                    .is_some_and(|scale| scale >= EXPO_MIN_SCALE);
-                if !fits {
+                let Some(scale) = self.scale.reduced_by(delta) else {
                     // The measurement cannot fit even at the minimum scale;
                     // drop it.
                     return;
-                }
-                self.downscale(delta);
+                };
+                self.scale = scale;
+                self.positive.downscale(delta);
+                self.negative.downscale(delta);
                 bin = bin::get_bin(abs, self.scale);
             }
 
@@ -289,7 +272,7 @@ impl ExpoHistogram {
             time_unix_nano,
             count: self.count,
             sum: Some(self.sum),
-            scale: i32::from(self.scale),
+            scale: i32::from(self.scale.get()),
             zero_count: self.zero_count,
             positive: Some(self.positive.to_proto()),
             negative: Some(self.negative.to_proto()),
@@ -412,15 +395,16 @@ mod tests {
         // At scale 0 the buckets are unit-width powers of two: bucket -2 =
         // (0.25, 0.5], bucket -1 = (0.5, 1], bucket 0 = (1, 2], bucket 1 =
         // (2, 4].
-        assert_eq!(bin::get_bin(1.0, 0), -1);
-        assert_eq!(bin::get_bin(2.0, 0), 0);
-        assert_eq!(bin::get_bin(0.5, 0), -2);
-        assert_eq!(bin::get_bin(3.0, 0), 1);
-        assert_eq!(bin::get_bin(1.5, 0), 0);
+        let zero = Scale::new(0).unwrap();
+        assert_eq!(bin::get_bin(1.0, zero), -1);
+        assert_eq!(bin::get_bin(2.0, zero), 0);
+        assert_eq!(bin::get_bin(0.5, zero), -2);
+        assert_eq!(bin::get_bin(3.0, zero), 1);
+        assert_eq!(bin::get_bin(1.5, zero), 0);
         // At the maximum scale, 1 maps to bucket -1 and 2 to bucket 2^20 - 1.
-        assert_eq!(bin::get_bin(1.0, EXPO_MAX_SCALE), -1);
-        assert_eq!(bin::get_bin(2.0, EXPO_MAX_SCALE), (1 << 20) - 1);
-        assert_eq!(bin::get_bin(0.5, EXPO_MAX_SCALE), -1_048_577);
+        assert_eq!(bin::get_bin(1.0, Scale::MAX), -1);
+        assert_eq!(bin::get_bin(2.0, Scale::MAX), (1 << 20) - 1);
+        assert_eq!(bin::get_bin(0.5, Scale::MAX), -1_048_577);
     }
 
     #[test]
@@ -531,14 +515,20 @@ mod tests {
         // The smallest subnormal is 2^-1074 (bits 0x1): it must reach the
         // right bucket and be accounted for exactly once per record.
         let smallest_subnormal = f64::from_bits(1);
-        assert_eq!(bin::get_bin(smallest_subnormal, 0), -1075);
         assert_eq!(
-            bin::get_bin(smallest_subnormal, EXPO_MAX_SCALE),
+            bin::get_bin(smallest_subnormal, Scale::new(0).unwrap()),
+            -1075
+        );
+        assert_eq!(
+            bin::get_bin(smallest_subnormal, Scale::MAX),
             -((1074 << 20) + 1),
             "scale 20 bin for 2^-1074"
         );
         // The smallest normal (2^-1022) is the upper edge of bucket -1023.
-        assert_eq!(bin::get_bin(f64::MIN_POSITIVE, 0), -1023);
+        assert_eq!(
+            bin::get_bin(f64::MIN_POSITIVE, Scale::new(0).unwrap()),
+            -1023
+        );
 
         let mut histogram = ExpoHistogram::new();
         for _ in 0..4 {

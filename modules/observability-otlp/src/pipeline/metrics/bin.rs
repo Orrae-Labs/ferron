@@ -82,6 +82,39 @@ pub const EXPO_MIN_SCALE: i8 = -10;
 )]
 pub(crate) const EXPO_MAX_SIZE: i32 = 160;
 
+/// A histogram scale within `EXPO_MIN_SCALE..=EXPO_MAX_SCALE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Scale(i8);
+
+impl Scale {
+    pub(super) const MAX: Self = Self(EXPO_MAX_SCALE);
+
+    /// Returns `None` outside `EXPO_MIN_SCALE..=EXPO_MAX_SCALE`.
+    #[inline]
+    #[must_use]
+    pub(super) const fn new(scale: i8) -> Option<Self> {
+        if scale < EXPO_MIN_SCALE || scale > EXPO_MAX_SCALE {
+            return None;
+        }
+        Some(Self(scale))
+    }
+
+    #[inline]
+    #[must_use]
+    pub(super) const fn get(self) -> i8 {
+        self.0
+    }
+
+    /// The scale `delta` steps lower, or `None` when that is below
+    /// `EXPO_MIN_SCALE`.
+    #[inline]
+    #[must_use]
+    pub(super) fn reduced_by(self, delta: u32) -> Option<Self> {
+        let delta = i8::try_from(delta).ok()?;
+        Self::new(self.0.checked_sub(delta)?)
+    }
+}
+
 /// The bucket index that holds `value` at `scale`, following the `OTel`
 /// exponential histogram mapping described at the top of this module.
 #[inline]
@@ -90,8 +123,9 @@ pub(crate) const EXPO_MAX_SIZE: i32 = 160;
     clippy::float_cmp,
     reason = "`frexp` returns `frac` exactly, so `frac == 0.5` is the exact power-of-two test the mapping needs, not an approximate comparison"
 )]
-pub(super) fn get_bin(value: f64, scale: i8) -> i32 {
+pub(super) fn get_bin(value: f64, scale: Scale) -> i32 {
     debug_assert!(value >= 0.0 && value.is_finite(), "invalid histogram value");
+    let scale = scale.get();
     let (frac, exp) = frexp(value);
     if scale <= 0 {
         let correction = if frac == 0.5 { 2 } else { 1 };
@@ -241,7 +275,11 @@ mod tests {
             (4.0, 20, (2 << 20) - 1),
         ];
         for &(value, scale, expected) in vectors {
-            assert_eq!(get_bin(value, scale), expected, "get_bin({value}, {scale})");
+            assert_eq!(
+                get_bin(value, Scale::new(scale).unwrap()),
+                expected,
+                "get_bin({value}, {scale})"
+            );
         }
     }
 
@@ -262,14 +300,18 @@ mod tests {
             for scale in 0..=EXPO_MAX_SCALE {
                 let expected = i64::from((m << scale) - 1);
                 assert_eq!(
-                    i64::from(get_bin(value, scale)),
+                    i64::from(get_bin(value, Scale::new(scale).unwrap())),
                     expected,
                     "2^{m} at scale {scale}"
                 );
             }
             for scale in EXPO_MIN_SCALE..0 {
                 let expected = (m - 1) >> -scale;
-                assert_eq!(get_bin(value, scale), expected, "2^{m} at scale {scale}");
+                assert_eq!(
+                    get_bin(value, Scale::new(scale).unwrap()),
+                    expected,
+                    "2^{m} at scale {scale}"
+                );
             }
         }
     }
@@ -342,9 +384,22 @@ mod tests {
             }
             let value = value.abs();
             for scale in EXPO_MIN_SCALE..=EXPO_MAX_SCALE {
-                assert_bin_consistent(value, get_bin(value, scale), scale);
+                assert_bin_consistent(value, get_bin(value, Scale::new(scale).unwrap()), scale);
             }
         }
+    }
+
+    #[test]
+    fn scale_stays_within_the_supported_range() {
+        // Requirement: a scale exists only within
+        // EXPO_MIN_SCALE..=EXPO_MAX_SCALE (-10..=20).
+        assert_eq!(Scale::new(-11), None);
+        assert_eq!(Scale::new(21), None);
+        assert_eq!(Scale::new(-10).map(Scale::get), Some(-10));
+        assert_eq!(Scale::MAX.get(), 20);
+        assert_eq!(Scale::MAX.reduced_by(30).map(Scale::get), Some(-10));
+        assert_eq!(Scale::MAX.reduced_by(31), None);
+        assert_eq!(Scale::MAX.reduced_by(u32::MAX), None);
     }
 
     #[test]
