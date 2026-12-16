@@ -40,7 +40,7 @@ pub(crate) struct AdminState {
 )]
 pub(crate) async fn admin_metrics_middleware<F, Fut>(
     request: Request<Incoming>,
-    state: AdminState,
+    events: &CompositeEventSink,
     request_fn: F,
 ) -> Response<Full<Bytes>>
 where
@@ -48,7 +48,7 @@ where
     Fut: std::future::Future<Output = Response<Full<Bytes>>>,
 {
     let path = request.uri().path().to_string();
-    let method = request.method().to_string();
+    let method_label = method_to_label(request.method().as_str());
 
     let start = std::time::Instant::now();
     let response = request_fn(request).await;
@@ -60,16 +60,16 @@ where
         let attrs = vec![
             (
                 "http.request.method",
-                MetricAttributeValue::StaticStr(method_to_label(&method)),
+                MetricAttributeValue::StaticStr(method_label),
             ),
-            ("url.path", MetricAttributeValue::String(path.clone())),
+            ("url.path", MetricAttributeValue::String(path)),
             (
                 "http.response.status_code",
                 MetricAttributeValue::I64(i64::from(status_code)),
             ),
         ];
 
-        state.events.emit(Event::Metric(MetricEvent {
+        events.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.request.duration",
             attributes: attrs.clone(),
             ty: MetricType::Histogram(Some(
@@ -84,7 +84,7 @@ where
             trace_context: None,
         }));
 
-        state.events.emit(Event::Metric(MetricEvent {
+        events.emit(Event::Metric(MetricEvent {
             name: "ferron.admin.request.count",
             attributes: attrs,
             ty: MetricType::Counter,
@@ -196,7 +196,7 @@ pub(crate) async fn status_handler() -> Response<Full<Bytes>> {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn config_handler(state: AdminState) -> Response<Full<Bytes>> {
+pub(crate) async fn config_handler(state: &AdminState) -> Response<Full<Bytes>> {
     let sanitized = config::sanitize_config(&state.full_config);
     emit_log(
         &state.events,
@@ -212,7 +212,7 @@ pub(crate) async fn config_handler(state: AdminState) -> Response<Full<Bytes>> {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
+pub(crate) async fn reload_handler(state: &AdminState) -> Response<Full<Bytes>> {
     let start = std::time::Instant::now();
     {
         let previous_state = ferron_core::shutdown::RELOAD_STATE.load();
@@ -223,28 +223,7 @@ pub(crate) async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
     }
     let duration = start.elapsed().as_secs_f64();
     let current_state = ferron_core::shutdown::RELOAD_STATE.load();
-    let error = current_state.1.get_state().await;
-    if let Some(error) = error {
-        emit_log(
-            &state.events,
-            LogLevel::Error,
-            format!("Admin config reload failed: {error}"),
-            "Admin config reload failed",
-        );
-        state.events.emit(Event::Metric(MetricEvent {
-            name: "ferron.admin.reload.count",
-            attributes: vec![("http.response.status_code", MetricAttributeValue::I64(500))],
-            ty: MetricType::Counter,
-            value: MetricValue::U64(1),
-            unit: None,
-            description: Some("Total admin config reload attempts"),
-            trace_context: None,
-        }));
-        json_response(
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({ "status": "reload_failed", "error": error }).to_string(),
-        )
-    } else {
+    let Some(error) = current_state.1.get_state().await else {
         emit_log(
             &state.events,
             LogLevel::Info,
@@ -260,11 +239,30 @@ pub(crate) async fn reload_handler(state: AdminState) -> Response<Full<Bytes>> {
             description: Some("Total admin config reload attempts"),
             trace_context: None,
         }));
-        json_response(
+        return json_response(
             http::StatusCode::OK,
             serde_json::json!({ "status": "reload_initiated", "error": null }).to_string(),
-        )
-    }
+        );
+    };
+    emit_log(
+        &state.events,
+        LogLevel::Error,
+        format!("Admin config reload failed: {error}"),
+        "Admin config reload failed",
+    );
+    state.events.emit(Event::Metric(MetricEvent {
+        name: "ferron.admin.reload.count",
+        attributes: vec![("http.response.status_code", MetricAttributeValue::I64(500))],
+        ty: MetricType::Counter,
+        value: MetricValue::U64(1),
+        unit: None,
+        description: Some("Total admin config reload attempts"),
+        trace_context: None,
+    }));
+    json_response(
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+        serde_json::json!({ "status": "reload_failed", "error": error }).to_string(),
+    )
 }
 
 /// `GET /reload`: returns the status of the reload operation.

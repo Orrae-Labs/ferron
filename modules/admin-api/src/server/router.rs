@@ -58,9 +58,9 @@ pub(super) async fn request_fn(
     state: AdminState,
     config: Arc<AdminConfig>,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
-    let state2 = state.clone();
+    let state = &state;
     Ok(
-        admin_metrics_middleware(request, state2, |request| async move {
+        admin_metrics_middleware(request, &state.events, |request| async move {
             if let Some(auth_res) = bearer_auth_middleware(&request, config.auth_token.as_deref()) {
                 return auth_res;
             }
