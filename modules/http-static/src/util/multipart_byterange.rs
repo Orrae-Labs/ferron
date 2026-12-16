@@ -8,13 +8,14 @@ use http_body::Body;
 use pin_project_lite::pin_project;
 
 use crate::util::file_stream::FileStream;
+use crate::util::range::InFileRange;
 
 pin_project! {
     pub struct MultipartByterangeBody {
         boundary: String,
         file_length: u64,
         content_type: Option<String>,
-        ranges_left: VecDeque<(u64, u64)>,
+        ranges_left: VecDeque<InFileRange>,
         file: FileStream,
         #[pin]
         current_stream: Option<FileStream>,
@@ -27,7 +28,7 @@ impl MultipartByterangeBody {
         boundary: String,
         file_length: u64,
         content_type: Option<String>,
-        ranges: Vec<(u64, u64)>,
+        ranges: Vec<InFileRange>,
         file: FileStream,
     ) -> Self {
         Self {
@@ -71,9 +72,9 @@ impl Body for MultipartByterangeBody {
             self.current_stream.take();
         }
 
-        if let Some((start, end)) = self.ranges_left.pop_front() {
+        if let Some(range) = self.ranges_left.pop_front() {
+            let (start, end) = (range.start(), range.end());
             // There are still ranges left, populate the stream and send multipart head
-            let end = end.min(self.file_length - 1);
             self.current_stream = Some(self.file.clone_stream(start, Some(end + 1)));
             let mut multipart_head = String::new();
             if had_current_stream {

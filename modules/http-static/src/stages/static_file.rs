@@ -690,13 +690,14 @@ fn if_modified_since_reply(headers: &HeaderMap, rep: &Representation) -> Option<
 }
 
 /// What a `Range` request gets.
+#[derive(Debug, PartialEq, Eq)]
 enum RangePlan {
     /// A 416 response.
     Unsatisfiable,
     /// One part, with inclusive bounds inside the file.
     Single { start: u64, end: u64 },
     /// A `multipart/byteranges` response.
-    Multiple(Vec<(u64, u64)>),
+    Multiple(Vec<crate::util::range::InFileRange>),
 }
 
 /// Plans the response to a `Range` header, or `None` to serve the whole
@@ -710,23 +711,22 @@ fn plan_range(headers: &HeaderMap, rep: &Representation) -> Option<RangePlan> {
     let file_length = rep.length;
     match parse_range_header(range, file_length.saturating_sub(1)) {
         Ok(ranges) => {
-            if file_length == 0
-                || ranges
-                    .iter()
-                    .any(|(start, end)| *start >= file_length || *start > *end)
-            {
+            let Some(ranges) = ranges
+                .into_iter()
+                .map(|(start, end)| {
+                    crate::util::range::InFileRange::clamped(start, end, file_length)
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
                 return Some(RangePlan::Unsatisfiable);
+            };
+            match ranges.as_slice() {
+                [range] => Some(RangePlan::Single {
+                    start: range.start(),
+                    end: range.end(),
+                }),
+                _ => Some(RangePlan::Multiple(ranges)),
             }
-            if let [(start, end)] = ranges.as_slice() {
-                return Some(RangePlan::Single {
-                    start: *start,
-                    end: (*end).min(file_length - 1),
-                });
-            }
-            if ranges.is_empty() {
-                return Some(RangePlan::Unsatisfiable);
-            }
-            Some(RangePlan::Multiple(ranges))
         }
         Err(RangeParseError::Unsatisfiable) => Some(RangePlan::Unsatisfiable),
         // Syntactically invalid: treat as absent, fall through to 200
@@ -1086,10 +1086,47 @@ fn log_dictionary_skip(ctx: &mut HttpFileContext, reason: SkipReason) {
 
 #[cfg(test)]
 mod tests {
-    use super::{if_range_matches, user_agent_breaks_compression, vary_value};
+    use super::{
+        RangePlan, Representation, if_range_matches, plan_range, user_agent_breaks_compression,
+        vary_value,
+    };
+    use crate::util::range::InFileRange;
     use http::HeaderMap;
     use http::header::{self, HeaderValue};
     use std::time::{Duration, SystemTime};
+
+    // Requirement: every planned range lies inside the file, whether the
+    // response has one part or several.
+    #[test]
+    fn planned_ranges_end_inside_the_file() {
+        let rep = Representation {
+            content_type: None,
+            cache_control: None,
+            etag: None,
+            vary: HeaderValue::from_static(""),
+            modified: None,
+            length: 10,
+            compression: None,
+        };
+        for (range, expected) in [
+            ("bytes=5-100", RangePlan::Single { start: 5, end: 9 }),
+            ("bytes=2-4", RangePlan::Single { start: 2, end: 4 }),
+            (
+                "bytes=0-1,5-100",
+                RangePlan::Multiple(
+                    [(0, 1), (5, 9)]
+                        .into_iter()
+                        .map(|(start, end)| InFileRange::clamped(start, end, 10).unwrap())
+                        .collect(),
+                ),
+            ),
+            ("bytes=10-20", RangePlan::Unsatisfiable),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, HeaderValue::from_static(range));
+            assert_eq!(plan_range(&headers, &rep), Some(expected), "{range}");
+        }
+    }
 
     // Requirement: Netscape 4.06 to 4.08 get no compression at all, other
     // Netscape 4 versions and w3m get none for HTML only, and MSIE (which

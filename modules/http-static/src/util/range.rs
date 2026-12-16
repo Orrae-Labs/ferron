@@ -122,9 +122,60 @@ pub(crate) fn parse_range_header(
     Ok(result)
 }
 
+/// An inclusive byte range inside a file, built only by [`InFileRange::clamped`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct InFileRange {
+    start: u64,
+    end: u64,
+}
+
+impl InFileRange {
+    /// Clamps `end` to the last byte of a file of `file_length` bytes, or
+    /// returns `None` when the file is empty, `start` is past its last byte,
+    /// or `start` is after `end`.
+    #[inline]
+    pub(crate) fn clamped(start: u64, end: u64, file_length: u64) -> Option<Self> {
+        let last_byte = file_length.checked_sub(1)?;
+        if start > last_byte || start > end {
+            return None;
+        }
+        Some(Self {
+            start,
+            end: end.min(last_byte),
+        })
+    }
+
+    #[inline]
+    pub(crate) const fn start(self) -> u64 {
+        self.start
+    }
+
+    #[inline]
+    pub(crate) const fn end(self) -> u64 {
+        self.end
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: a planned range lies inside the file; a range that cannot
+    // be put there has no `InFileRange`.
+    #[test]
+    fn in_file_range_clamps_the_end_and_refuses_the_rest() {
+        let range = InFileRange::clamped(9, 100, 10).unwrap();
+        assert_eq!((range.start(), range.end()), (9, 9));
+        let range = InFileRange::clamped(2, 4, 10).unwrap();
+        assert_eq!((range.start(), range.end()), (2, 4));
+        assert_eq!(InFileRange::clamped(10, 10, 10), None);
+        assert_eq!(InFileRange::clamped(5, 4, 10), None);
+        assert_eq!(InFileRange::clamped(0, 0, 0), None);
+    }
 
     #[test]
     fn parse_explicit_range() {
