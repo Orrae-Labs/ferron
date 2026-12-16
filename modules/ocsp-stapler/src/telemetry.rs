@@ -15,14 +15,14 @@ pub(crate) fn emit_log(
     event_sink: Option<&Arc<CompositeEventSink>>,
     level: LogLevel,
     summary: &'static str,
-    message: &str,
+    message: String,
     target: &'static str,
     attributes: Vec<(&'static str, LogAttributeValue)>,
 ) {
     if let Some(sink) = event_sink {
         sink.emit(Event::Log(LogEvent {
             level,
-            message: message.to_string(),
+            message,
             summary: summary.into(),
             target,
             attributes,

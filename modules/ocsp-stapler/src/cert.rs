@@ -21,7 +21,6 @@ pub(crate) fn cert_identifier(chain: &[CertificateDer<'_>]) -> String {
         let rasn_pkix::Name::RdnSequence(s) = cert.tbs_certificate.subject;
         if let Some(sf) = s.first()
             && let Some(cn) = sf
-                .to_vec()
                 .iter()
                 .filter(|satv| satv.r#type == Oid::JOINT_ISO_ITU_T_DS_ATTRIBUTE_TYPE_COMMON_NAME)
                 .find_map(|satv| {
@@ -67,12 +66,10 @@ pub(crate) fn primary_san(chain: &[CertificateDer<'_>]) -> Option<String> {
         .iter()
         .find(|e| e.extn_id == Oid::JOINT_ISO_ITU_T_DS_CERTIFICATE_EXTENSION_SUBJECT_ALT_NAME)?;
     let sans = rasn::der::decode::<SubjectAltName>(&san_ext.extn_value).ok()?;
-    let san = sans.first().cloned()?;
-
-    match san {
+    match sans.first()? {
         rasn_pkix::GeneralName::DnsName(dns) => Some(dns.to_string()),
         rasn_pkix::GeneralName::IpAddress(ip) => {
-            let octets: &[u8] = &ip;
+            let octets: &[u8] = ip;
             <[u8; 16]>::try_from(octets).map_or_else(
                 |_| {
                     <[u8; 4]>::try_from(octets)

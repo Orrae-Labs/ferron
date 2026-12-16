@@ -68,7 +68,7 @@ pub(crate) async fn background_ocsp_task(
                 event_sink,
                 LogLevel::Error,
                 "OCSP HTTPS initialization failed",
-                &format!(
+                format!(
                     "Failed to initialize HTTPS for OCSP fetching, so OCSP stapling is disabled: {error}"
                 ),
                 LOG_TARGET,
@@ -165,7 +165,7 @@ fn register_chain(
         event_sink,
         LogLevel::Debug,
         "OCSP fetch triggered",
-        &format!("OCSP fetch triggered for certificate {ident}"),
+        format!("OCSP fetch triggered for certificate {ident}"),
         LOG_TARGET,
         vec![("ferron.ocsp.cert.subject", LogAttributeValue::String(ident))],
     );
@@ -202,12 +202,13 @@ fn report_fetch_success(
     let primary_san_formatted = primary_san
         .as_ref()
         .map_or_default(|san| format!(" ({san})"));
+    let message = format!(
+        "OCSP response cached for {ident}{primary_san_formatted}, valid until {}",
+        chrono::DateTime::<chrono::Utc>::from(next_update_time).format("%Y-%m-%d %H:%M:%S")
+    );
 
     let mut log_attributes = vec![
-        (
-            "ferron.ocsp.cert.subject",
-            LogAttributeValue::String(ident.clone()),
-        ),
+        ("ferron.ocsp.cert.subject", LogAttributeValue::String(ident)),
         (
             "ferron.ocsp.next_update",
             LogAttributeValue::I64(next_update_ts),
@@ -217,20 +218,17 @@ fn report_fetch_success(
             LogAttributeValue::StaticStr(cert_status_str),
         ),
     ];
-    if let Some(san) = &primary_san {
+    if let Some(san) = primary_san {
         log_attributes.push((
             "ferron.ocsp.cert.primary_san",
-            LogAttributeValue::String(san.clone()),
+            LogAttributeValue::String(san),
         ));
     }
     emit_log(
         event_sink,
         LogLevel::Info,
         "OCSP response cached",
-        &format!(
-            "OCSP response cached for {ident}{primary_san_formatted}, valid until {}",
-            chrono::DateTime::<chrono::Utc>::from(next_update_time).format("%Y-%m-%d %H:%M:%S")
-        ),
+        message,
         LOG_TARGET,
         log_attributes,
     );
@@ -249,7 +247,7 @@ fn report_fetch_skipped(
         event_sink,
         LogLevel::Debug,
         "OCSP stapling skipped",
-        &format!(
+        format!(
             "OCSP stapling skipped — \
              no OCSP URL or incomplete chain in certificate {ident}"
         ),
@@ -278,7 +276,7 @@ fn report_fetch_error(
         event_sink,
         LogLevel::Warn,
         "OCSP fetch failed",
-        &format!("OCSP fetch failed for {ident}: {error}"),
+        format!("OCSP fetch failed for {ident}: {error}"),
         LOG_TARGET,
         vec![
             ("ferron.ocsp.cert.subject", LogAttributeValue::String(ident)),
