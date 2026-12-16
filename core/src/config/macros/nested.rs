@@ -174,19 +174,8 @@ macro_rules! validate_nested {
     ($block:expr_2021, $name:ident, optional args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
-                let mut matched = false;
-                if directive.args.len() == $count1 {
-                    if directive.args.is_empty() || $crate::validate_nested!(@check_bool directive, [$($pattern1),+]) {
-                        matched = true;
-                    }
-                }
-                $(
-                    if !matched && directive.args.len() == $countN {
-                        if directive.args.is_empty() || $crate::validate_nested!(@check_bool directive, [$($patternN),+]) {
-                            matched = true;
-                        }
-                    }
-                )+
+                let matched = $crate::validate_args!(@signature directive, $count1, [$($pattern1),+])
+                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+]))+;
                 if !matched {
                     return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
@@ -204,19 +193,8 @@ macro_rules! validate_nested {
     ($block:expr_2021, $name:ident, args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
-                let mut matched = false;
-                if directive.args.len() == $count1 {
-                    if directive.args.is_empty() || $crate::validate_nested!(@check_bool directive, [$($pattern1),+]) {
-                        matched = true;
-                    }
-                }
-                $(
-                    if !matched && directive.args.len() == $countN {
-                        if directive.args.is_empty() || $crate::validate_nested!(@check_bool directive, [$($patternN),+]) {
-                            matched = true;
-                        }
-                    }
-                )+
+                let matched = $crate::validate_args!(@signature directive, $count1, [$($pattern1),+])
+                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+]))+;
                 if !matched {
                     return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
@@ -228,19 +206,5 @@ macro_rules! validate_nested {
                 }
             }
         }
-    };
-
-    // Boolean check helper - returns true if patterns match (for use in "or" variations)
-    (@check_bool $directive:ident, [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        $crate::validate_nested!(@check_bool_impl $directive, 0, [$($pattern $(if $guard)?),+])
-    };
-
-    (@check_bool_impl $directive:ident, $idx:expr_2021, [$pattern:pat $(if $guard:expr_2021)?]) => {
-       $directive.args.get($idx).is_some_and(|arg| matches!(*arg, $pattern $(if $guard)?))
-    };
-
-    (@check_bool_impl $directive:ident, $idx:expr_2021, [$pattern:pat $(if $guard:expr_2021)?, $($rest:tt)+]) => {
-        $directive.args.get($idx).is_some_and(|arg| matches!(*arg, $pattern $(if $guard)?)) &&
-        $crate::validate_nested!(@check_bool_impl $directive, $idx + 1, [$($rest)+])
     };
 }

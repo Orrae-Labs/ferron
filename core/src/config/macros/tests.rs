@@ -472,3 +472,22 @@ fn nested_patterns_past_the_last_argument_are_not_checked() {
         "Invalid directive 'block': invalid type for 'items' subdirective at position 0"
     );
 }
+
+fn directive_optional_or_empty(config: &ServerConfigurationBlock) -> Validation {
+    crate::validate_directive!(config, HashSet::<String>::new(), no_verification, optional
+        args(1) => [ServerConfigurationValue::Boolean(_, _)]
+        | args(0) => [ServerConfigurationValue::Boolean(_, _)]
+    , {
+        assert!(no_verification.directives.is_empty());
+    });
+    Ok(())
+}
+
+// Requirement: an `args(0)` signature matches a directive with no
+// arguments whatever its patterns, in both macros.
+#[test]
+fn empty_signature_matches_no_arguments_in_both_macros() {
+    directive_optional_or_empty(&block(vec![("no_verification", vec![])])).unwrap();
+    directive_optional_or_empty(&block(vec![("no_verification", vec![boolean(true)])])).unwrap();
+    nested_optional_or(&block(vec![("pass", vec![])])).unwrap();
+}

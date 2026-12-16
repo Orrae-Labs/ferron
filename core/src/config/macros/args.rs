@@ -66,6 +66,15 @@ macro_rules! validate_args {
         $crate::validate_args!(@multi $directive, $idx + 1, [$($rest)+])
     };
 
+    // One signature of an "or" form: the argument count matches, and the
+    // arguments match the patterns. A signature with no arguments ignores
+    // its patterns.
+    (@signature $directive:expr_2021, $count:expr_2021, [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
+        ($directive.args.len() == $count
+            && ($directive.args.is_empty()
+                || $crate::validate_args!(@check $directive, [$($pattern $(if $guard)?),+])))
+    };
+
     // Check helper - returns true if patterns match, false otherwise (for use in "or" variations)
     (@check $directive:expr_2021, [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
         $crate::validate_args!(@check_impl $directive, 0, [$($pattern $(if $guard)?),+])

@@ -377,6 +377,9 @@ impl ServerConfigurationValue {
     }
 
     /// Get this value as a duration, if it is a duration.
+    // FIXME: `None` means both "not a duration type" and "a malformed
+    // duration string"; `parse_duration`'s error is dropped, so validators
+    // can only print a generic message. Return a typed error instead.
     #[inline]
     #[must_use]
     pub fn as_duration(&self) -> Option<Duration> {
