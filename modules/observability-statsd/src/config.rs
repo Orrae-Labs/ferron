@@ -41,6 +41,9 @@ pub(crate) enum Dialect {
 
 impl StatsdBackendConfig {
     pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
+        // FIXME: the validator accepts an interpolated `host` and `prefix`, but
+        // `as_str` returns `None` for them, so the parser silently falls back
+        // to the default host and to no prefix.
         let host = config
             .get_value("host")
             .and_then(|v| v.as_str())
@@ -59,6 +62,9 @@ impl StatsdBackendConfig {
             .filter(|s| !s.is_empty())
             .map(std::string::ToString::to_string);
 
+        // FIXME: the docs enable DogStatsD with a bare `datadog` and the
+        // validator accepts it, but a bare flag has no argument, so this reads
+        // it as `false`. `get_flag` is the documented reading.
         let datadog = config
             .get_value("datadog")
             .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
@@ -100,6 +106,8 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
     let Some(baggage_entries) = config.directives.get("baggage") else {
         return Vec::new();
     };
+    // FIXME: only the first `baggage` entry is read, while the validator
+    // checks every entry, so keys in a second `baggage` block are dropped.
     let Some(baggage_block) = baggage_entries.first().and_then(|e| e.children.as_ref()) else {
         return Vec::new();
     };
@@ -121,6 +129,9 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
             .and_then(|v| v.as_str())
             .map(std::string::ToString::to_string);
 
+        // FIXME: the docs give `max_distinct` a default of 100, but an absent
+        // `max_distinct` (or a `key` with no block) gives `None`, which is no
+        // cap.
         let max_distinct = children
             .and_then(|c| c.get_value("max_distinct"))
             .and_then(|v| {
@@ -131,6 +142,8 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                 }
             })
             // A negative limit saturates to `usize::MAX`, which is no practical limit.
+            // FIXME: the validator accepts a negative `max_distinct`, which then
+            // silently means no cap; it should be rejected.
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {

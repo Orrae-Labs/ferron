@@ -36,6 +36,8 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
 
             // Promoted baggage keys are only rendered as DogStatsD tags, which
             // require DogStatsD mode to be enabled.
+            // FIXME: a bare `datadog` flag reads as disabled here, so it gets
+            // this warning even though the docs say it enables DogStatsD.
             let datadog_enabled = config
                 .get_value("datadog")
                 .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
@@ -80,6 +82,8 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
     }
 }
 
+// FIXME: directives other than `key` directly inside `baggage` are neither
+// validated nor reported as unknown.
 fn validate_baggage_block(
     block: &ferron_core::config::ServerConfigurationBlock,
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,

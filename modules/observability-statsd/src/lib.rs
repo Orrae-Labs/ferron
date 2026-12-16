@@ -297,6 +297,11 @@ async fn run_statsd_consumer(
             .observability_event_queue_len
             .fetch_sub(1, Ordering::Relaxed);
 
+        // FIXME: the whole config is parsed again for every metric event, and
+        // the consumer keeps one socket and one distinct-value tracker for all
+        // observability blocks. Two blocks with different targets rebind the
+        // socket on alternating events and share `max_distinct` caps. Parse once
+        // per config generation and keep a socket and tracker per target.
         let config = StatsdBackendConfig::parse_config(&msg.log_config);
 
         let needs_socket = match target.as_ref() {
