@@ -52,6 +52,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{AcmeConfigOrOnDemand, SniResolverLock, parse_acme_config};
 use crate::on_demand::{OnDemandRequest, check_ask_endpoint, get_cached_domains};
+use crate::provision::ProvisionOutcome;
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
 
 /// Shared runtime state for the ACME module.
@@ -426,7 +427,6 @@ fn serving_options(ctx: &TlsContext) -> TlsServingOptions {
     let ocsp_handle = crate::resolver::get_ocsp_handle_if_enabled(&ocsp_config);
     TlsServingOptions {
         alpn_protocols: ctx.alpn.clone().unwrap_or_default(),
-        ocsp_config,
         ocsp_handle,
         ticketer: ferron_tls::builder::build_ticketer(&ctx.config),
     }
@@ -574,7 +574,10 @@ async fn run_acme_background_task(
         let configs_guard = configs.read().await;
         for config in configs_guard.iter() {
             for domain in &config.domains {
-                existing_combinations.insert((domain.clone(), config.port));
+                existing_combinations.insert(OnDemandRequest {
+                    sni_hostname: domain.clone(),
+                    port: config.port,
+                });
             }
         }
     }
@@ -770,13 +773,14 @@ async fn install_cached_certificates(
 async fn run_on_demand_request_loop(
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
-    mut existing_combinations: std::collections::HashSet<(String, u16)>,
+    mut existing_combinations: std::collections::HashSet<OnDemandRequest>,
     shared: crate::config::AcmeSharedHandles,
     configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
     drain: CancellationToken,
     event_sink: Arc<ferron_observability::CompositeEventSink>,
 ) {
-    while let Some(Ok((sni_hostname, port))) = drain.run_until_cancelled(on_demand_rx.recv()).await
+    while let Some(Ok(OnDemandRequest { sni_hostname, port })) =
+        drain.run_until_cancelled(on_demand_rx.recv()).await
     {
         emit_log(
             &event_sink,
@@ -799,7 +803,10 @@ async fn run_on_demand_request_loop(
             vec![],
         );
 
-        if !existing_combinations.insert((sni_hostname.clone(), port)) {
+        if !existing_combinations.insert(OnDemandRequest {
+            sni_hostname: sni_hostname.clone(),
+            port,
+        }) {
             continue;
         }
 
@@ -856,14 +863,7 @@ async fn is_issuance_allowed(
     on_demand_data: &crate::config::AcmeOnDemandConfigData,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> bool {
-    match check_ask_endpoint(
-        sni_hostname,
-        on_demand_data.on_demand_ask.as_deref(),
-        on_demand_data.on_demand_ask_auth.as_deref(),
-        on_demand_data.on_demand_ask_no_verification,
-    )
-    .await
-    {
+    match check_ask_endpoint(sni_hostname, on_demand_data.on_demand_ask.as_ref()).await {
         Ok(true) => true,
         Ok(false) => {
             emit_log(
@@ -914,7 +914,7 @@ async fn provision_and_report(
     let challenge_type = format!("{:?}", config.challenge_type).to_lowercase();
 
     match crate::provision::provision_certificate(config, event_sink).await {
-        Ok(true) => {
+        Ok(ProvisionOutcome::Issued) => {
             emit_log(
                 event_sink,
                 LogLevel::Info,
@@ -942,9 +942,7 @@ async fn provision_and_report(
                 ],
             );
         }
-        Ok(false) => {
-            // Certificate has been already provisioned, skipping
-        }
+        Ok(ProvisionOutcome::AlreadyValid | ProvisionOutcome::LeftToPeer) => {}
         Err(e) => {
             *config.error_message.write() = Some(format!(
                 "ACME certificate provisioning error for {domains}: {e}"

@@ -21,6 +21,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 use xxhash_rust::xxh3::xxh3_128;
 
+use crate::config::CertKeySpec;
+
 /// Counter for unique temp file names within this process.
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -172,6 +174,15 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
     let mut sorted_domains = config.domains.clone();
     sorted_domains.sort_unstable();
     let domains_joined = sorted_domains.join(",");
+    // FIXME: rcgen's `Debug` prints "Unknown" for every ML-DSA algorithm, so
+    // ML-DSA-44, -65 and -87 share one certificate cache key. Changing it renames
+    // existing cache entries.
+    let (algo_part, rsa_key_size) = match config.cert_key {
+        CertKeySpec::Default => (String::new(), None),
+        CertKeySpec::DefaultRsa(key_size) => (String::new(), Some(key_size)),
+        CertKeySpec::NonRsa(algo) => (format!(";{algo:?}"), None),
+        CertKeySpec::Rsa { algo, key_size } => (format!(";{algo:?}"), key_size),
+    };
     format!(
         "certificate_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
@@ -183,12 +194,8 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
                         .profile
                         .as_deref()
                         .map_or_else(String::new, |p| format!(";{p}")),
-                    if config.cert_algo_default {
-                        String::new()
-                    } else {
-                        format!(";{:?}", config.cert_algo)
-                    },
-                    match config.cert_key_size {
+                    algo_part,
+                    match rsa_key_size {
                         Some(rcgen::RsaKeySize::_2048) => ";2048",
                         Some(rcgen::RsaKeySize::_3072) => ";3072",
                         Some(rcgen::RsaKeySize::_4096) => ";4096",
@@ -271,14 +278,11 @@ pub fn get_hostname_lock_key(port: u16, sni_hostname: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_key_conventions_have_no_extension_and_grouped_prefixes() {
+    fn test_config(domains: &[&str], cert_key: CertKeySpec) -> crate::config::AcmeConfig {
         let crypto_provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let cert_key_config = crate::config::AcmeConfig {
-            cert_algo: &rcgen::PKCS_ECDSA_P256_SHA256,
-            cert_algo_default: true,
-            cert_key_size: None,
-            domains: vec!["example.com".to_string()],
+        crate::config::AcmeConfig {
+            cert_key,
+            domains: domains.iter().map(ToString::to_string).collect(),
             port: 443,
             profile: None,
 
@@ -310,7 +314,58 @@ mod tests {
             save_paths: None,
             post_obtain_command: None,
             error_message: Arc::new(parking_lot::RwLock::default()),
-        };
+        }
+    }
+
+    fn certificate_key_for_input(input: &str) -> String {
+        format!(
+            "certificate_{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(xxh3_128(input.as_bytes()).to_be_bytes())
+        )
+    }
+
+    // Requirement: existing certificate cache entries keep their names, so the
+    // hashed input stays `<domains>[;<algorithm>][;<RSA bits>]`.
+    #[test]
+    fn certificate_cache_key_input_per_key_spec() {
+        let cases = [
+            (CertKeySpec::Default, "example.com"),
+            (
+                CertKeySpec::DefaultRsa(rcgen::RsaKeySize::_2048),
+                "example.com;2048",
+            ),
+            (
+                CertKeySpec::NonRsa(&rcgen::PKCS_ECDSA_P384_SHA384),
+                "example.com;PKCS_ECDSA_P384_SHA384",
+            ),
+            (
+                CertKeySpec::Rsa {
+                    algo: &rcgen::PKCS_RSA_SHA256,
+                    key_size: None,
+                },
+                "example.com;PKCS_RSA_SHA256",
+            ),
+            (
+                CertKeySpec::Rsa {
+                    algo: &rcgen::PKCS_RSA_SHA512,
+                    key_size: Some(rcgen::RsaKeySize::_4096),
+                },
+                "example.com;PKCS_RSA_SHA512;4096",
+            ),
+        ];
+        for (cert_key, input) in cases {
+            assert_eq!(
+                get_certificate_cache_key(&test_config(&["example.com"], cert_key)),
+                certificate_key_for_input(input),
+                "{cert_key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_key_conventions_have_no_extension_and_grouped_prefixes() {
+        let cert_key_config = test_config(&["example.com"], CertKeySpec::Default);
         let cert_key = get_certificate_cache_key(&cert_key_config);
         let lock_key = get_cert_lock_key(&cert_key_config);
         assert!(cert_key.starts_with("certificate_"));

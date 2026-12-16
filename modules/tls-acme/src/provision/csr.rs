@@ -1,15 +1,13 @@
 use std::error::Error;
 
-use rcgen::{
-    CertificateParams, CertificateSigningRequest, DistinguishedName, KeyPair, RsaKeySize,
-    SignatureAlgorithm,
-};
+use rcgen::{CertificateParams, CertificateSigningRequest, DistinguishedName, KeyPair};
+
+use crate::config::CertKeySpec;
 
 #[inline]
 pub(super) async fn generate_csr(
     mut identifiers: instant_acme::Identifiers<'_>,
-    algo: &'static SignatureAlgorithm,
-    key_size: Option<RsaKeySize>,
+    cert_key: CertKeySpec,
 ) -> Result<(KeyPair, CertificateSigningRequest), Box<dyn Error + Send + Sync>> {
     // Similar to what's done in `instant_acme::Order::finalize function contents`
 
@@ -26,10 +24,20 @@ pub(super) async fn generate_csr(
 
     let mut params = CertificateParams::new(names)?;
     params.distinguished_name = DistinguishedName::new();
-    let key = if let Some(key_size) = key_size {
-        KeyPair::generate_rsa_for(algo, key_size)?
-    } else {
-        KeyPair::generate_for(algo)?
+    let key = match cert_key {
+        CertKeySpec::Default => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
+        CertKeySpec::DefaultRsa(key_size) => {
+            KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, key_size)?
+        }
+        CertKeySpec::NonRsa(algo)
+        | CertKeySpec::Rsa {
+            algo,
+            key_size: None,
+        } => KeyPair::generate_for(algo)?,
+        CertKeySpec::Rsa {
+            algo,
+            key_size: Some(key_size),
+        } => KeyPair::generate_rsa_for(algo, key_size)?,
     };
     let csr = params.serialize_request(&key)?;
 

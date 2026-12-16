@@ -63,7 +63,6 @@ fn emit_lock_metric(
 }
 
 /// Provisions a TLS certificate using ACME for the given config.
-/// Returns `true` if a certificate was provisioned, `false` otherwise.
 ///
 /// Distributed coordination: when the cache is file-backed (shared
 /// filesystem), only one node orders for a given domain set at a time (via
@@ -78,9 +77,9 @@ fn emit_lock_metric(
 pub async fn provision_certificate(
     config: &mut AcmeConfig,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<ProvisionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     if check_certificate_validity_or_install_cached(config, event_sink).await? {
-        return Ok(false);
+        return Ok(ProvisionOutcome::AlreadyValid);
     }
 
     // Orders run concurrently. Orders sharing a name would collide on its
@@ -101,7 +100,7 @@ pub async fn provision_certificate(
         {
             ProvisioningLock::Held(guard) => Some(guard),
             ProvisioningLock::NotShared | ProvisioningLock::Failed => None,
-            ProvisioningLock::PeerHolds => return Ok(false),
+            ProvisioningLock::PeerHolds => return Ok(ProvisionOutcome::LeftToPeer),
         };
 
     // Re-check after acquiring: a peer may have installed the cert while we waited.
@@ -109,14 +108,26 @@ pub async fn provision_certificate(
         if let Some(g) = guard {
             g.release().await;
         }
-        return Ok(false);
+        return Ok(ProvisionOutcome::AlreadyValid);
     }
 
     let outcome = provision_with_providers(config, event_sink).await;
     if let Some(g) = guard {
         g.release().await;
     }
-    outcome
+    outcome.map(|()| ProvisionOutcome::Issued)
+}
+
+/// What [`provision_certificate`] did for a configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProvisionOutcome {
+    /// A provider issued a certificate and it was installed.
+    Issued,
+    /// A valid certificate was already installed or cached, so no order was placed.
+    AlreadyValid,
+    /// A peer node sharing the cache holds the provisioning lock and is
+    /// ordering; its certificate is picked up on a later cycle.
+    LeftToPeer,
 }
 
 /// Outcome of trying to take the cross-node provisioning lock.
@@ -256,12 +267,11 @@ async fn acquire_provisioning_lock(
 /// Runs the provider (primary + fallbacks) ordering loop.
 ///
 /// Must be called with the distributed lock held (or with no lock for
-/// in-memory caches). Returns `true` if provisioning ran, `false` is never
-/// returned here (validity short-circuits happen in the caller).
+/// in-memory caches).
 async fn provision_with_providers(
     config: &mut AcmeConfig,
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let domains = config.domains.join(", ");
 
     let provider_list = config.provider_list.read().await;
@@ -370,7 +380,7 @@ async fn provision_with_providers(
         }
     }
 
-    Ok(true)
+    Ok(())
 }
 
 /// Loads the ACME account from the account cache, or creates (and caches) a
@@ -1003,13 +1013,7 @@ async fn finalize_order(
 ) -> Result<(String, String), Box<dyn std::error::Error + Send + Sync>> {
     let domains = log.domains;
     let provider_name = log.provider_name;
-    let (private_key, csr) = match generate_csr(
-        order.identifiers(),
-        config.cert_algo,
-        config.cert_key_size,
-    )
-    .await
-    {
+    let (private_key, csr) = match generate_csr(order.identifiers(), config.cert_key).await {
         Ok(csr) => csr,
         Err(e) => {
             log.step_failed(

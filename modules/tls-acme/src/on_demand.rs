@@ -4,14 +4,14 @@
 //! hostname that doesn't yet have a certificate.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, get_hostname_cache_key};
 use crate::config::{
-    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, build_rustls_client_config,
+    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, AskEndpoint, build_rustls_client_config,
 };
 use crate::resolver::AcmeResolver;
 
@@ -92,21 +92,14 @@ pub async fn add_domain_to_cache(
     Ok(())
 }
 
-/// Resolves cache paths for on-demand config conversion.
-fn resolve_cache_paths(
-    cache_path: Option<&PathBuf>,
-    port: u16,
-    sni_hostname: &str,
-) -> (Option<PathBuf>, Option<PathBuf>) {
-    cache_path.cloned().map_or((None, None), |mut pathbuf| {
-        let base_pathbuf = pathbuf.clone();
-        let append_hash = base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            xxhash_rust::xxh3::xxh3_128(format!("{port}-{sni_hostname}").as_bytes()).to_be_bytes(),
-        );
-        pathbuf.push(append_hash);
-        (Some(base_pathbuf), Some(pathbuf))
-    })
+/// The certificate cache directory of one on-demand hostname, a hashed
+/// subdirectory of the shared `cache` directory.
+fn per_host_certificate_cache_dir(base: &Path, port: u16, sni_hostname: &str) -> PathBuf {
+    let append_hash = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        xxhash_rust::xxh3::xxh3_128(format!("{port}-{sni_hostname}").as_bytes()).to_be_bytes(),
+    );
+    base.join(append_hash)
 }
 
 /// Converts an `AcmeOnDemandConfigData` into an `AcmeConfig` for a specific hostname.
@@ -121,8 +114,24 @@ pub async fn convert_on_demand_config(
         tls_alpn_01_resolvers: tls_alpn_01_resolver_lock,
         http_01_resolvers: http_01_resolver_lock,
     } = shared;
-    let (account_cache_path, cert_cache_path) =
-        resolve_cache_paths(data.cache_path.as_ref(), data.port, &sni_hostname);
+    let (account_cache, certificate_cache) = data.cache_path.as_deref().map_or_else(
+        || {
+            (
+                AcmeCache::Memory(memory_acme_account_cache_data.clone()),
+                AcmeCache::Memory(Arc::new(RwLock::new(HashMap::new()))),
+            )
+        },
+        |base| {
+            (
+                AcmeCache::File(base.to_path_buf()),
+                AcmeCache::File(per_host_certificate_cache_dir(
+                    base,
+                    data.port,
+                    &sni_hostname,
+                )),
+            )
+        },
+    );
 
     let certified_key_lock = Arc::new(RwLock::new(None));
     let tls_alpn_01_data_lock = Arc::new(RwLock::new(None));
@@ -167,14 +176,8 @@ pub async fn convert_on_demand_config(
         eab_key: data.eab_key.clone(),
         profile: data.profile.clone(),
         provider_list: data.provider_list.clone(),
-        account_cache: account_cache_path.as_ref().map_or_else(
-            || AcmeCache::Memory(memory_acme_account_cache_data.clone()),
-            |account_cache_path| AcmeCache::File(account_cache_path.clone()),
-        ),
-        certificate_cache: cert_cache_path.as_ref().map_or_else(
-            || AcmeCache::Memory(Arc::new(RwLock::new(HashMap::new()))),
-            |cert_cache_path| AcmeCache::File(cert_cache_path.clone()),
-        ),
+        account_cache,
+        certificate_cache,
         certified_key_lock,
         tls_alpn_01_data_lock,
         http_01_data_lock,
@@ -183,14 +186,16 @@ pub async fn convert_on_demand_config(
         save_paths: None,
         post_obtain_command: None,
         error_message: data.error_message.clone(),
-        cert_algo: data.cert_algo,
-        cert_key_size: data.cert_key_size,
-        cert_algo_default: data.cert_algo_default,
+        cert_key: data.cert_key,
     }
 }
 
-/// Message sent to the on-demand channel requesting a certificate.
-pub type OnDemandRequest = (String, u16); // (sni_hostname, port)
+/// A TLS handshake for `sni_hostname` on `port` that found no certificate.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OnDemandRequest {
+    pub sni_hostname: String,
+    pub port: u16,
+}
 
 /// Simple hostname pattern matching.
 /// Supports exact match and wildcard patterns (e.g. `*.example.com`).
@@ -218,15 +223,13 @@ pub fn match_hostname(pattern: &str, hostname: &str) -> bool {
 /// configuration cannot be built, or the request fails.
 pub async fn check_ask_endpoint(
     domain: &str,
-    on_demand_ask: Option<&str>,
-    auth: Option<&str>,
-    no_verification: bool,
+    ask: Option<&AskEndpoint>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let Some(on_demand_ask) = on_demand_ask else {
+    let Some(ask) = ask else {
         // No on-demand ask endpoint configured, allow issuance
         return Ok(true);
     };
-    let on_demand_tls_ask_endpoint = on_demand_ask.parse::<hyper::Uri>()?;
+    let on_demand_tls_ask_endpoint = ask.url.parse::<hyper::Uri>()?;
     let mut url_parts = on_demand_tls_ask_endpoint.into_parts();
     let path_and_query_str = url_parts.path_and_query.map_or_else(
         || format!("/?domain={}", urlencoding::encode(domain)),
@@ -257,7 +260,7 @@ pub async fn check_ask_endpoint(
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .build::<_, http_body_util::Empty<hyper::body::Bytes>>(
         hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(build_rustls_client_config(no_verification)?)
+            .with_tls_config(build_rustls_client_config(ask.no_verification)?)
             .https_or_http()
             .enable_http1()
             .enable_http2()
@@ -266,7 +269,7 @@ pub async fn check_ask_endpoint(
     let mut request_builder = hyper::Request::builder()
         .method(hyper::Method::GET)
         .uri(endpoint_url);
-    if let Some(auth) = auth {
+    if let Some(auth) = ask.auth.as_deref() {
         request_builder = request_builder.header("Authorization", auth);
     }
     let request = request_builder.body(http_body_util::Empty::<hyper::body::Bytes>::new())?;

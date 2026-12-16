@@ -154,12 +154,7 @@ pub struct AcmeConfig {
     pub post_obtain_command: Option<String>,
     /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
-    /// TLS certificate signature algorithm
-    pub cert_algo: &'static rcgen::SignatureAlgorithm,
-    /// TLS certificate RSA key size
-    pub cert_key_size: Option<rcgen::RsaKeySize>,
-    // Whether TLS certificate signature algortihm is implicit
-    pub cert_algo_default: bool,
+    pub cert_key: CertKeySpec,
 }
 
 /// On-demand ACME configuration for lazy certificate issuance.
@@ -187,21 +182,12 @@ pub struct AcmeOnDemandConfig {
     /// The port this config applies to.
     pub port: u16,
     /// Optional endpoint to ask before issuing a certificate.
-    pub on_demand_ask: Option<String>,
-    /// Optional authentication for the on-demand ask endpoint.
-    pub on_demand_ask_auth: Option<String>,
-    /// Whether to skip TLS verification for the on-demand ask endpoint.
-    pub on_demand_ask_no_verification: bool,
+    pub on_demand_ask: Option<AskEndpoint>,
     /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// The profile for this provider.
     pub profile: Option<String>,
-    /// TLS certificate signature algorithm
-    pub cert_algo: &'static rcgen::SignatureAlgorithm,
-    /// TLS certificate RSA key size
-    pub cert_key_size: Option<rcgen::RsaKeySize>,
-    // Whether TLS certificate signature algortihm is implicit
-    pub cert_algo_default: bool,
+    pub cert_key: CertKeySpec,
 }
 
 /// A cloneable subset of on-demand config data used by the background task.
@@ -233,20 +219,76 @@ pub struct AcmeOnDemandConfigData {
     /// The port this config applies to.
     pub port: u16,
     /// Optional endpoint to ask before issuing a certificate.
-    pub on_demand_ask: Option<String>,
-    /// Optional authentication for the on-demand ask endpoint.
-    pub on_demand_ask_auth: Option<String>,
-    /// Whether to skip TLS verification for the on-demand ask endpoint.
-    pub on_demand_ask_no_verification: bool,
+    pub on_demand_ask: Option<AskEndpoint>,
     /// Error message lock
     pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
-    /// TLS certificate signature algorithm
-    pub cert_algo: &'static rcgen::SignatureAlgorithm,
-    /// TLS certificate RSA key size
-    pub cert_key_size: Option<rcgen::RsaKeySize>,
-    // Whether TLS certificate signature algortihm is implicit
-    pub cert_algo_default: bool,
+    pub cert_key: CertKeySpec,
 }
+
+/// The approval endpoint asked before an on-demand certificate is issued.
+#[derive(Clone)]
+pub struct AskEndpoint {
+    pub url: String,
+    /// Value of the `Authorization` header sent to the endpoint.
+    pub auth: Option<String>,
+    /// Skips TLS certificate verification of the endpoint.
+    pub no_verification: bool,
+}
+
+// FIXME: `NonRsa` and `Rsa` take any rcgen algorithm, so `NonRsa` can hold
+// an RSA algorithm and `Rsa` an ECDSA one with a key size. Only
+// `parse_cert_key_spec` keeps them apart; closed RSA and non-RSA algorithm
+// enums would make the type refuse them.
+/// Key type and signature algorithm of issued certificates, from the
+/// `key_algo` and `key_size` directives.
+///
+/// The variants without an explicit algorithm leave the algorithm out of the
+/// certificate cache key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertKeySpec {
+    /// Neither directive: ECDSA P-256 with SHA-256, the rcgen default.
+    Default,
+    /// `key_size` without `key_algo`: RSA with SHA-256.
+    DefaultRsa(rcgen::RsaKeySize),
+    /// A non-RSA `key_algo`, which takes no `key_size`.
+    NonRsa(&'static rcgen::SignatureAlgorithm),
+    /// An RSA `key_algo`, with the `key_size` if one is set.
+    Rsa {
+        algo: &'static rcgen::SignatureAlgorithm,
+        key_size: Option<rcgen::RsaKeySize>,
+    },
+}
+
+/// Why the `key_algo` and `key_size` directives do not form a [`CertKeySpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertKeySpecError {
+    UnsupportedAlgorithm,
+    UnsupportedRsaKeySize,
+    RsaKeySizeWithNonRsaAlgorithm,
+}
+
+impl CertKeySpecError {
+    /// The directive the error is reported on.
+    #[must_use]
+    pub const fn directive(self) -> &'static str {
+        match self {
+            Self::UnsupportedAlgorithm => "key_algo",
+            Self::UnsupportedRsaKeySize | Self::RsaKeySizeWithNonRsaAlgorithm => "key_size",
+        }
+    }
+}
+
+impl std::fmt::Display for CertKeySpecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnsupportedAlgorithm => "unsupported private key signature algorithm",
+            Self::UnsupportedRsaKeySize => "unsupported RSA key size",
+            Self::RsaKeySizeWithNonRsaAlgorithm => "RSA key sizes cannot be used with non-RSA keys",
+        })
+    }
+}
+
+impl std::error::Error for CertKeySpecError {}
 
 impl AcmeOnDemandConfig {
     /// Extracts the cloneable data portion for use by the background task.
@@ -267,15 +309,11 @@ impl AcmeOnDemandConfig {
             sni_hostname: self.sni_hostname.clone(),
             port: self.port,
             on_demand_ask: self.on_demand_ask.clone(),
-            on_demand_ask_auth: self.on_demand_ask_auth.clone(),
-            on_demand_ask_no_verification: self.on_demand_ask_no_verification,
             error_message: self.error_message.clone(),
             profile,
             directory,
             eab_key,
-            cert_algo: self.cert_algo,
-            cert_key_size: self.cert_key_size,
-            cert_algo_default: self.cert_algo_default,
+            cert_key: self.cert_key,
         }
     }
 
@@ -299,13 +337,9 @@ impl AcmeOnDemandConfig {
             sni_hostname: data.sni_hostname,
             port: data.port,
             on_demand_ask: data.on_demand_ask,
-            on_demand_ask_auth: data.on_demand_ask_auth,
-            on_demand_ask_no_verification: data.on_demand_ask_no_verification,
             error_message: data.error_message,
             profile: data.profile,
-            cert_algo: data.cert_algo,
-            cert_key_size: data.cert_key_size,
-            cert_algo_default: data.cert_algo_default,
+            cert_key: data.cert_key,
         }
     }
 }
@@ -477,75 +511,48 @@ pub fn build_rustls_client_config(
     }
 }
 
-/// Resolve a TLS certificate configuration from the given `config`.
-fn resolve_tls_cert_config(
-    config: &ServerConfigurationBlock,
-) -> Result<
-    (
-        &'static rcgen::SignatureAlgorithm,
-        bool,
-        Option<rcgen::RsaKeySize>,
-    ),
-    Box<dyn std::error::Error + Send + Sync>,
-> {
-    let (algo, algo_default, is_rsa) = resolve_tls_cert_algo_config(config)?;
-    let key_size = resolve_tls_cert_key_config(config, is_rsa)?;
-    Ok((algo, algo_default, key_size))
+/// The signature algorithm a `key_algo` value names.
+enum KeyAlgo {
+    Rsa(&'static rcgen::SignatureAlgorithm),
+    NonRsa(&'static rcgen::SignatureAlgorithm),
 }
 
-#[inline]
-pub(crate) fn resolve_tls_cert_algo_config(
+/// Parses the `key_algo` and `key_size` directives.
+///
+/// # Errors
+///
+/// Returns an error for an unknown `key_algo`, a `key_size` other than 2048,
+/// 3072 or 4096, or a `key_size` with a non-RSA `key_algo`, checked in that
+/// order.
+pub(crate) fn parse_cert_key_spec(
     config: &ServerConfigurationBlock,
-) -> Result<
-    (&'static rcgen::SignatureAlgorithm, bool, bool),
-    Box<dyn std::error::Error + Send + Sync>,
-> {
-    match first_value(config, "key_algo")
+) -> Result<CertKeySpec, CertKeySpecError> {
+    let algo = match first_value(config, "key_algo")
         .map(|v| v.to_uppercase())
         .as_deref()
     {
+        None => None,
         Some("PKCS_ECDSA_P256_SHA256" | "ECDSA") => {
-            Ok((&rcgen::PKCS_ECDSA_P256_SHA256, false, false))
+            Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P256_SHA256))
         }
-        Some("PKCS_ECDSA_P384_SHA384") => Ok((&rcgen::PKCS_ECDSA_P384_SHA384, false, false)),
-        Some("PKCS_ECDSA_P521_SHA256") => Ok((&rcgen::PKCS_ECDSA_P521_SHA256, false, false)),
-        Some("PKCS_ECDSA_P521_SHA384") => Ok((&rcgen::PKCS_ECDSA_P521_SHA384, false, false)),
-        Some("PKCS_ECDSA_P521_SHA512") => Ok((&rcgen::PKCS_ECDSA_P521_SHA512, false, false)),
+        Some("PKCS_ECDSA_P384_SHA384") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P384_SHA384)),
+        Some("PKCS_ECDSA_P521_SHA256") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA256)),
+        Some("PKCS_ECDSA_P521_SHA384") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA384)),
+        Some("PKCS_ECDSA_P521_SHA512") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ECDSA_P521_SHA512)),
 
-        Some("PKCS_ED25519") => Ok((&rcgen::PKCS_ED25519, false, false)),
+        Some("PKCS_ED25519") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ED25519)),
 
-        Some("PKCS_ML_DSA_44") => Ok((&rcgen::PKCS_ML_DSA_44, false, false)),
-        Some("PKCS_ML_DSA_65") => Ok((&rcgen::PKCS_ML_DSA_65, false, false)),
-        Some("PKCS_ML_DSA_87") => Ok((&rcgen::PKCS_ML_DSA_87, false, false)),
+        Some("PKCS_ML_DSA_44") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_44)),
+        Some("PKCS_ML_DSA_65") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_65)),
+        Some("PKCS_ML_DSA_87") => Some(KeyAlgo::NonRsa(&rcgen::PKCS_ML_DSA_87)),
 
-        Some("PKCS_RSA_SHA256" | "RSA") => Ok((&rcgen::PKCS_RSA_SHA256, false, true)),
-        Some("PKCS_RSA_SHA384") => Ok((&rcgen::PKCS_RSA_SHA384, false, true)),
-        Some("PKCS_RSA_SHA512") => Ok((&rcgen::PKCS_RSA_SHA512, false, true)),
+        Some("PKCS_RSA_SHA256" | "RSA") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA256)),
+        Some("PKCS_RSA_SHA384") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA384)),
+        Some("PKCS_RSA_SHA512") => Some(KeyAlgo::Rsa(&rcgen::PKCS_RSA_SHA512)),
 
-        None => {
-            if config
-                .get_value("key_size")
-                .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-                .is_some()
-            {
-                // Similar to rcgen defaults (SHA256 hash), but it's RSA
-                Ok((&rcgen::PKCS_RSA_SHA256, true, true))
-            } else {
-                // Same as rcgen defaults
-                Ok((&rcgen::PKCS_ECDSA_P256_SHA256, true, false))
-            }
-        }
-        _ => Err(
-            anyhow::anyhow!("unsupported private key signature algorithm").into_boxed_dyn_error(),
-        ),
-    }
-}
+        Some(_) => return Err(CertKeySpecError::UnsupportedAlgorithm),
+    };
 
-#[inline]
-pub(crate) fn resolve_tls_cert_key_config(
-    config: &ServerConfigurationBlock,
-    is_rsa: bool,
-) -> Result<Option<rcgen::RsaKeySize>, Box<dyn std::error::Error + Send + Sync>> {
     let key_size = config
         .get_value("key_size")
         .and_then(ferron_core::config::ServerConfigurationValue::as_number)
@@ -553,18 +560,17 @@ pub(crate) fn resolve_tls_cert_key_config(
             2048 => Ok(rcgen::RsaKeySize::_2048),
             3072 => Ok(rcgen::RsaKeySize::_3072),
             4096 => Ok(rcgen::RsaKeySize::_4096),
-            _ => Err(anyhow::anyhow!("unsupported RSA key size").into_boxed_dyn_error()),
+            _ => Err(CertKeySpecError::UnsupportedRsaKeySize),
         })
         .transpose()?;
 
-    if !is_rsa && key_size.is_some() {
-        return Err(
-            anyhow::anyhow!("RSA key sizes cannot be used with non-RSA keys")
-                .into_boxed_dyn_error(),
-        );
+    match (algo, key_size) {
+        (None, None) => Ok(CertKeySpec::Default),
+        (None, Some(key_size)) => Ok(CertKeySpec::DefaultRsa(key_size)),
+        (Some(KeyAlgo::NonRsa(algo)), None) => Ok(CertKeySpec::NonRsa(algo)),
+        (Some(KeyAlgo::NonRsa(_)), Some(_)) => Err(CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm),
+        (Some(KeyAlgo::Rsa(algo)), key_size) => Ok(CertKeySpec::Rsa { algo, key_size }),
     }
-
-    Ok(key_size)
 }
 
 /// Build a `RootCertStore` with native system certificates, falling back to
@@ -679,14 +685,16 @@ pub fn parse_acme_config(
     let post_obtain_command = first_value(config, "post_obtain_command");
 
     let client_config = build_rustls_client_config(no_verification)?;
-    let (algo, algo_default, key_size) = resolve_tls_cert_config(config)?;
+    let cert_key = parse_cert_key_spec(config)?;
 
     if on_demand {
         let cache_path = resolve_cache_path(config);
 
-        let on_demand_ask = first_value(config, "on_demand_ask");
-        let on_demand_ask_auth = first_value(config, "on_demand_ask_auth");
-        let on_demand_ask_no_verification = config.get_flag("on_demand_ask_no_verification");
+        let on_demand_ask = first_value(config, "on_demand_ask").map(|url| AskEndpoint {
+            url,
+            auth: first_value(config, "on_demand_ask_auth"),
+            no_verification: config.get_flag("on_demand_ask_no_verification"),
+        });
 
         Ok(AcmeConfigOrOnDemand::OnDemand(AcmeOnDemandConfig {
             rustls_client_config: client_config,
@@ -701,13 +709,9 @@ pub fn parse_acme_config(
             sni_hostname: Some(domain.to_string()),
             port,
             on_demand_ask,
-            on_demand_ask_auth,
-            on_demand_ask_no_verification,
             error_message: Arc::new(parking_lot::RwLock::new(None)),
             profile: None,
-            cert_algo: algo,
-            cert_key_size: key_size,
-            cert_algo_default: algo_default,
+            cert_key,
         }))
     } else {
         let certified_key_lock = Arc::new(RwLock::new(None));
@@ -765,9 +769,7 @@ pub fn parse_acme_config(
             save_paths,
             post_obtain_command,
             error_message: Arc::new(parking_lot::RwLock::new(None)),
-            cert_algo: algo,
-            cert_key_size: key_size,
-            cert_algo_default: algo_default,
+            cert_key,
         }))
     }
 }
@@ -776,4 +778,123 @@ pub fn parse_acme_config(
 pub enum AcmeConfigOrOnDemand {
     Eager(AcmeConfig),
     OnDemand(AcmeOnDemandConfig),
+}
+
+#[cfg(test)]
+mod tests {
+    use ferron_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+
+    use super::*;
+
+    fn block(directives: Vec<(&str, ServerConfigurationValue)>) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                directives
+                    .into_iter()
+                    .map(|(name, value)| {
+                        (
+                            name.to_string(),
+                            vec![ServerConfigurationDirectiveEntry {
+                                args: vec![value],
+                                children: None,
+                                span: None,
+                            }],
+                        )
+                    })
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    fn key_algo(name: &str) -> (&'static str, ServerConfigurationValue) {
+        (
+            "key_algo",
+            ServerConfigurationValue::String(name.to_string(), None),
+        )
+    }
+
+    fn key_size(bits: i64) -> (&'static str, ServerConfigurationValue) {
+        ("key_size", ServerConfigurationValue::Number(bits, None))
+    }
+
+    #[test]
+    fn cert_key_spec_from_valid_directives() {
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![])),
+            Ok(CertKeySpec::Default)
+        );
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_size(3072)])),
+            Ok(CertKeySpec::DefaultRsa(rcgen::RsaKeySize::_3072))
+        );
+        // `key_algo` is matched case-insensitively.
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("ecdsa")])),
+            Ok(CertKeySpec::NonRsa(&rcgen::PKCS_ECDSA_P256_SHA256))
+        );
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("PKCS_RSA_SHA384")])),
+            Ok(CertKeySpec::Rsa {
+                algo: &rcgen::PKCS_RSA_SHA384,
+                key_size: None,
+            })
+        );
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("rsa"), key_size(4096)])),
+            Ok(CertKeySpec::Rsa {
+                algo: &rcgen::PKCS_RSA_SHA256,
+                key_size: Some(rcgen::RsaKeySize::_4096),
+            })
+        );
+    }
+
+    #[test]
+    fn cert_key_spec_errors_name_the_failing_directive() {
+        let unknown_algo = parse_cert_key_spec(&block(vec![key_algo("dsa")]));
+        assert_eq!(unknown_algo, Err(CertKeySpecError::UnsupportedAlgorithm));
+        // The algorithm is checked before the key size.
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("dsa"), key_size(1024)])),
+            Err(CertKeySpecError::UnsupportedAlgorithm)
+        );
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_size(1024)])),
+            Err(CertKeySpecError::UnsupportedRsaKeySize)
+        );
+        // An unsupported size is reported before a size with a non-RSA algorithm.
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("ecdsa"), key_size(1024)])),
+            Err(CertKeySpecError::UnsupportedRsaKeySize)
+        );
+        assert_eq!(
+            parse_cert_key_spec(&block(vec![key_algo("ecdsa"), key_size(2048)])),
+            Err(CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm)
+        );
+
+        assert_eq!(
+            CertKeySpecError::UnsupportedAlgorithm.directive(),
+            "key_algo"
+        );
+        assert_eq!(
+            CertKeySpecError::UnsupportedRsaKeySize.directive(),
+            "key_size"
+        );
+        assert_eq!(
+            CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm.directive(),
+            "key_size"
+        );
+        assert_eq!(
+            CertKeySpecError::UnsupportedAlgorithm.to_string(),
+            "unsupported private key signature algorithm"
+        );
+        assert_eq!(
+            CertKeySpecError::UnsupportedRsaKeySize.to_string(),
+            "unsupported RSA key size"
+        );
+        assert_eq!(
+            CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm.to_string(),
+            "RSA key sizes cannot be used with non-RSA keys"
+        );
+    }
 }

@@ -67,7 +67,10 @@ impl ResolvesServerCert for AcmeResolver {
             && let Some(server_name) = server_name_string
         {
             // On-demand TLS channel would be unbounded...
-            let _request_not_queued = tx.try_send((server_name, *port));
+            let _request_not_queued = tx.try_send(OnDemandRequest {
+                sni_hostname: server_name,
+                port: *port,
+            });
         }
 
         certified_key_option
@@ -91,16 +94,14 @@ pub struct TlsAcmeResolver {
     tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
     /// ALPN protocols to advertise (e.g. h2, http/1.1).
     alpn_protocols: Vec<Vec<u8>>,
-    /// OCSP stapling configuration.
-    ocsp_config: OcspConfig,
-    /// OCSP service handle (if available).
+    /// Set when OCSP stapling is enabled.
     ocsp_handle: OcspHandle,
     /// Ticket key ticketer.
     ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
     /// Error message lock
     error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// Shared file cache dirs for distributed TLS-ALPN-01 fallback.
-    challenge_cache_dirs: Option<Arc<RwLock<Vec<std::path::PathBuf>>>>,
+    challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
 }
 
 /// OCSP service handle type alias.
@@ -110,9 +111,7 @@ type OcspHandle = Option<ferron_ocsp::OcspServiceHandle>;
 pub struct TlsServingOptions {
     /// ALPN protocols to advertise in the TLS handshake.
     pub alpn_protocols: Vec<Vec<u8>>,
-    /// OCSP stapling configuration.
-    pub ocsp_config: OcspConfig,
-    /// Optional OCSP service handle for stapling.
+    /// Set when OCSP stapling is enabled; see [`get_ocsp_handle_if_enabled`].
     pub ocsp_handle: OcspHandle,
     /// Optional ticket key ticketer.
     pub ticketer: Option<Arc<dyn rustls::server::ProducesTickets>>,
@@ -144,7 +143,6 @@ impl TlsAcmeResolver {
         let acme_resolver = Arc::new(AcmeResolver::new(certified_key_lock, on_demand_tx));
         let TlsServingOptions {
             alpn_protocols,
-            ocsp_config,
             ocsp_handle,
             ticketer,
         } = serving;
@@ -154,11 +152,10 @@ impl TlsAcmeResolver {
             acme_resolver,
             tls_alpn_01_resolvers,
             alpn_protocols,
-            ocsp_config,
             ocsp_handle,
             ticketer,
             error_message,
-            challenge_cache_dirs: Some(challenge_cache_dirs),
+            challenge_cache_dirs,
         }
     }
 
@@ -180,7 +177,7 @@ impl TlsAcmeResolver {
         reason = "TLS handshakes run on the thread-per-core runtime with zincio filesystem calls, so the future never moves between threads"
     )]
     async fn find_challenge_cert_shared(&self, server_name: &str) -> Option<Arc<CertifiedKey>> {
-        let dirs = self.challenge_cache_dirs.as_ref()?.try_read().ok()?.clone();
+        let dirs = self.challenge_cache_dirs.try_read().ok()?.clone();
         for dir in &dirs {
             if let Some(cert) =
                 crate::challenge_sync::load_tlsalpn01_challenge_cert_zincio(dir, server_name).await
@@ -200,9 +197,7 @@ impl TlsAcmeResolver {
         config.alpn_protocols.clone_from(&self.alpn_protocols);
 
         // Attach OCSP stapler if enabled
-        if self.ocsp_config.enabled
-            && let Some(ref handle) = self.ocsp_handle
-        {
+        if let Some(ref handle) = self.ocsp_handle {
             config.cert_resolver = Arc::new(ferron_ocsp::OcspStapler::new(
                 config.cert_resolver.clone(),
                 handle,
