@@ -1,10 +1,8 @@
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
-/// Default `StatsD` server port.
 const DEFAULT_STATSD_PORT: u16 = 8125;
 
-/// Default `StatsD` server host.
 const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
 
 /// Shared configuration for a `StatsD` backend instance
@@ -16,7 +14,6 @@ const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
 pub(crate) struct StatsdBackendConfig {
     /// Hostname or IP address of the `StatsD` server.
     pub host: String,
-    /// UDP port of the `StatsD` server.
     pub port: u16,
     /// Optional prefix prepended to every metric name with a `.` separator.
     pub prefix: Option<String>,
@@ -27,7 +24,6 @@ pub(crate) struct StatsdBackendConfig {
 }
 
 impl StatsdBackendConfig {
-    /// Parse the `StatsD` backend configuration from a `ServerConfigurationBlock`
     pub(crate) fn parse_config(config: &ServerConfigurationBlock) -> Self {
         let host = config
             .get_value("host")
@@ -105,8 +101,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            // A negative limit used to wrap to a huge value, so it saturates to
-            // `usize::MAX` (no practical limit) as before.
+            // A negative limit saturates to `usize::MAX`, which is no practical limit.
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {

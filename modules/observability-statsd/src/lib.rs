@@ -32,7 +32,6 @@ static FAILED_DATAGRAM_SEND: Once = Once::new();
 /// safely below the typical 1500-byte MTU even with IP and UDP headers.
 const MAX_DATAGRAM_LEN: usize = 1432;
 
-/// The `StatsD` event sink that forwards metric events through the channel
 struct StatsdEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
     log_config: Arc<ServerConfigurationBlock>,
@@ -67,7 +66,6 @@ impl EventSink for StatsdEventSink {
     }
 }
 
-/// Format the full metric name by prepending the configured prefix.
 fn format_metric_name(event: &MetricEvent, config: &StatsdBackendConfig) -> String {
     config.prefix.as_ref().map_or_else(
         || event.name.to_string(),
@@ -297,7 +295,6 @@ async fn run_statsd_consumer(
 
         let config = StatsdBackendConfig::parse_config(&msg.log_config);
 
-        // (Re)create the connected UDP socket when the target address changes.
         let needs_socket = match sender.as_ref() {
             Some((host, port, _, _)) => *host != config.host || *port != config.port,
             None => true,
@@ -373,7 +370,6 @@ async fn run_statsd_consumer(
     }
 }
 
-/// Resolve a `StatsD` server host and port into a socket address.
 async fn resolve_target(host: &str, port: u16) -> Option<SocketAddr> {
     tokio::net::lookup_host((host, port))
         .await
@@ -960,7 +956,6 @@ mod tests {
 
     #[tokio::test]
     async fn round_trip_sends_datagram_over_udp() {
-        // Bind a UDP receiver on a random local port.
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let target = receiver.local_addr().unwrap();
 
