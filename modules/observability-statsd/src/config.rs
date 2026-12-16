@@ -17,10 +17,23 @@ pub(crate) struct StatsdBackendConfig {
     pub port: u16,
     /// Optional prefix prepended to every metric name with a `.` separator.
     pub prefix: Option<String>,
-    /// Whether `DogStatsD` extensions (tags and the `h` histogram type) are enabled.
-    pub datadog: bool,
-    /// Baggage key promotions turned into `DogStatsD` tags for metric events.
-    pub baggage_promotions: Vec<BaggageKeyPromotion>,
+    pub dialect: Dialect,
+}
+
+/// The `StatsD` protocol variant a backend speaks.
+#[derive(Clone, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Dialect {
+    /// Plain `StatsD`: no tags, histograms are sent as `ms` timers.
+    Vanilla,
+    /// `DogStatsD` extensions: tags and the `h` histogram type.
+    DogStatsd {
+        /// Baggage key promotions turned into `DogStatsD` tags for metric events.
+        baggage_promotions: Vec<BaggageKeyPromotion>,
+    },
 }
 
 impl StatsdBackendConfig {
@@ -50,14 +63,19 @@ impl StatsdBackendConfig {
             .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
             .unwrap_or(false);
 
-        let baggage_promotions = parse_baggage_promotions(config);
+        let dialect = if datadog {
+            Dialect::DogStatsd {
+                baggage_promotions: parse_baggage_promotions(config),
+            }
+        } else {
+            Dialect::Vanilla
+        };
 
         Self {
             host,
             port,
             prefix,
-            datadog,
-            baggage_promotions,
+            dialect,
         }
     }
 }

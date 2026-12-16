@@ -25,7 +25,7 @@ use ferron_observability::{
     ObservabilityContext,
 };
 
-use crate::config::StatsdBackendConfig;
+use crate::config::{Dialect, StatsdBackendConfig};
 
 static FAILED_DATAGRAM_SEND: Once = Once::new();
 
@@ -200,20 +200,22 @@ fn format_metric_datagram(
 ) -> Option<String> {
     let name = format_metric_name(event, config);
 
-    let (type_suffix, signed_delta, scale) = match (&event.ty, config.datadog) {
-        (MetricType::Counter, _) => ("c", false, 1.0),
-        (MetricType::Gauge, _) => ("g", false, 1.0),
-        (MetricType::UpDownCounter, _) => ("g", true, 1.0),
-        (MetricType::Histogram(_), false) => {
-            // Vanilla StatsD has no histogram type; timers use `ms`. Values
-            // with a seconds unit are converted to milliseconds.
-            let scale = if event.unit == Some("s") { 1000.0 } else { 1.0 };
-            ("ms", false, scale)
-        }
-        (MetricType::Histogram(_), true) => {
-            // DogStatsD histogram type. No unit conversion is applied.
-            ("h", false, 1.0)
-        }
+    let (type_suffix, signed_delta, scale) = match &event.ty {
+        MetricType::Counter => ("c", false, 1.0),
+        MetricType::Gauge => ("g", false, 1.0),
+        MetricType::UpDownCounter => ("g", true, 1.0),
+        MetricType::Histogram(_) => match &config.dialect {
+            Dialect::Vanilla => {
+                // Vanilla StatsD has no histogram type; timers use `ms`. Values
+                // with a seconds unit are converted to milliseconds.
+                let scale = if event.unit == Some("s") { 1000.0 } else { 1.0 };
+                ("ms", false, scale)
+            }
+            Dialect::DogStatsd { .. } => {
+                // DogStatsD histogram type. No unit conversion is applied.
+                ("h", false, 1.0)
+            }
+        },
     };
 
     let scaled = match event.value {
@@ -225,15 +227,15 @@ fn format_metric_datagram(
 
     let mut datagram = format!("{name}:{value}|{type_suffix}");
 
-    if config.datadog
-        && let Some(tags) = format_tags(
-            event,
-            control_plane_metadata,
-            &config.baggage_promotions,
-            tracker,
-        )
-    {
-        datagram.push_str(&tags);
+    match &config.dialect {
+        Dialect::Vanilla => {}
+        Dialect::DogStatsd { baggage_promotions } => {
+            if let Some(tags) =
+                format_tags(event, control_plane_metadata, baggage_promotions, tracker)
+            {
+                datagram.push_str(&tags);
+            }
+        }
     }
 
     Some(datagram)
@@ -541,14 +543,48 @@ mod tests {
     use super::*;
     use crate::config::StatsdBackendConfig;
 
-    fn config(prefix: Option<&str>, datadog: bool) -> StatsdBackendConfig {
+    fn config(prefix: Option<&str>, dialect: Dialect) -> StatsdBackendConfig {
         StatsdBackendConfig {
             host: "127.0.0.1".to_string(),
             port: 8125,
             prefix: prefix.map(std::string::ToString::to_string),
-            datadog,
+            dialect,
+        }
+    }
+
+    fn dogstatsd() -> Dialect {
+        Dialect::DogStatsd {
             baggage_promotions: Vec::new(),
         }
+    }
+
+    fn entry(
+        args: Vec<ferron_core::config::ServerConfigurationValue>,
+        children: Option<ServerConfigurationBlock>,
+    ) -> ferron_core::config::ServerConfigurationDirectiveEntry {
+        ferron_core::config::ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        }
+    }
+
+    fn block(
+        directives: Vec<(&str, ferron_core::config::ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        let mut map: FxHashMap<String, Vec<_>> = FxHashMap::default();
+        for (name, directive) in directives {
+            map.entry(name.to_string()).or_default().push(directive);
+        }
+        ServerConfigurationBlock {
+            directives: Arc::new(map),
+            matchers: FxHashMap::default(),
+            span: None,
+        }
+    }
+
+    fn string(s: &str) -> ferron_core::config::ServerConfigurationValue {
+        ferron_core::config::ServerConfigurationValue::String(s.to_string(), None)
     }
 
     fn metric(
@@ -580,7 +616,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -599,7 +635,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -618,7 +654,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -637,7 +673,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &pos,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -653,7 +689,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &neg,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -669,7 +705,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &zero,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -688,7 +724,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -707,7 +743,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -726,7 +762,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, true),
+            &config(None, dogstatsd()),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -745,7 +781,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(Some("myapp"), false),
+            &config(Some("myapp"), Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -765,7 +801,7 @@ mod tests {
         assert!(
             format_metric_datagram(
                 &nan,
-                &config(None, false),
+                &config(None, Dialect::Vanilla),
                 None,
                 &mut DistinctValueTracker::new()
             )
@@ -782,7 +818,7 @@ mod tests {
         assert!(
             format_metric_datagram(
                 &inf,
-                &config(None, false),
+                &config(None, Dialect::Vanilla),
                 None,
                 &mut DistinctValueTracker::new()
             )
@@ -801,7 +837,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, false),
+            &config(None, Dialect::Vanilla),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -824,7 +860,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, true),
+            &config(None, dogstatsd()),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -849,7 +885,7 @@ mod tests {
         let metadata = Some(Arc::new(metadata));
         let datagram = format_metric_datagram(
             &event,
-            &config(None, true),
+            &config(None, dogstatsd()),
             metadata.as_ref(),
             &mut DistinctValueTracker::new(),
         )
@@ -874,7 +910,7 @@ mod tests {
         );
         let datagram = format_metric_datagram(
             &event,
-            &config(None, true),
+            &config(None, dogstatsd()),
             None,
             &mut DistinctValueTracker::new(),
         )
@@ -890,13 +926,14 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 8125,
             prefix: None,
-            datadog: true,
-            baggage_promotions: vec![BaggageKeyPromotion {
-                baggage_key: "tenant.id".to_string(),
-                attribute_name: None,
-                signals: Some(SignalSet::METRICS),
-                max_distinct: None,
-            }],
+            dialect: Dialect::DogStatsd {
+                baggage_promotions: vec![BaggageKeyPromotion {
+                    baggage_key: "tenant.id".to_string(),
+                    attribute_name: None,
+                    signals: Some(SignalSet::METRICS),
+                    max_distinct: None,
+                }],
+            },
         };
 
         let mut event = metric(
@@ -924,20 +961,14 @@ mod tests {
 
     #[test]
     fn baggage_promotion_ignored_without_datadog() {
-        use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
-
-        let cfg = StatsdBackendConfig {
-            host: "127.0.0.1".to_string(),
-            port: 8125,
-            prefix: None,
-            datadog: false,
-            baggage_promotions: vec![BaggageKeyPromotion {
-                baggage_key: "tenant.id".to_string(),
-                attribute_name: None,
-                signals: Some(SignalSet::METRICS),
-                max_distinct: None,
-            }],
-        };
+        let cfg = StatsdBackendConfig::parse_config(&block(vec![(
+            "baggage",
+            entry(
+                vec![],
+                Some(block(vec![("key", entry(vec![string("tenant.id")], None))])),
+            ),
+        )]));
+        std::assert_matches!(cfg.dialect, Dialect::Vanilla);
 
         let mut event = metric(
             "ferron.test.counter",
