@@ -73,14 +73,14 @@ impl LogLevel {
     }
 }
 
-/// Logger backend types.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LoggerBackend {
-    /// Windows Event Log (only available on Windows).
-    #[cfg(windows)]
-    EventLog,
+/// Where log lines go.
+enum LoggerSink {
     /// Standard error for errors, standard output for every other level.
-    Stdio,
+    /// Lines are colored when standard output is a terminal.
+    Stdio { is_tty: bool },
+    /// The Windows Event Log, through a registered event source.
+    #[cfg(windows)]
+    EventLog(Mutex<WindowsEventSource>),
 }
 
 #[cfg(windows)]
@@ -156,20 +156,17 @@ impl Drop for WindowsEventSource {
 
 /// Global logger instance.
 ///
-/// There is one logger per process, initialized once via [`init`],
-/// [`init_stdio_logger`], or (on Windows) `init_service_logger`. All
+/// There is one logger per process, initialized once via
+/// [`init_stdio_logger`] or (on Windows) `init_service_logger`. All
 /// subsequent log calls go through this instance.
 pub struct AppLogger {
-    backend: LoggerBackend,
+    sink: LoggerSink,
     max_level: AtomicU8,
-    is_tty: bool,
-    #[cfg(windows)]
-    event_source: Mutex<Option<WindowsEventSource>>,
 }
 
 // SAFETY: the event-source HANDLE is a process-wide token from
 // RegisterEventSourceW. ReportEventW and DeregisterEventSource accept it from
-// any thread, and the Mutex in AppLogger serializes every use.
+// any thread, and the Mutex in LoggerSink::EventLog serializes every use.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
@@ -190,28 +187,10 @@ pub fn is_init() -> bool {
     get_logger().is_some()
 }
 
-/// Initialize the logger with the specified backend and maximum level.
-///
-/// Call this once at server startup before any log macros.
-///
-/// # Errors
-///
-/// Returns an error if the logger has already been initialized.
-pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
-    let is_tty = matches!(backend, LoggerBackend::Stdio) && std::io::stdout().is_terminal();
-    let logger = AppLogger {
-        backend,
-        max_level: AtomicU8::new(level.as_repr()),
-        is_tty,
-        #[cfg(windows)]
-        event_source: Mutex::new(None),
-    };
-
+fn install(logger: AppLogger) -> anyhow::Result<()> {
     GLOBAL_LOGGER
         .set(logger)
-        .map_err(|_| anyhow::anyhow!("Logger already initialized"))?;
-
-    Ok(())
+        .map_err(|_| anyhow::anyhow!("Logger already initialized"))
 }
 
 /// Initialize logger for Windows service (uses Event Log).
@@ -222,18 +201,10 @@ pub fn init(backend: LoggerBackend, level: LogLevel) -> anyhow::Result<()> {
 /// has already been initialized.
 #[cfg(windows)]
 pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Result<()> {
-    let logger = AppLogger {
-        backend: LoggerBackend::EventLog,
+    install(AppLogger {
+        sink: LoggerSink::EventLog(Mutex::new(WindowsEventSource::new(service_name)?)),
         max_level: AtomicU8::new(level.as_repr()),
-        is_tty: false,
-        event_source: Mutex::new(Some(WindowsEventSource::new(service_name)?)),
-    };
-
-    GLOBAL_LOGGER
-        .set(logger)
-        .map_err(|_| anyhow::anyhow!("Logger already initialized"))?;
-
-    Ok(())
+    })
 }
 
 /// Initialize logger for console application (uses stdout/stderr).
@@ -243,20 +214,12 @@ pub fn init_service_logger(service_name: &str, level: LogLevel) -> anyhow::Resul
 /// Returns an error if the logger has already been initialized.
 #[inline]
 pub fn init_stdio_logger(level: LogLevel) -> anyhow::Result<()> {
-    let is_tty = std::io::stdout().is_terminal();
-    let logger = AppLogger {
-        backend: LoggerBackend::Stdio,
+    install(AppLogger {
+        sink: LoggerSink::Stdio {
+            is_tty: std::io::stdout().is_terminal(),
+        },
         max_level: AtomicU8::new(level.as_repr()),
-        is_tty,
-        #[cfg(windows)]
-        event_source: Mutex::new(None),
-    };
-
-    GLOBAL_LOGGER
-        .set(logger)
-        .map_err(|_| anyhow::anyhow!("Logger already initialized"))?;
-
-    Ok(())
+    })
 }
 
 impl AppLogger {
@@ -269,7 +232,12 @@ impl AppLogger {
 
         let message = message.replace('\n', "\n  ");
 
-        let formatted = if self.is_tty {
+        let is_tty = match &self.sink {
+            LoggerSink::Stdio { is_tty } => *is_tty,
+            #[cfg(windows)]
+            LoggerSink::EventLog(_) => false,
+        };
+        let formatted = if is_tty {
             let color = level.color_code();
             let reset = "\x1b[0m";
             format!(
@@ -284,8 +252,8 @@ impl AppLogger {
             format!("[{} {}] {}", timestamp, level.as_str(), message.trim())
         };
 
-        match self.backend {
-            LoggerBackend::Stdio => {
+        match &self.sink {
+            LoggerSink::Stdio { .. } => {
                 if level == LogLevel::Error {
                     eprintln!("{formatted}");
                 } else {
@@ -293,11 +261,7 @@ impl AppLogger {
                 }
             }
             #[cfg(windows)]
-            LoggerBackend::EventLog => {
-                if let Some(source) = self.event_source.lock().as_ref() {
-                    source.log(level, &formatted);
-                }
-            }
+            LoggerSink::EventLog(source) => source.lock().log(level, &formatted),
         }
     }
 
