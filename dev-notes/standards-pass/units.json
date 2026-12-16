@@ -1,0 +1,1272 @@
+[
+ {
+  "label": "ferron-core#0",
+  "crates": [
+   {
+    "name": "ferron-core",
+    "dir": "core"
+   }
+  ],
+  "files": [
+   "core/src/admin.rs",
+   "core/src/cast.rs",
+   "core/src/directives.rs",
+   "core/src/lib.rs",
+   "core/src/loader.rs",
+   "core/src/logging.rs",
+   "core/src/pipeline.rs",
+   "core/src/providers.rs",
+   "core/src/registry.rs",
+   "core/src/runtime.rs",
+   "core/src/shutdown.rs",
+   "core/src/builtin/mod.rs",
+   "core/src/builtin/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-core#1",
+  "crates": [
+   {
+    "name": "ferron-core",
+    "dir": "core"
+   }
+  ],
+  "files": [
+   "core/src/config/adapter.rs",
+   "core/src/config/duration.rs",
+   "core/src/config/layer.rs",
+   "core/src/config/macros/args.rs",
+   "core/src/config/macros/mod.rs",
+   "core/src/config/macros/nested.rs",
+   "core/src/config/mod.rs",
+   "core/src/config/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-entrypoint",
+  "crates": [
+   {
+    "name": "ferron-entrypoint",
+    "dir": "entrypoint"
+   }
+  ],
+  "files": [
+   "entrypoint/build.rs",
+   "entrypoint/src/cli.rs",
+   "entrypoint/src/daemon.rs",
+   "entrypoint/src/lib.rs",
+   "entrypoint/src/panic.rs",
+   "entrypoint/src/service.rs"
+  ]
+ },
+ {
+  "label": "ferron-config-ferronconf",
+  "crates": [
+   {
+    "name": "ferron-config-ferronconf",
+    "dir": "modules/config-ferronconf"
+   }
+  ],
+  "files": [
+   "modules/config-ferronconf/src/lib.rs",
+   "modules/config-ferronconf/src/tests.rs",
+   "modules/config-ferronconf/src/translation.rs",
+   "modules/config-ferronconf/src/watcher.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-ratelimit",
+  "crates": [
+   {
+    "name": "ferron-http-ratelimit",
+    "dir": "modules/http-ratelimit"
+   }
+  ],
+  "files": [
+   "modules/http-ratelimit/src/backends/memory/mod.rs",
+   "modules/http-ratelimit/src/backends/memory/registry.rs",
+   "modules/http-ratelimit/src/backends/memory/token_bucket.rs",
+   "modules/http-ratelimit/src/backends/mod.rs",
+   "modules/http-ratelimit/src/backends/redis.rs",
+   "modules/http-ratelimit/src/backends/runtime.rs",
+   "modules/http-ratelimit/src/config.rs",
+   "modules/http-ratelimit/src/key_extractor.rs",
+   "modules/http-ratelimit/src/lib.rs",
+   "modules/http-ratelimit/src/loader.rs",
+   "modules/http-ratelimit/src/stage/mod.rs",
+   "modules/http-ratelimit/src/stage/tests.rs",
+   "modules/http-ratelimit/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-abuseban",
+  "crates": [
+   {
+    "name": "ferron-http-abuseban",
+    "dir": "modules/http-abuseban"
+   }
+  ],
+  "files": [
+   "modules/http-abuseban/src/config.rs",
+   "modules/http-abuseban/src/lib.rs",
+   "modules/http-abuseban/src/loader.rs",
+   "modules/http-abuseban/src/registry.rs",
+   "modules/http-abuseban/src/stage.rs",
+   "modules/http-abuseban/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-replace",
+  "crates": [
+   {
+    "name": "ferron-http-replace",
+    "dir": "modules/http-replace"
+   }
+  ],
+  "files": [
+   "modules/http-replace/src/body_replacer.rs",
+   "modules/http-replace/src/config.rs",
+   "modules/http-replace/src/lib.rs",
+   "modules/http-replace/src/stage.rs",
+   "modules/http-replace/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-response",
+  "crates": [
+   {
+    "name": "ferron-http-response",
+    "dir": "modules/http-response"
+   }
+  ],
+  "files": [
+   "modules/http-response/src/config.rs",
+   "modules/http-response/src/lib.rs",
+   "modules/http-response/src/stage.rs",
+   "modules/http-response/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-tls-http",
+  "crates": [
+   {
+    "name": "ferron-tls-http",
+    "dir": "modules/tls-http"
+   }
+  ],
+  "files": [
+   "modules/tls-http/src/config.rs",
+   "modules/tls-http/src/fetch.rs",
+   "modules/tls-http/src/lib.rs",
+   "modules/tls-http/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-tls-acme#9",
+  "crates": [
+   {
+    "name": "ferron-tls-acme",
+    "dir": "modules/tls-acme"
+   }
+  ],
+  "files": [
+   "modules/tls-acme/src/cache.rs",
+   "modules/tls-acme/src/challenge_sync.rs",
+   "modules/tls-acme/src/config.rs",
+   "modules/tls-acme/src/errors.rs",
+   "modules/tls-acme/src/lib.rs",
+   "modules/tls-acme/src/on_demand.rs",
+   "modules/tls-acme/src/resolver.rs",
+   "modules/tls-acme/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-tls-acme#10",
+  "crates": [
+   {
+    "name": "ferron-tls-acme",
+    "dir": "modules/tls-acme"
+   }
+  ],
+  "files": [
+   "modules/tls-acme/src/challenge/http01.rs",
+   "modules/tls-acme/src/challenge/mod.rs",
+   "modules/tls-acme/src/challenge/tlsalpn01.rs",
+   "modules/tls-acme/src/provision/account.rs",
+   "modules/tls-acme/src/provision/cert_install.rs",
+   "modules/tls-acme/src/provision/challenge.rs",
+   "modules/tls-acme/src/provision/csr.rs",
+   "modules/tls-acme/src/provision/dist_lock.rs",
+   "modules/tls-acme/src/provision/keyed_lock.rs",
+   "modules/tls-acme/src/provision/mod.rs",
+   "modules/tls-acme/src/provision/validity.rs",
+   "modules/tls-acme/src/stages/http01_stage.rs",
+   "modules/tls-acme/src/stages/mod.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability-prometheus",
+  "crates": [
+   {
+    "name": "ferron-observability-prometheus",
+    "dir": "modules/observability-prometheus"
+   }
+  ],
+  "files": [
+   "modules/observability-prometheus/src/endpoint.rs",
+   "modules/observability-prometheus/src/lib.rs",
+   "modules/observability-prometheus/src/mutex.rs",
+   "modules/observability-prometheus/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability-otlp#12",
+  "crates": [
+   {
+    "name": "ferron-observability-otlp",
+    "dir": "modules/observability-otlp"
+   }
+  ],
+  "files": [
+   "modules/observability-otlp/build.rs",
+   "modules/observability-otlp/src/config.rs",
+   "modules/observability-otlp/src/lib.rs",
+   "modules/observability-otlp/src/proto.rs",
+   "modules/observability-otlp/src/tests.rs",
+   "modules/observability-otlp/src/validator.rs",
+   "modules/observability-otlp/src/convert/access_log.rs",
+   "modules/observability-otlp/src/convert/context.rs",
+   "modules/observability-otlp/src/convert/logs.rs",
+   "modules/observability-otlp/src/convert/metrics.rs",
+   "modules/observability-otlp/src/convert/mod.rs",
+   "modules/observability-otlp/src/convert/resource.rs",
+   "modules/observability-otlp/src/convert/traces.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability-otlp#13",
+  "crates": [
+   {
+    "name": "ferron-observability-otlp",
+    "dir": "modules/observability-otlp"
+   }
+  ],
+  "files": [
+   "modules/observability-otlp/src/pipeline/logs.rs",
+   "modules/observability-otlp/src/pipeline/metrics/bin.rs",
+   "modules/observability-otlp/src/pipeline/metrics/histogram.rs",
+   "modules/observability-otlp/src/pipeline/metrics/mod.rs",
+   "modules/observability-otlp/src/pipeline/metrics/tests.rs",
+   "modules/observability-otlp/src/pipeline/mod.rs",
+   "modules/observability-otlp/src/pipeline/traces.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability-otlp#14",
+  "crates": [
+   {
+    "name": "ferron-observability-otlp",
+    "dir": "modules/observability-otlp"
+   }
+  ],
+  "files": [
+   "modules/observability-otlp/src/transport/client.rs",
+   "modules/observability-otlp/src/transport/grpc.rs",
+   "modules/observability-otlp/src/transport/http.rs",
+   "modules/observability-otlp/src/transport/http_client.rs",
+   "modules/observability-otlp/src/transport/json.rs",
+   "modules/observability-otlp/src/transport/mod.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-fproxy",
+  "crates": [
+   {
+    "name": "ferron-http-fproxy",
+    "dir": "modules/http-fproxy"
+   }
+  ],
+  "files": [
+   "modules/http-fproxy/src/config.rs",
+   "modules/http-fproxy/src/error.rs",
+   "modules/http-fproxy/src/inet_aton.rs",
+   "modules/http-fproxy/src/lib.rs",
+   "modules/http-fproxy/src/proxy.rs",
+   "modules/http-fproxy/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-fauth",
+  "crates": [
+   {
+    "name": "ferron-http-fauth",
+    "dir": "modules/http-fauth"
+   }
+  ],
+  "files": [
+   "modules/http-fauth/src/client.rs",
+   "modules/http-fauth/src/config.rs",
+   "modules/http-fauth/src/lib.rs",
+   "modules/http-fauth/src/stage.rs",
+   "modules/http-fauth/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-admin-api",
+  "crates": [
+   {
+    "name": "ferron-admin-api",
+    "dir": "modules/admin-api"
+   }
+  ],
+  "files": [
+   "modules/admin-api/src/config.rs",
+   "modules/admin-api/src/handlers/config.rs",
+   "modules/admin-api/src/handlers/mod.rs",
+   "modules/admin-api/src/handlers/status.rs",
+   "modules/admin-api/src/lib.rs",
+   "modules/admin-api/src/loader.rs",
+   "modules/admin-api/src/server/mod.rs",
+   "modules/admin-api/src/server/mutex.rs",
+   "modules/admin-api/src/server/router.rs",
+   "modules/admin-api/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-ocsp-stapler",
+  "crates": [
+   {
+    "name": "ferron-ocsp-stapler",
+    "dir": "modules/ocsp-stapler"
+   }
+  ],
+  "files": [
+   "modules/ocsp-stapler/src/background.rs",
+   "modules/ocsp-stapler/src/cert.rs",
+   "modules/ocsp-stapler/src/crypto.rs",
+   "modules/ocsp-stapler/src/der.rs",
+   "modules/ocsp-stapler/src/fetch.rs",
+   "modules/ocsp-stapler/src/lib.rs",
+   "modules/ocsp-stapler/src/telemetry.rs",
+   "modules/ocsp-stapler/src/verify.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability-statsd",
+  "crates": [
+   {
+    "name": "ferron-observability-statsd",
+    "dir": "modules/observability-statsd"
+   }
+  ],
+  "files": [
+   "modules/observability-statsd/src/config.rs",
+   "modules/observability-statsd/src/lib.rs",
+   "modules/observability-statsd/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-static#20",
+  "crates": [
+   {
+    "name": "ferron-http-static",
+    "dir": "modules/http-static"
+   }
+  ],
+  "files": [
+   "modules/http-static/src/lib.rs",
+   "modules/http-static/src/validator.rs",
+   "modules/http-static/src/stages/error_page.rs",
+   "modules/http-static/src/stages/listing.rs",
+   "modules/http-static/src/stages/mod.rs",
+   "modules/http-static/src/stages/static_file.rs",
+   "modules/http-static/src/stages/static_file/dictionary.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-static#21",
+  "crates": [
+   {
+    "name": "ferron-http-static",
+    "dir": "modules/http-static"
+   }
+  ],
+  "files": [
+   "modules/http-static/src/util/compression.rs",
+   "modules/http-static/src/util/etag.rs",
+   "modules/http-static/src/util/file_stream.rs",
+   "modules/http-static/src/util/mime.rs",
+   "modules/http-static/src/util/mod.rs",
+   "modules/http-static/src/util/multipart_byterange.rs",
+   "modules/http-static/src/util/range.rs",
+   "modules/http-static/src/util/zerocopy.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-cache#22",
+  "crates": [
+   {
+    "name": "ferron-http-cache",
+    "dir": "modules/http-cache"
+   }
+  ],
+  "files": [
+   "modules/http-cache/src/config.rs",
+   "modules/http-cache/src/lib.rs",
+   "modules/http-cache/src/lscache.rs",
+   "modules/http-cache/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-cache#23",
+  "crates": [
+   {
+    "name": "ferron-http-cache",
+    "dir": "modules/http-cache"
+   }
+  ],
+  "files": [
+   "modules/http-cache/src/policy/mod.rs",
+   "modules/http-cache/src/policy/tests.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-cache#24",
+  "crates": [
+   {
+    "name": "ferron-http-cache",
+    "dir": "modules/http-cache"
+   }
+  ],
+  "files": [
+   "modules/http-cache/src/stage/helpers.rs",
+   "modules/http-cache/src/stage/key.rs",
+   "modules/http-cache/src/stage/mod.rs",
+   "modules/http-cache/src/stage/outcome.rs",
+   "modules/http-cache/src/stage/purge.rs",
+   "modules/http-cache/src/stage/response_helpers.rs",
+   "modules/http-cache/src/stage/run_helpers.rs",
+   "modules/http-cache/src/stage/served.rs",
+   "modules/http-cache/src/stage/tests.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-cache#25",
+  "crates": [
+   {
+    "name": "ferron-http-cache",
+    "dir": "modules/http-cache"
+   }
+  ],
+  "files": [
+   "modules/http-cache/src/store/key.rs",
+   "modules/http-cache/src/store/mod.rs",
+   "modules/http-cache/src/store/persist/mod.rs",
+   "modules/http-cache/src/store/persist/record.rs",
+   "modules/http-cache/src/store/persist/writer.rs",
+   "modules/http-cache/src/store/purge.rs",
+   "modules/http-cache/src/store/tests/basic.rs",
+   "modules/http-cache/src/store/tests/coalesce.rs",
+   "modules/http-cache/src/store/tests/mod.rs",
+   "modules/http-cache/src/store/tests/persist.rs",
+   "modules/http-cache/src/store/tests/update.rs",
+   "modules/http-cache/src/store/types.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-basicauth",
+  "crates": [
+   {
+    "name": "ferron-http-basicauth",
+    "dir": "modules/http-basicauth"
+   }
+  ],
+  "files": [
+   "modules/http-basicauth/src/brute_force.rs",
+   "modules/http-basicauth/src/config.rs",
+   "modules/http-basicauth/src/lib.rs",
+   "modules/http-basicauth/src/loader.rs",
+   "modules/http-basicauth/src/password_hash/mod.rs",
+   "modules/http-basicauth/src/stage.rs",
+   "modules/http-basicauth/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-server#27",
+  "crates": [
+   {
+    "name": "ferron-http-server",
+    "dir": "modules/http-server"
+   }
+  ],
+  "files": [
+   "modules/http-server/src/lib.rs",
+   "modules/http-server/src/loader.rs",
+   "modules/http-server/src/tls_auto.rs",
+   "modules/http-server/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-server#28",
+  "crates": [
+   {
+    "name": "ferron-http-server",
+    "dir": "modules/http-server"
+   }
+  ],
+  "files": [
+   "modules/http-server/src/config/mod.rs",
+   "modules/http-server/src/config/prepare/mod.rs",
+   "modules/http-server/src/config/prepare/tests.rs",
+   "modules/http-server/src/config/resolver/matcher.rs",
+   "modules/http-server/src/config/resolver/mod.rs",
+   "modules/http-server/src/config/resolver/tests.rs",
+   "modules/http-server/src/config/resolver/three_stage.rs",
+   "modules/http-server/src/config/resolver/tree.rs",
+   "modules/http-server/src/config/resolver/types.rs",
+   "modules/http-server/src/config/trace.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-server#29",
+  "crates": [
+   {
+    "name": "ferron-http-server",
+    "dir": "modules/http-server"
+   }
+  ],
+  "files": [
+   "modules/http-server/src/handler/bad_request.rs",
+   "modules/http-server/src/handler/file_pipeline.rs",
+   "modules/http-server/src/handler/mod.rs",
+   "modules/http-server/src/handler/observability.rs",
+   "modules/http-server/src/handler/pipeline.rs",
+   "modules/http-server/src/handler/request_utils.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-server#30",
+  "crates": [
+   {
+    "name": "ferron-http-server",
+    "dir": "modules/http-server"
+   }
+  ],
+  "files": [
+   "modules/http-server/src/server/common.rs",
+   "modules/http-server/src/server/mod.rs",
+   "modules/http-server/src/server/native_sockets.rs",
+   "modules/http-server/src/server/quic.rs",
+   "modules/http-server/src/server/sni/hostname_radix_tree.rs",
+   "modules/http-server/src/server/sni/mod.rs",
+   "modules/http-server/src/server/sni/tls.rs",
+   "modules/http-server/src/server/tcp.rs",
+   "modules/http-server/src/server/tls_resolve.rs",
+   "modules/http-server/src/server/unix.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-server#31",
+  "crates": [
+   {
+    "name": "ferron-http-server",
+    "dir": "modules/http-server"
+   }
+  ],
+  "files": [
+   "modules/http-server/src/stages/client_ip.rs",
+   "modules/http-server/src/stages/https_redirect.rs",
+   "modules/http-server/src/stages/mod.rs",
+   "modules/http-server/src/util/canonicalize_url.rs",
+   "modules/http-server/src/util/error_pages.rs",
+   "modules/http-server/src/util/mod.rs",
+   "modules/http-server/src/util/proxy_protocol.rs",
+   "modules/http-server/src/util/quinn_mt.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-compression#32",
+  "crates": [
+   {
+    "name": "ferron-http-compression",
+    "dir": "modules/http-compression"
+   }
+  ],
+  "files": [
+   "modules/http-compression/src/dictionary.rs",
+   "modules/http-compression/src/lib.rs",
+   "modules/http-compression/src/stage.rs",
+   "modules/http-compression/src/test_support.rs",
+   "modules/http-compression/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-compression#33",
+  "crates": [
+   {
+    "name": "ferron-http-compression",
+    "dir": "modules/http-compression"
+   }
+  ],
+  "files": [
+   "modules/http-compression/src/stage/delta.rs",
+   "modules/http-compression/src/stage/dictionary_tests.rs",
+   "modules/http-compression/src/stage/negotiation.rs",
+   "modules/http-compression/src/stage/response_tests.rs",
+   "modules/http-compression/src/stage/serve.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-canary",
+  "crates": [
+   {
+    "name": "ferron-http-canary",
+    "dir": "modules/http-canary"
+   }
+  ],
+  "files": [
+   "modules/http-canary/src/config.rs",
+   "modules/http-canary/src/lib.rs",
+   "modules/http-canary/src/ring.rs",
+   "modules/http-canary/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-proxy#35",
+  "crates": [
+   {
+    "name": "ferron-http-proxy",
+    "dir": "modules/http-proxy"
+   }
+  ],
+  "files": [
+   "modules/http-proxy/src/directives.rs",
+   "modules/http-proxy/src/health_check.rs",
+   "modules/http-proxy/src/lib.rs",
+   "modules/http-proxy/src/metrics.rs",
+   "modules/http-proxy/src/per_config.rs",
+   "modules/http-proxy/src/runtime_handle.rs",
+   "modules/http-proxy/src/send_net_io.rs",
+   "modules/http-proxy/src/send_request.rs",
+   "modules/http-proxy/src/stage.rs",
+   "modules/http-proxy/src/validator.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-proxy#36",
+  "crates": [
+   {
+    "name": "ferron-http-proxy",
+    "dir": "modules/http-proxy"
+   }
+  ],
+  "files": [
+   "modules/http-proxy/src/config/directives.rs",
+   "modules/http-proxy/src/config/mod.rs",
+   "modules/http-proxy/src/config/resilience.rs",
+   "modules/http-proxy/src/config/types.rs",
+   "modules/http-proxy/src/config/upstream.rs",
+   "modules/http-proxy/src/connections/mod.rs",
+   "modules/http-proxy/src/connections/pool.rs",
+   "modules/http-proxy/src/connections/stats.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-proxy#37",
+  "crates": [
+   {
+    "name": "ferron-http-proxy",
+    "dir": "modules/http-proxy"
+   }
+  ],
+  "files": [
+   "modules/http-proxy/src/proxy/affinity.rs",
+   "modules/http-proxy/src/proxy/connect.rs",
+   "modules/http-proxy/src/proxy/ext_connect.rs",
+   "modules/http-proxy/src/proxy/mod.rs",
+   "modules/http-proxy/src/proxy/pool.rs",
+   "modules/http-proxy/src/proxy/request.rs",
+   "modules/http-proxy/src/proxy/response.rs",
+   "modules/http-proxy/src/proxy/tls.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-proxy#38",
+  "crates": [
+   {
+    "name": "ferron-http-proxy",
+    "dir": "modules/http-proxy"
+   }
+  ],
+  "files": [
+   "modules/http-proxy/src/types/affinity.rs",
+   "modules/http-proxy/src/types/circuit.rs",
+   "modules/http-proxy/src/types/dns_cache.rs",
+   "modules/http-proxy/src/types/error.rs",
+   "modules/http-proxy/src/types/flapping.rs",
+   "modules/http-proxy/src/types/health.rs",
+   "modules/http-proxy/src/types/lb.rs",
+   "modules/http-proxy/src/types/mod.rs",
+   "modules/http-proxy/src/types/retry_budget.rs",
+   "modules/http-proxy/src/types/srv.rs",
+   "modules/http-proxy/src/types/strict_dns.rs",
+   "modules/http-proxy/src/types/upstream.rs"
+  ]
+ },
+ {
+  "label": "ferron-http-proxy#39",
+  "crates": [
+   {
+    "name": "ferron-http-proxy",
+    "dir": "modules/http-proxy"
+   }
+  ],
+  "files": [
+   "modules/http-proxy/src/upstream/affinity.rs",
+   "modules/http-proxy/src/upstream/circuit/mod.rs",
+   "modules/http-proxy/src/upstream/circuit/tests.rs",
+   "modules/http-proxy/src/upstream/flapping.rs",
+   "modules/http-proxy/src/upstream/lb/hash_ring.rs",
+   "modules/http-proxy/src/upstream/lb/mod.rs",
+   "modules/http-proxy/src/upstream/lb/p2c_ewma.rs",
+   "modules/http-proxy/src/upstream/lb/round_robin.rs",
+   "modules/http-proxy/src/upstream/lb/selector.rs",
+   "modules/http-proxy/src/upstream/mod.rs",
+   "modules/http-proxy/src/upstream/resolution.rs",
+   "modules/http-proxy/src/upstream/tests.rs"
+  ]
+ },
+ {
+  "label": "ferron-observability",
+  "crates": [
+   {
+    "name": "ferron-observability",
+    "dir": "types/observability"
+   }
+  ],
+  "files": [
+   "types/observability/src/access.rs",
+   "types/observability/src/baggage.rs",
+   "types/observability/src/config.rs",
+   "types/observability/src/control_plane.rs",
+   "types/observability/src/event.rs",
+   "types/observability/src/lib.rs",
+   "types/observability/src/module.rs",
+   "types/observability/src/provider.rs",
+   "types/observability/src/sampler.rs",
+   "types/observability/src/sink.rs",
+   "types/observability/src/sink_builder.rs"
+  ]
+ },
+ {
+  "label": "ferron-http",
+  "crates": [
+   {
+    "name": "ferron-http",
+    "dir": "types/http"
+   }
+  ],
+  "files": [
+   "types/http/src/abuse.rs",
+   "types/http/src/access_log.rs",
+   "types/http/src/cache_control.rs",
+   "types/http/src/client_ip.rs",
+   "types/http/src/entity_tag.rs",
+   "types/http/src/field_list.rs",
+   "types/http/src/file_descriptor.rs",
+   "types/http/src/lib.rs",
+   "types/http/src/mtls.rs",
+   "types/http/src/span.rs",
+   "types/http/src/trace_context.rs",
+   "types/http/src/util/anti_xss.rs",
+   "types/http/src/util/default_html_page.rs",
+   "types/http/src/util/mod.rs",
+   "types/http/src/util/parse_q_value_header.rs",
+   "types/http/src/util/parse_q_value_header_grouped.rs",
+   "types/http/src/variables.rs"
+  ]
+ },
+ {
+  "label": "ferron-tls",
+  "crates": [
+   {
+    "name": "ferron-tls",
+    "dir": "types/tls"
+   }
+  ],
+  "files": [
+   "types/tls/src/builder.rs",
+   "types/tls/src/config.rs",
+   "types/tls/src/directives.rs",
+   "types/tls/src/lib.rs",
+   "types/tls/src/observability.rs",
+   "types/tls/src/tickets/mod.rs",
+   "types/tls/src/tickets/tests.rs"
+  ]
+ },
+ {
+  "label": "ferron-compression-dictionary",
+  "crates": [
+   {
+    "name": "ferron-compression-dictionary",
+    "dir": "types/compression-dictionary"
+   }
+  ],
+  "files": [
+   "types/compression-dictionary/src/coding.rs",
+   "types/compression-dictionary/src/hash.rs",
+   "types/compression-dictionary/src/lib.rs",
+   "types/compression-dictionary/src/negotiate.rs",
+   "types/compression-dictionary/src/offer.rs",
+   "types/compression-dictionary/src/pattern.rs",
+   "types/compression-dictionary/src/versioned.rs",
+   "types/compression-dictionary/src/window.rs"
+  ]
+ },
+ {
+  "label": "ferron-kdl2ferron#44",
+  "crates": [
+   {
+    "name": "ferron-kdl2ferron",
+    "dir": "utils/kdl2ferron"
+   }
+  ],
+  "files": [
+   "utils/kdl2ferron/build.rs",
+   "utils/kdl2ferron/src/main.rs",
+   "utils/kdl2ferron/src/read_kdl.rs",
+   "utils/kdl2ferron/src/translate.rs"
+  ]
+ },
+ {
+  "label": "ferron-precompress",
+  "crates": [
+   {
+    "name": "ferron-precompress",
+    "dir": "utils/precompress"
+   }
+  ],
+  "files": [
+   "utils/precompress/build.rs",
+   "utils/precompress/src/dictionary.rs",
+   "utils/precompress/src/main.rs",
+   "utils/precompress/tests/bare_file_name.rs",
+   "utils/precompress/tests/closed_stdout.rs",
+   "utils/precompress/tests/overlapping_inputs.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#46",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/build.rs",
+   "e2e/images/cgi/src/main.rs",
+   "e2e/tests/abort.rs",
+   "e2e/tests/acme.rs",
+   "e2e/tests/buffer.rs",
+   "e2e/tests/canary.rs",
+   "e2e/tests/cgi.rs",
+   "e2e/tests/cors.rs",
+   "e2e/tests/dcompress.rs",
+   "e2e/tests/early_hints.rs",
+   "e2e/tests/fcgi.rs",
+   "e2e/tests/fproxy.rs",
+   "e2e/tests/log_interpolation.rs",
+   "e2e/tests/log_rotation.rs",
+   "e2e/tests/ocsp.rs",
+   "e2e/tests/proxy_protocol.rs",
+   "e2e/tests/reload.rs",
+   "e2e/tests/static.rs",
+   "e2e/tests/timeout.rs",
+   "e2e/tests/tls.rs",
+   "e2e/tests/unix.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#47",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/auth/basic.rs",
+   "e2e/tests/auth/forward.rs",
+   "e2e/tests/auth/mod.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#48",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/cache/dictionary.rs",
+   "e2e/tests/cache/lscache.rs",
+   "e2e/tests/cache/mod.rs",
+   "e2e/tests/cache/persistence.rs",
+   "e2e/tests/cache/zones.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#49",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/common/mod.rs",
+   "e2e/tests/config/directives.rs",
+   "e2e/tests/config/include.rs",
+   "e2e/tests/config/map_directive.rs",
+   "e2e/tests/config/mod.rs",
+   "e2e/tests/dictionary/client.rs",
+   "e2e/tests/dictionary/dynamic.rs",
+   "e2e/tests/dictionary/mod.rs",
+   "e2e/tests/dictionary/static_delta.rs",
+   "e2e/tests/error/error_page.rs",
+   "e2e/tests/error/handle.rs",
+   "e2e/tests/error/intercept.rs",
+   "e2e/tests/error/mod.rs",
+   "e2e/tests/error/page.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#50",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/http/body.rs",
+   "e2e/tests/http/http_method.rs",
+   "e2e/tests/http/keepalive.rs",
+   "e2e/tests/http/mod.rs",
+   "e2e/tests/http/options_star.rs",
+   "e2e/tests/http/websocket.rs",
+   "e2e/tests/observability/admin.rs",
+   "e2e/tests/observability/cross_plane.rs",
+   "e2e/tests/observability/metrics.rs",
+   "e2e/tests/observability/mod.rs",
+   "e2e/tests/observability/otlp_exemplars.rs",
+   "e2e/tests/observability/otlp_grpc.rs",
+   "e2e/tests/observability/otlp_http_json.rs",
+   "e2e/tests/observability/otlp_logs.rs",
+   "e2e/tests/observability/otlp_metrics.rs",
+   "e2e/tests/observability/otlp_native_histograms.rs",
+   "e2e/tests/observability/otlp_setup.rs",
+   "e2e/tests/observability/statsd.rs",
+   "e2e/tests/observability/trace_id.rs",
+   "e2e/tests/observability/traces.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#51",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/proxy/affinity.rs",
+   "e2e/tests/proxy/circuit_half_open_timeout.rs",
+   "e2e/tests/proxy/circuit_latency.rs",
+   "e2e/tests/proxy/circuit_status_code.rs",
+   "e2e/tests/proxy/dns_resolution.rs",
+   "e2e/tests/proxy/failover.rs",
+   "e2e/tests/proxy/grpc.rs",
+   "e2e/tests/proxy/header.rs",
+   "e2e/tests/proxy/lb.rs",
+   "e2e/tests/proxy/mod.rs",
+   "e2e/tests/proxy/priority.rs",
+   "e2e/tests/proxy/retry_interval.rs",
+   "e2e/tests/proxy/rproxy.rs",
+   "e2e/tests/proxy/same_upstream_retry.rs",
+   "e2e/tests/proxy/srv.rs",
+   "e2e/tests/proxy/strict_dns.rs"
+  ]
+ },
+ {
+  "label": "ferron-e2e#52",
+  "crates": [
+   {
+    "name": "e2e",
+    "dir": "e2e"
+   }
+  ],
+  "files": [
+   "e2e/tests/response/headers.rs",
+   "e2e/tests/response/mod.rs",
+   "e2e/tests/response/redirect.rs",
+   "e2e/tests/response/replace.rs",
+   "e2e/tests/response/rewrite.rs",
+   "e2e/tests/security/abuseban.rs",
+   "e2e/tests/security/client_ip.rs",
+   "e2e/tests/security/fproxy.rs",
+   "e2e/tests/security/http.rs",
+   "e2e/tests/security/ip_access.rs",
+   "e2e/tests/security/limit.rs",
+   "e2e/tests/security/limit_redis.rs",
+   "e2e/tests/security/limit_zones.rs",
+   "e2e/tests/security/mod.rs",
+   "e2e/tests/security/routing.rs"
+  ]
+ },
+ {
+  "label": "ferron+doctest+passwd+config-json+metrics-reload+tls-manual+logformat-json+ocsp+http-traceid+dns+serve+dns-command",
+  "crates": [
+   {
+    "name": "ferron",
+    "dir": "bin"
+   },
+   {
+    "name": "ferron-doctest",
+    "dir": "doctest"
+   },
+   {
+    "name": "ferron-passwd",
+    "dir": "utils/passwd"
+   },
+   {
+    "name": "ferron-config-json",
+    "dir": "modules/config-json"
+   },
+   {
+    "name": "ferron-metrics-reload",
+    "dir": "modules/metrics-reload"
+   },
+   {
+    "name": "ferron-tls-manual",
+    "dir": "modules/tls-manual"
+   },
+   {
+    "name": "ferron-logformat-json",
+    "dir": "modules/logformat-json"
+   },
+   {
+    "name": "ferron-ocsp",
+    "dir": "types/ocsp"
+   },
+   {
+    "name": "ferron-http-traceid",
+    "dir": "modules/http-traceid"
+   },
+   {
+    "name": "ferron-dns",
+    "dir": "types/dns"
+   },
+   {
+    "name": "ferron-serve",
+    "dir": "utils/serve"
+   },
+   {
+    "name": "ferron-dns-command",
+    "dir": "modules/dns-command"
+   }
+  ],
+  "files": [
+   "bin/build.rs",
+   "bin/src/main.rs",
+   "doctest/src/main.rs",
+   "utils/passwd/build.rs",
+   "utils/passwd/src/main.rs",
+   "utils/passwd/src/password_auth_fips.rs",
+   "modules/config-json/src/lib.rs",
+   "modules/metrics-reload/src/collect.rs",
+   "modules/metrics-reload/src/lib.rs",
+   "modules/tls-manual/src/lib.rs",
+   "modules/logformat-json/src/lib.rs",
+   "types/ocsp/src/lib.rs",
+   "modules/http-traceid/src/config.rs",
+   "modules/http-traceid/src/lib.rs",
+   "modules/http-traceid/src/stage.rs",
+   "modules/http-traceid/src/validator.rs",
+   "types/dns/src/lib.rs",
+   "utils/serve/build.rs",
+   "utils/serve/src/main.rs",
+   "modules/dns-command/src/client.rs",
+   "modules/dns-command/src/lib.rs"
+  ]
+ },
+ {
+  "label": "observability-consolelog+metrics-admin+http-jsonerror+http-buffer+logformat-text",
+  "crates": [
+   {
+    "name": "ferron-observability-consolelog",
+    "dir": "modules/observability-consolelog"
+   },
+   {
+    "name": "ferron-metrics-admin",
+    "dir": "modules/metrics-admin"
+   },
+   {
+    "name": "ferron-http-jsonerror",
+    "dir": "modules/http-jsonerror"
+   },
+   {
+    "name": "ferron-http-buffer",
+    "dir": "modules/http-buffer"
+   },
+   {
+    "name": "ferron-logformat-text",
+    "dir": "modules/logformat-text"
+   }
+  ],
+  "files": [
+   "modules/observability-consolelog/src/lib.rs",
+   "modules/metrics-admin/src/collect.rs",
+   "modules/metrics-admin/src/lib.rs",
+   "modules/http-jsonerror/src/config.rs",
+   "modules/http-jsonerror/src/lib.rs",
+   "modules/http-jsonerror/src/stage.rs",
+   "modules/http-jsonerror/src/validator.rs",
+   "modules/http-buffer/src/lib.rs",
+   "modules/http-buffer/src/stage.rs",
+   "modules/http-buffer/src/validator.rs",
+   "modules/logformat-text/src/lib.rs"
+  ]
+ },
+ {
+  "label": "metrics-process+http-scgi+http-variables",
+  "crates": [
+   {
+    "name": "ferron-metrics-process",
+    "dir": "modules/metrics-process"
+   },
+   {
+    "name": "ferron-http-scgi",
+    "dir": "modules/http-scgi"
+   },
+   {
+    "name": "ferron-http-variables",
+    "dir": "modules/http-variables"
+   }
+  ],
+  "files": [
+   "modules/metrics-process/src/lib.rs",
+   "modules/metrics-process/src/linux.rs",
+   "modules/metrics-process/src/windows.rs",
+   "modules/http-scgi/src/config.rs",
+   "modules/http-scgi/src/lib.rs",
+   "modules/http-scgi/src/stage.rs",
+   "modules/http-scgi/src/util.rs",
+   "modules/http-scgi/src/validator.rs",
+   "modules/http-variables/src/config.rs",
+   "modules/http-variables/src/lib.rs",
+   "modules/http-variables/src/validator.rs"
+  ]
+ },
+ {
+  "label": "http-headers+http-map",
+  "crates": [
+   {
+    "name": "ferron-http-headers",
+    "dir": "modules/http-headers"
+   },
+   {
+    "name": "ferron-http-map",
+    "dir": "modules/http-map"
+   }
+  ],
+  "files": [
+   "modules/http-headers/src/config.rs",
+   "modules/http-headers/src/cors.rs",
+   "modules/http-headers/src/lib.rs",
+   "modules/http-headers/src/validator.rs",
+   "modules/http-map/src/config.rs",
+   "modules/http-map/src/lib.rs",
+   "modules/http-map/src/validator.rs"
+  ]
+ },
+ {
+  "label": "http-cgi+dns-stalwartlite",
+  "crates": [
+   {
+    "name": "ferron-http-cgi",
+    "dir": "modules/http-cgi"
+   },
+   {
+    "name": "ferron-dns-stalwartlite",
+    "dir": "modules/dns-stalwartlite"
+   }
+  ],
+  "files": [
+   "modules/http-cgi/src/config.rs",
+   "modules/http-cgi/src/lib.rs",
+   "modules/http-cgi/src/stages/file.rs",
+   "modules/http-cgi/src/stages/inject.rs",
+   "modules/http-cgi/src/stages/mod.rs",
+   "modules/http-cgi/src/util.rs",
+   "modules/http-cgi/src/validator.rs",
+   "modules/dns-stalwartlite/src/client.rs",
+   "modules/dns-stalwartlite/src/lib.rs",
+   "modules/dns-stalwartlite/src/providers/dnsimple.rs",
+   "modules/dns-stalwartlite/src/providers/googlecloud.rs",
+   "modules/dns-stalwartlite/src/providers/mod.rs",
+   "modules/dns-stalwartlite/src/providers/ovh.rs",
+   "modules/dns-stalwartlite/src/providers/porkbun.rs",
+   "modules/dns-stalwartlite/src/providers/rfc2136.rs",
+   "modules/dns-stalwartlite/src/providers/route53.rs",
+   "modules/dns-stalwartlite/src/providers/simple.rs",
+   "modules/dns-stalwartlite/src/providers/spaceship.rs",
+   "modules/dns-stalwartlite/src/providers/util.rs",
+   "modules/dns-stalwartlite/src/validator.rs"
+  ]
+ },
+ {
+  "label": "observability-logfile+fuzz",
+  "crates": [
+   {
+    "name": "ferron-observability-logfile",
+    "dir": "modules/observability-logfile"
+   },
+   {
+    "name": "ferron-fuzz",
+    "dir": "fuzz"
+   }
+  ],
+  "files": [
+   "modules/observability-logfile/src/lib.rs",
+   "modules/observability-logfile/src/rotate.rs",
+   "modules/observability-logfile/src/validator.rs",
+   "fuzz/fuzz_targets/fuzz_cache.rs",
+   "fuzz/fuzz_targets/fuzz_canonicalize_path.rs",
+   "fuzz/fuzz_targets/fuzz_http_pipeline.rs",
+   "fuzz/fuzz_targets/fuzz_http_pipeline_unix.rs",
+   "fuzz/fuzz_targets/fuzz_load_balancers.rs",
+   "fuzz/fuzz_targets/fuzz_otlp_histogram.rs",
+   "fuzz/fuzz_targets/fuzz_otlp_http_request.rs",
+   "fuzz/fuzz_targets/fuzz_qvalue.rs",
+   "fuzz/fuzz_targets/fuzz_ratelimit.rs",
+   "fuzz/fuzz_targets/fuzz_traceparent.rs"
+  ]
+ },
+ {
+  "label": "http-rewrite",
+  "crates": [
+   {
+    "name": "ferron-http-rewrite",
+    "dir": "modules/http-rewrite"
+   }
+  ],
+  "files": [
+   "modules/http-rewrite/src/config.rs",
+   "modules/http-rewrite/src/lib.rs",
+   "modules/http-rewrite/src/validator.rs"
+  ]
+ }
+]
