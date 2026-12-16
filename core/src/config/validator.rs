@@ -181,50 +181,30 @@ pub fn validate_scoped_block(
     provider_namespace: &'static str,
     default_provider: Option<&str>,
 ) -> Result<(), ConfigurationValidationError> {
-    let mut local_ctx = ConfigurationValidatorContext {
-        used_directives: std::collections::HashSet::new(),
-        is_global: false, // Inapplicable for scoped configurations
-        scoped_validators: ctx.scoped_validators.clone(), // Allow sub-scopes
-        diagnostics: Vec::new(),
-        scope: ctx.scope.clone(),
-    };
-
-    let Some(provider) = block
-        .get_value(provider_field)
-        .and_then(|s| s.as_str())
-        .or(default_provider)
-    else {
-        Err(anyhow::anyhow!(
-            "Missing or invalid provider name for `{provider_namespace}`"
-        ))?
-    };
-    local_ctx.used_directives.insert(provider_field.to_string());
-    let Some(provider_validator) = ctx.scoped_validators.get(&ConfigurationValidatorScopedKey {
-        namespace: provider_namespace,
-        module: provider.to_string(),
-    }) else {
-        Err(anyhow::anyhow!(
-            "`{provider_namespace}` provider not found: {provider}"
-        ))?
-    };
-
-    let result = provider_validator.validate_block(block, &mut local_ctx);
-    ctx.diagnostics.append(&mut local_ctx.diagnostics);
-    for (unused_directive, span) in block
-        .directives
-        .iter()
-        .filter(|d| !local_ctx.used_directives.contains(d.0))
-        .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
-    {
-        ctx.diagnostics.push(local_ctx.create_diagnostic(
-            ConfigurationValidatorDiagnosticKind::UnknownDirective,
-            format!(
-                "`{unused_directive}` is unused in the block for `{provider_namespace}` namespace"
-            ),
-            span.or_else(|| block.span.clone()),
-        ));
-    }
-    result
+    validate_with_provider(
+        block,
+        ctx,
+        provider_field,
+        provider_namespace,
+        default_provider,
+        |ctx, mut local_ctx| {
+            ctx.diagnostics.append(&mut local_ctx.diagnostics);
+            for (unused_directive, span) in block
+                .directives
+                .iter()
+                .filter(|d| !local_ctx.used_directives.contains(d.0))
+                .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
+            {
+                ctx.diagnostics.push(local_ctx.create_diagnostic(
+                    ConfigurationValidatorDiagnosticKind::UnknownDirective,
+                    format!(
+                        "`{unused_directive}` is unused in the block for `{provider_namespace}` namespace"
+                    ),
+                    span.or_else(|| block.span.clone()),
+                ));
+            }
+        },
+    )
 }
 
 /// Validates a flat block of configuration scoped to a namespace/module.
@@ -242,6 +222,30 @@ pub fn validate_scoped_block_flat(
     provider_field: &'static str,
     provider_namespace: &'static str,
     default_provider: Option<&str>,
+) -> Result<(), ConfigurationValidationError> {
+    validate_with_provider(
+        block,
+        ctx,
+        provider_field,
+        provider_namespace,
+        default_provider,
+        |ctx, local_ctx| {
+            ctx.used_directives.extend(local_ctx.used_directives);
+            ctx.diagnostics.extend(local_ctx.diagnostics);
+        },
+    )
+}
+
+/// Runs the validator of the provider that `block` selects in a fresh
+/// context, hands that context to `merge`, then returns the provider's
+/// result.
+fn validate_with_provider(
+    block: &super::ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+    provider_field: &'static str,
+    provider_namespace: &'static str,
+    default_provider: Option<&str>,
+    merge: impl FnOnce(&mut ConfigurationValidatorContext, ConfigurationValidatorContext),
 ) -> Result<(), ConfigurationValidationError> {
     let mut local_ctx = ConfigurationValidatorContext {
         used_directives: std::collections::HashSet::new(),
@@ -271,8 +275,7 @@ pub fn validate_scoped_block_flat(
     };
 
     let result = provider_validator.validate_block(block, &mut local_ctx);
-    ctx.used_directives.extend(local_ctx.used_directives);
-    ctx.diagnostics.extend(local_ctx.diagnostics);
+    merge(ctx, local_ctx);
     result
 }
 

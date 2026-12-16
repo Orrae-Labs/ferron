@@ -348,12 +348,7 @@ impl LayeredConfiguration {
                 .get(directive)
                 .and_then(|entries| entries.last())
             {
-                if let Some(crate::config::ServerConfigurationValue::Boolean(value, _)) =
-                    entry.args.first()
-                {
-                    return *value;
-                }
-                return true;
+                return entry.get_flag();
             }
             if !inherit && i < self.skip_noinherit_from {
                 return self.global_fallback_flag(directive);
@@ -371,12 +366,7 @@ impl LayeredConfiguration {
                 .get(directive)
                 .and_then(|entries| entries.last())
             {
-                if let Some(crate::config::ServerConfigurationValue::Boolean(value, _)) =
-                    entry.args.first()
-                {
-                    return *value;
-                }
-                return true;
+                return entry.get_flag();
             }
         }
         false
