@@ -17,15 +17,6 @@
 ///     ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::String(_, _)
 /// ]);
 ///
-/// // Subdirective with minimum arg count and type patterns
-/// validate_nested!(block, items, args(min = 1) => [ServerConfigurationValue::String(_, _)]);
-///
-/// // Subdirective with maximum arg count and type patterns
-/// validate_nested!(block, flags, args(max = 3) => [ServerConfigurationValue::Boolean(_, _)]);
-///
-/// // Subdirective with arg range and type patterns
-/// validate_nested!(block, range, args(min = 1, max = 4) => [ServerConfigurationValue::Number(_, _)]);
-///
 /// // Subdirective with any number of args and type pattern
 /// validate_nested!(block, items, args(?) => [ServerConfigurationValue::String(_, _)]);
 ///
@@ -103,60 +94,6 @@ macro_rules! validate_nested {
                         stringify!($block), $count, stringify!($name), directive.args.len()
                     ).into(),
                 span: directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Single subdirective with minimum arg count and type patterns (array syntax)
-    ($block:expr_2021, $name:ident, args(min = $min:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if directive.args.len() < $min {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected at least {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $min, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Single subdirective with maximum arg count and type patterns (array syntax)
-    ($block:expr_2021, $name:ident, args(max = $max:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if directive.args.len() > $max {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected at most {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $max, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Single subdirective with arg range and type patterns (array syntax)
-    ($block:expr_2021, $name:ident, args($range:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if !$range.contains(&directive.args.len()) {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $range, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
             });
                 }
                 $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
@@ -271,60 +208,6 @@ macro_rules! validate_nested {
                         stringify!($block), $count, stringify!($name), directive.args.len()
                     ).into(),
                 span: directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Optional subdirective with minimum arg count and type patterns
-    ($block:expr_2021, $name:ident, optional args(min = $min:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if directive.args.len() < $min {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected at least {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $min, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Optional subdirective with maximum arg count and type patterns
-    ($block:expr_2021, $name:ident, optional args(max = $max:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if directive.args.len() > $max {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected at most {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $max, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
-            });
-                }
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
-    // Optional subdirective with arg range and type patterns
-    ($block:expr_2021, $name:ident, optional args($range:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                if !$range.contains(&directive.args.len()) {
-                    return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                        "Invalid directive '{}': expected {} argument(s) in '{}' subdirective, got {}",
-                        stringify!($block), $range, $name, directive.args.len()
-                    ).into(),
-                span: $directive.span.clone(),
             });
                 }
                 $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);

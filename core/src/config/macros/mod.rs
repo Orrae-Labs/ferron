@@ -175,39 +175,9 @@ macro_rules! validate_directive {
         $crate::validate_directive!(@inner $config, $used, $name, exact $count, [$($pattern),+], $body)
     };
 
-    // Minimum argument count with type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, args(min = $min:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner $config, $used, $name, min $min, [$($pattern),+], $body)
-    };
-
-    // Maximum argument count with type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, args(max = $max:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner $config, $used, $name, max $max, [$($pattern),+], $body)
-    };
-
-    // Argument range with type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, args($range:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner_range $config, $used, $name, $range, [$($pattern),+], $body)
-    };
-
     // Optional directive with exact arg count and type patterns
     ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count:expr_2021) => [$($pattern:pat),+], $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, [$($pattern),+], $body)
-    };
-
-    // Optional directive with minimum arg count and type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(min = $min:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner_optional $config, $used, $name, min $min, [$($pattern),+], $body)
-    };
-
-    // Optional directive with maximum arg count and type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(max = $max:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner_optional $config, $used, $name, max $max, [$($pattern),+], $body)
-    };
-
-    // Optional directive with arg range and type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($range:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner_optional_range $config, $used, $name, $range, [$($pattern),+], $body)
     };
 
     // Optional arguments (0 or more, no validation)
@@ -218,14 +188,6 @@ macro_rules! validate_directive {
     // Optional directive (no error if missing) - no args
     ($config:expr_2021, $used:expr_2021, $name:ident, optional, $body:block) => {
         $crate::validate_directive!(@inner_optional $config, $used, $name, none, $body)
-    };
-
-    // Optional directive with arg count and type patterns
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count:expr_2021) => [$($pattern:pat),+], $body:block) => {
-        $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, {
-            $crate::validate_args!(directive, [$($pattern),+]);
-            $body
-        })
     };
 
     // Optional directive with minimum arg count
