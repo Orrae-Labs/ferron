@@ -44,15 +44,24 @@ pub(crate) enum Compression {
 }
 
 impl Compression {
+    /// The coding applied to the body, or `None` for identity.
+    #[inline]
+    pub(crate) const fn coding(self) -> Option<ContentCoding> {
+        match self {
+            Self::Gzip => Some(ContentCoding::Gzip),
+            Self::Brotli => Some(ContentCoding::Brotli),
+            Self::Deflate => Some(ContentCoding::Deflate),
+            Self::Zstd => Some(ContentCoding::Zstd),
+            Self::Identity => None,
+        }
+    }
+
     /// Returns the HTTP `Content-Encoding` header value for this compression.
     #[inline]
     pub(crate) const fn header_value(self) -> Option<&'static str> {
-        match self {
-            Self::Gzip => Some("gzip"),
-            Self::Brotli => Some("br"),
-            Self::Deflate => Some("deflate"),
-            Self::Zstd => Some("zstd"),
-            Self::Identity => None,
+        match self.coding() {
+            Some(coding) => Some(coding.token()),
+            None => None,
         }
     }
 
@@ -70,18 +79,6 @@ impl Compression {
         }
     }
 
-    /// Returns the file extension suffix for precompressed variants.
-    #[inline]
-    pub(crate) const fn precompressed_ext(self) -> Option<&'static str> {
-        match self {
-            Self::Gzip => Some("gz"),
-            Self::Brotli => Some("br"),
-            Self::Deflate => Some("deflate"),
-            Self::Zstd => Some("zst"),
-            Self::Identity => None,
-        }
-    }
-
     /// Returns the `ETag` suffix for this compression.
     #[inline]
     pub(crate) const fn etag_suffix(self) -> Option<&'static str> {
@@ -91,6 +88,43 @@ impl Compression {
             Self::Deflate => Some("-deflate"),
             Self::Zstd => Some("-zstd"),
             Self::Identity => None,
+        }
+    }
+}
+
+/// A content coding other than identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ContentCoding {
+    Gzip,
+    Brotli,
+    Deflate,
+    Zstd,
+}
+
+impl ContentCoding {
+    /// The `Content-Encoding` token.
+    #[inline]
+    pub(crate) const fn token(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Brotli => "br",
+            Self::Deflate => "deflate",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// The extension a precompressed variant adds to the file name.
+    #[inline]
+    pub(crate) const fn precompressed_ext(self) -> &'static str {
+        match self {
+            Self::Gzip => "gz",
+            Self::Brotli => "br",
+            Self::Deflate => "deflate",
+            Self::Zstd => "zst",
         }
     }
 }

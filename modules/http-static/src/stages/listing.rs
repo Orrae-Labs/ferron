@@ -33,9 +33,17 @@ struct DirectoryListingEntry {
 }
 
 struct DirectoryListingMetadata {
-    is_dir: bool,
-    size: Option<u64>,
+    kind: EntryKind,
     modified: Option<SystemTime>,
+}
+
+enum EntryKind {
+    Directory,
+    File {
+        size: u64,
+    },
+    /// A symlink that was not followed, a FIFO, a socket or a device.
+    Other,
 }
 
 impl Default for DirectoryListingStage {
@@ -261,10 +269,7 @@ fn emit_listing_response_metric(ctx: &HttpFileContext, status_code: u16, outcome
     }));
 }
 
-fn file_icon(ext: Option<&str>, is_dir: bool) -> &'static str {
-    if is_dir {
-        return "📁";
-    }
+fn file_icon(ext: Option<&str>) -> &'static str {
     match ext {
         // Images
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "tiff" | "tif") => {
@@ -331,9 +336,12 @@ fn generate_directory_listing(
             continue;
         };
 
-        let is_dir = metadata.is_dir;
-        let icon = file_icon(entry.extension.as_deref(), is_dir);
-        let suffix = if is_dir { "/" } else { "" };
+        let (icon, suffix) = match metadata.kind {
+            EntryKind::Directory => ("📁", "/"),
+            EntryKind::File { .. } | EntryKind::Other => {
+                (file_icon(entry.extension.as_deref()), "")
+            }
+        };
 
         let encoded_filename = urlencoding::encode(&filename);
         let href = format!("{path_without_slashes}/{encoded_filename}{suffix}");
@@ -344,9 +352,10 @@ fn generate_directory_listing(
             anti_xss(&filename)
         );
 
-        let size = metadata
-            .size
-            .map_or_else(|| "—".to_string(), |size| anti_xss(&sizify(size, false)));
+        let size = match metadata.kind {
+            EntryKind::File { size } => anti_xss(&sizify(size, false)),
+            EntryKind::Directory | EntryKind::Other => "—".to_string(),
+        };
 
         let date = metadata.modified.map_or_else(
             || "—".to_string(),
@@ -418,8 +427,15 @@ fn read_directory_entries(dir_path: PathBuf) -> io::Result<Vec<DirectoryListingE
             .metadata()
             .ok()
             .map(|metadata| DirectoryListingMetadata {
-                is_dir: metadata.is_dir(),
-                size: metadata.is_file().then_some(metadata.len()),
+                kind: if metadata.is_dir() {
+                    EntryKind::Directory
+                } else if metadata.is_file() {
+                    EntryKind::File {
+                        size: metadata.len(),
+                    }
+                } else {
+                    EntryKind::Other
+                },
                 modified: metadata.modified().ok(),
             });
 
@@ -561,6 +577,45 @@ mod tests {
         let html = generate_directory_listing(entries, "/a/", None);
         assert!(!html.contains("No files found"));
         assert!(html.contains("<a href=\"/a/file.txt\">file.txt</a>"));
+    }
+
+    // Requirement: a directory links with a trailing slash and shows no
+    // size, a regular file shows its size, and any other entry shows its
+    // extension's icon and no size.
+    #[test]
+    fn listing_rows_follow_the_entry_kind() {
+        let entry = |filename: &str, kind| DirectoryListingEntry {
+            filename: filename.to_owned(),
+            extension: filename.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
+            metadata: Some(DirectoryListingMetadata {
+                kind,
+                modified: None,
+            }),
+        };
+        let html = generate_directory_listing(
+            vec![
+                entry("dir", EntryKind::Directory),
+                entry("file.css", EntryKind::File { size: 2048 }),
+                entry("pipe.css", EntryKind::Other),
+            ],
+            "/",
+            None,
+        );
+        let size_cell = |size: &str| format!("<td class=\"directory-size\">{size}</td>");
+        assert!(
+            html.contains("<span class=\"directory-icon\">📁</span><a href=\"/dir/\">dir</a></td>")
+        );
+        assert!(html.contains(&format!(
+            "<span class=\"directory-icon\">🎨</span><a href=\"/file.css\">file.css</a></td>\
+             {}",
+            size_cell("2K")
+        )));
+        assert!(html.contains(&format!(
+            "<span class=\"directory-icon\">🎨</span><a href=\"/pipe.css\">pipe.css</a></td>\
+             {}",
+            size_cell("—")
+        )));
+        assert!(html.contains(&format!("<a href=\"/dir/\">dir</a></td>{}", size_cell("—"))));
     }
 
     #[test]

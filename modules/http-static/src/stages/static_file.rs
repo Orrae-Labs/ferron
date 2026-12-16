@@ -28,7 +28,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, StreamBody};
 
 use crate::util::compression::{
-    Compression, NON_COMPRESSIBLE_FILE_EXTENSIONS, PREFERRED_CONTENT_ENCODING,
+    Compression, ContentCoding, NON_COMPRESSIBLE_FILE_EXTENSIONS, PREFERRED_CONTENT_ENCODING,
     compress_streaming_brotli, compress_streaming_deflate, compress_streaming_gzip,
     compress_streaming_zstd,
 };
@@ -163,9 +163,17 @@ struct Representation {
     modified: Option<SystemTime>,
     /// The file's length on disk.
     length: u64,
+    /// `None` when the file is never compressed: `compressed` is off, the
+    /// file is too small, or its extension is not compressible.
+    compression: Option<CompressionOptions>,
+}
+
+/// What a compressible file may be served as, besides on-the-fly
+/// compression.
+#[derive(Clone, Copy)]
+struct CompressionOptions {
     precompressed: bool,
     dictionaries: bool,
-    compression_possible: bool,
 }
 
 impl Representation {
@@ -196,20 +204,23 @@ impl Representation {
             length > 256 && !NON_COMPRESSIBLE_FILE_EXTENSIONS.contains(ext.as_str())
         };
 
+        let compression = compression_possible.then_some(CompressionOptions {
+            precompressed,
+            dictionaries,
+        });
+
         Self {
             content_type,
             cache_control,
             etag: etag_enabled.then(|| ctx.etag.clone()),
             vary: HeaderValue::from_static(vary_value(
                 etag_enabled,
-                compression_possible,
-                dictionaries && compression_possible,
+                compression.is_some(),
+                compression.is_some_and(|options| options.dictionaries),
             )),
             modified,
             length,
-            precompressed,
-            dictionaries,
-            compression_possible,
+            compression,
         }
     }
 }
@@ -322,9 +333,9 @@ async fn serve(
     // Chosen before the preconditions, which are evaluated against the
     // selected representation (RFC 9110 section 13.1). A range request is
     // served from the file itself, so it never selects a delta.
+    let dictionaries = rep.compression.is_some_and(|options| options.dictionaries);
     let delta =
-        if rep.dictionaries && negotiated.allowed && !request.headers().contains_key(header::RANGE)
-        {
+        if dictionaries && negotiated.allowed && !request.headers().contains_key(header::RANGE) {
             select_delta(ctx, request.headers(), file.symlink_mode(), modified).await
         } else {
             None
@@ -341,7 +352,7 @@ async fn serve(
 
     let variant = if let Some(selected) = delta {
         Variant::Delta(Box::new(selected))
-    } else if rep.precompressed {
+    } else if rep.compression.is_some_and(|options| options.precompressed) {
         find_precompressed(
             ctx,
             file.symlink_mode(),
@@ -387,9 +398,9 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
         precompressed_candidates: Vec::new(),
         allowed: false,
     };
-    if !rep.compression_possible {
+    let Some(options) = rep.compression else {
         return negotiated;
-    }
+    };
 
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -431,13 +442,13 @@ fn negotiate_compression(headers: &HeaderMap, rep: &Representation) -> Negotiate
                 negotiated.compression = compression;
                 compression_found = true;
             }
-            if rep.precompressed {
+            if options.precompressed {
                 negotiated.precompressed_candidates.push(compression);
             } else {
                 break;
             }
         }
-        if !rep.precompressed && compression_found {
+        if !options.precompressed && compression_found {
             break;
         }
     }
@@ -817,7 +828,7 @@ enum Variant {
     Precompressed {
         path: PathBuf,
         length: u64,
-        compression: Compression,
+        coding: ContentCoding,
     },
     /// A dictionary delta.
     Delta(Box<SelectedDelta>),
@@ -845,9 +856,10 @@ async fn find_precompressed(
     candidates: &[Compression],
 ) -> Option<Variant> {
     for &compression in candidates {
-        let Some(ext) = compression.precompressed_ext() else {
+        let Some(coding) = compression.coding() else {
             return Some(Variant::Original(Compression::Identity));
         };
+        let ext = coding.precompressed_ext();
         let mut precomp_path = ctx.file_path.clone();
         if let Some(orig_ext) = ctx.file_path.extension() {
             let orig_ext_str = orig_ext.to_string_lossy();
@@ -879,7 +891,7 @@ async fn find_precompressed(
         return Some(Variant::Precompressed {
             path: precomp_path,
             length: meta.len(),
-            compression,
+            coding,
         });
     }
     None
@@ -906,9 +918,9 @@ fn full_response_builder(
                 let etag_suffix = compression.etag_suffix().unwrap_or("");
                 format!("W/\"{etag}{etag_suffix}\"")
             }
-            Variant::Precompressed { compression, .. } => {
-                let etag_suffix = compression.etag_suffix().unwrap_or("");
-                format!("W/\"{etag}-precompress{etag_suffix}\"")
+            Variant::Precompressed { coding, .. } => {
+                let coding = coding.token();
+                format!("W/\"{etag}-precompress-{coding}\"")
             }
         };
         builder = builder.header(header::ETAG, full_etag);
@@ -920,7 +932,7 @@ fn full_response_builder(
     }
     builder = with_cache_control(builder, rep.cache_control.as_deref());
 
-    if rep.dictionaries && rep.compression_possible && ctx.http.encrypted {
+    if rep.compression.is_some_and(|options| options.dictionaries) && ctx.http.encrypted {
         let request_path = ctx
             .http
             .original_uri
@@ -944,18 +956,11 @@ fn full_response_builder(
             }
             None => builder.header(header::CONTENT_LENGTH, rep.length),
         },
-        Variant::Precompressed {
-            length,
-            compression,
-            ..
-        } => {
-            let builder = builder.header(header::CONTENT_LENGTH, *length);
-            match compression.header_value() {
-                Some(coding) => {
-                    builder.header(header::CONTENT_ENCODING, HeaderValue::from_static(coding))
-                }
-                None => builder,
-            }
+        Variant::Precompressed { length, coding, .. } => {
+            builder.header(header::CONTENT_LENGTH, *length).header(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(coding.token()),
+            )
         }
     }
 }
