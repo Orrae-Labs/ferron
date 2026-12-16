@@ -80,24 +80,40 @@ fn libc_inet_aton(source: &str) -> Option<std::net::IpAddr> {
 /// forms and IPv6.
 #[cfg(windows)]
 fn wsa_string_to_address(source: &str) -> Option<std::net::IpAddr> {
-    wsa_startup();
+    ensure_winsock_started();
 
     let source_hstring = windows::core::HSTRING::from(source);
     wsa_parse_v4(&source_hstring).or_else(|| wsa_parse_v6(&source_hstring))
 }
 
-/// Initializes Winsock, which the `WSA*` functions require.
+/// Initializes Winsock, which the `WSA*` functions require, until one call succeeds.
+///
+/// Winsock counts successful `WSAStartup` calls and nothing here calls `WSACleanup`. No call is
+/// made after the first success, so the count stays at one plus any threads that raced that call.
+/// A failed startup is retried on the next call; until then the parse calls fail and `convert`
+/// uses the std fallback.
+#[cfg(windows)]
+fn ensure_winsock_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static WINSOCK_STARTED: AtomicBool = AtomicBool::new(false);
+    if !WINSOCK_STARTED.load(Ordering::Acquire) && wsa_startup() {
+        WINSOCK_STARTED.store(true, Ordering::Release);
+    }
+}
+
+/// Calls `WSAStartup` for Winsock 2.2 and reports whether it succeeded.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "`WSAStartup` is only exposed as an unsafe FFI call by the `windows` crate"
 )]
-fn wsa_startup() {
+fn wsa_startup() -> bool {
     let mut wsa_data = windows::Win32::Networking::WinSock::WSADATA::default();
     // SAFETY: `wsa_data` is a valid, writable `WSADATA` for the duration of the call.
-    // If startup fails, the parse calls fail too and `convert` uses the std fallback.
-    let _startup_status =
+    let status =
         unsafe { windows::Win32::Networking::WinSock::WSAStartup(0x202, &raw mut wsa_data) };
+    status == 0
 }
 
 /// Parses an IPv4 address (including alternative forms) with `WSAStringToAddressW`.
