@@ -15,11 +15,7 @@ const SECONDS_BEFORE_RENEWAL: u64 = 86400; // 1 day before expiration
 /// Checks if a TLS certificate is still valid (not needing renewal).
 fn check_certificate_validity(
     certificate: &CertificateDer,
-    renewal_info: Option<&instant_acme::RenewalInfo>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    if let Some(renewal_info) = renewal_info {
-        return Ok(SystemTime::now() < renewal_info.suggested_window.start);
-    }
     let x509_certificate = rasn::der::decode::<rasn_pkix::Certificate>(certificate)?;
     let validity = &x509_certificate.tbs_certificate.validity;
     let time_to_expiration_delta = match &validity.not_after {
@@ -65,10 +61,10 @@ pub(super) async fn check_certificate_validity_or_install_cached(
                 if SystemTime::now() < renewal_info.0.suggested_window.start {
                     return Ok(true);
                 }
-            } else if check_certificate_validity(certificate, None)? {
+            } else if check_certificate_validity(certificate)? {
                 return Ok(true);
             }
-        } else if check_certificate_validity(certificate, None)? {
+        } else if check_certificate_validity(certificate)? {
             return Ok(true);
         }
     }
@@ -84,10 +80,10 @@ pub(super) async fn check_certificate_validity_or_install_cached(
             if let Some(renewal_info) = get_ari_renewal_info(config, &certificate_id).await {
                 SystemTime::now() < renewal_info.0.suggested_window.start
             } else {
-                check_certificate_validity(certificate, None).unwrap_or(false)
+                check_certificate_validity(certificate).unwrap_or(false)
             }
         } else {
-            check_certificate_validity(certificate, None).unwrap_or(false)
+            check_certificate_validity(certificate).unwrap_or(false)
         };
 
         if is_valid

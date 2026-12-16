@@ -136,18 +136,6 @@ impl std::fmt::Debug for DistributedLockGuard {
 }
 
 impl DistributedLockGuard {
-    /// Lockfile key (e.g. `lock_certificate_...`).
-    #[must_use]
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
-    /// Owner token recorded in the lockfile.
-    #[must_use]
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-
     /// Releases the lock if it still holds our token. Always aborts the heartbeat.
     pub async fn release(mut self) {
         if let Some(handle) = &self.heartbeat {
