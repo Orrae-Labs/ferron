@@ -19,26 +19,24 @@ impl ListenerMutexGuard {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[tokio::test]
     async fn test_listener_mutex_guard() {
+        // Requirement: while any clone of a guard is alive, nobody else can
+        // take the listener lock; once the last clone drops, the lock is free.
         let guard = ListenerMutexGuard::acquire().await;
         let guard_clone = guard.clone();
-        let would_wait = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let ww_clone = would_wait.clone();
-        let next_guard_task = tokio::spawn(async move {
-            let _ = ListenerMutexGuard::acquire().await;
-            assert!(
-                !ww_clone.load(std::sync::atomic::Ordering::Relaxed),
-                "should not wait"
-            );
-        });
-        would_wait.store(false, std::sync::atomic::Ordering::Relaxed);
+        std::assert_matches!(LISTENER_MUTEX.try_lock(), Err(_));
+
         drop(guard);
+        std::assert_matches!(LISTENER_MUTEX.try_lock(), Err(_));
+
         drop(guard_clone);
-        next_guard_task.await.unwrap();
+        std::assert_matches!(LISTENER_MUTEX.try_lock(), Ok(_));
+
+        let next_guard = ListenerMutexGuard::acquire().await;
+        std::assert_matches!(LISTENER_MUTEX.try_lock(), Err(_));
+        drop(next_guard);
     }
 }
