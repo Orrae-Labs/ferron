@@ -541,6 +541,9 @@ mod tests {
     use ferron_observability::MetricAttributeValue;
     use rustc_hash::FxHashMap;
 
+    use ferron_core::config::validator::ConfigurationValidatorDiagnosticKind;
+    use ferron_observability::baggage::SignalSet;
+
     use super::*;
     use crate::config::StatsdBackendConfig;
 
@@ -1081,5 +1084,270 @@ mod tests {
 
         cancel.cancel();
         consumer.await.unwrap();
+    }
+
+    fn number(n: i64) -> ferron_core::config::ServerConfigurationValue {
+        ferron_core::config::ServerConfigurationValue::Number(n, None)
+    }
+
+    fn boolean(b: bool) -> ferron_core::config::ServerConfigurationValue {
+        ferron_core::config::ServerConfigurationValue::Boolean(b, None)
+    }
+
+    fn validate(
+        config: &ServerConfigurationBlock,
+    ) -> Vec<ferron_core::config::validator::ConfigurationValidatorDiagnostic> {
+        use ferron_core::config::validator::{
+            ConfigurationValidator, ConfigurationValidatorContext,
+        };
+
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        validator::StatsdObservabilityConfigurationValidator
+            .validate_block(config, &mut ctx)
+            .unwrap();
+        ctx.diagnostics
+    }
+
+    #[test]
+    fn parse_uses_documented_defaults() {
+        let cfg = StatsdBackendConfig::parse_config(&block(vec![]));
+        assert_eq!(cfg.host, "127.0.0.1");
+        assert_eq!(cfg.port.get(), 8125);
+        assert_eq!(cfg.prefix, None);
+        std::assert_matches!(cfg.dialect, Dialect::Vanilla);
+    }
+
+    #[test]
+    fn parse_reads_explicit_values() {
+        let cfg = StatsdBackendConfig::parse_config(&block(vec![
+            (
+                "host",
+                entry(vec![string("statsd.internal.example.com")], None),
+            ),
+            ("port", entry(vec![number(9125)], None)),
+            ("prefix", entry(vec![string("web")], None)),
+            ("datadog", entry(vec![boolean(true)], None)),
+        ]));
+        assert_eq!(cfg.host, "statsd.internal.example.com");
+        assert_eq!(cfg.port.get(), 9125);
+        assert_eq!(cfg.prefix.as_deref(), Some("web"));
+        std::assert_matches!(
+            cfg.dialect,
+            Dialect::DogStatsd { baggage_promotions } if baggage_promotions.is_empty()
+        );
+    }
+
+    #[test]
+    fn parse_reads_baggage_promotions_in_dogstatsd_mode() {
+        let cfg = StatsdBackendConfig::parse_config(&block(vec![
+            ("datadog", entry(vec![boolean(true)], None)),
+            (
+                "baggage",
+                entry(
+                    vec![],
+                    Some(block(vec![
+                        (
+                            "key",
+                            entry(
+                                vec![string("tenant.id")],
+                                Some(block(vec![
+                                    ("attribute", entry(vec![string("tenant")], None)),
+                                    ("max_distinct", entry(vec![number(5)], None)),
+                                ])),
+                            ),
+                        ),
+                        (
+                            "key",
+                            entry(
+                                vec![string("user.role")],
+                                Some(block(vec![(
+                                    "max_distinct",
+                                    entry(vec![boolean(false)], None),
+                                )])),
+                            ),
+                        ),
+                    ])),
+                ),
+            ),
+        ]));
+        let baggage_promotions = match cfg.dialect {
+            Dialect::DogStatsd { baggage_promotions } => baggage_promotions,
+            Dialect::Vanilla => panic!("expected the DogStatsD dialect"),
+        };
+        let [tenant, role] = baggage_promotions.as_slice() else {
+            panic!("expected 2 promotions, got {baggage_promotions:?}");
+        };
+        assert_eq!(tenant.baggage_key, "tenant.id");
+        assert_eq!(tenant.attribute_name.as_deref(), Some("tenant"));
+        assert_eq!(tenant.signals, Some(SignalSet::METRICS));
+        assert_eq!(tenant.max_distinct, Some(5));
+        assert_eq!(role.baggage_key, "user.role");
+        assert_eq!(role.attribute_name, None);
+        assert_eq!(role.signals, Some(SignalSet::METRICS));
+        assert_eq!(role.max_distinct, None);
+    }
+
+    #[test]
+    fn validate_accepts_explicit_datadog_with_baggage() {
+        let diagnostics = validate(&block(vec![
+            ("host", entry(vec![string("127.0.0.1")], None)),
+            ("port", entry(vec![number(8125)], None)),
+            ("prefix", entry(vec![string("myapp")], None)),
+            ("datadog", entry(vec![boolean(true)], None)),
+            (
+                "baggage",
+                entry(
+                    vec![],
+                    Some(block(vec![(
+                        "key",
+                        entry(
+                            vec![string("tenant.id")],
+                            Some(block(vec![
+                                ("attribute", entry(vec![string("tenant.id")], None)),
+                                ("max_distinct", entry(vec![number(100)], None)),
+                            ])),
+                        ),
+                    )])),
+                ),
+            ),
+        ]));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn validate_rejects_port_out_of_range() {
+        for port in [0, 65536, -1] {
+            let diagnostics = validate(&block(vec![("port", entry(vec![number(port)], None))]));
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected 1 diagnostic for port {port}, got {diagnostics:?}");
+            };
+            std::assert_matches!(
+                diagnostic.kind,
+                ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+            );
+        }
+        for port in [1, 65535] {
+            let diagnostics = validate(&block(vec![("port", entry(vec![number(port)], None))]));
+            assert!(diagnostics.is_empty(), "port {port}: {diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_reserved_prefix_characters() {
+        for prefix in ["my:app", "my|app", "my#app", "my@app"] {
+            let diagnostics = validate(&block(vec![("prefix", entry(vec![string(prefix)], None))]));
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected 1 diagnostic for prefix {prefix}, got {diagnostics:?}");
+            };
+            std::assert_matches!(
+                diagnostic.kind,
+                ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+            );
+        }
+    }
+
+    #[test]
+    fn validate_warns_on_baggage_without_datadog() {
+        let diagnostics = validate(&block(vec![(
+            "baggage",
+            entry(
+                vec![],
+                Some(block(vec![("key", entry(vec![string("tenant.id")], None))])),
+            ),
+        )]));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected 1 diagnostic, got {diagnostics:?}");
+        };
+        std::assert_matches!(
+            diagnostic.kind,
+            ConfigurationValidatorDiagnosticKind::BestPracticeViolation
+        );
+    }
+
+    fn baggage_key_with(
+        children: Vec<(&str, ferron_core::config::ServerConfigurationDirectiveEntry)>,
+    ) -> ServerConfigurationBlock {
+        block(vec![
+            ("datadog", entry(vec![boolean(true)], None)),
+            (
+                "baggage",
+                entry(
+                    vec![],
+                    Some(block(vec![(
+                        "key",
+                        entry(vec![string("tenant.id")], Some(block(children))),
+                    )])),
+                ),
+            ),
+        ])
+    }
+
+    #[test]
+    fn validate_warns_on_max_distinct_false() {
+        let diagnostics = validate(&baggage_key_with(vec![(
+            "max_distinct",
+            entry(vec![boolean(false)], None),
+        )]));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected 1 diagnostic, got {diagnostics:?}");
+        };
+        std::assert_matches!(
+            diagnostic.kind,
+            ConfigurationValidatorDiagnosticKind::BestPracticeViolation
+        );
+    }
+
+    #[test]
+    fn validate_rejects_non_numeric_max_distinct() {
+        let diagnostics = validate(&baggage_key_with(vec![(
+            "max_distinct",
+            entry(vec![string("many")], None),
+        )]));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected 1 diagnostic, got {diagnostics:?}");
+        };
+        std::assert_matches!(
+            diagnostic.kind,
+            ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+        );
+    }
+
+    #[test]
+    fn validate_reports_unknown_directive_in_baggage_key() {
+        let diagnostics = validate(&baggage_key_with(vec![(
+            "unknown",
+            entry(vec![string("value")], None),
+        )]));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected 1 diagnostic, got {diagnostics:?}");
+        };
+        std::assert_matches!(
+            diagnostic.kind,
+            ConfigurationValidatorDiagnosticKind::UnknownDirective
+        );
+    }
+
+    #[test]
+    fn validate_rejects_baggage_key_without_name() {
+        let diagnostics = validate(&block(vec![
+            ("datadog", entry(vec![boolean(true)], None)),
+            (
+                "baggage",
+                entry(vec![], Some(block(vec![("key", entry(vec![], None))]))),
+            ),
+        ]));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected 1 diagnostic, got {diagnostics:?}");
+        };
+        std::assert_matches!(
+            diagnostic.kind,
+            ConfigurationValidatorDiagnosticKind::InvalidConfiguration
+        );
     }
 }
