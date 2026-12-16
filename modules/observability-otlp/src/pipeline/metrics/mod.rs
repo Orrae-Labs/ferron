@@ -818,7 +818,7 @@ impl MetricReader {
             tokio::time::timeout(self.export_timeout, self.exporter.export_metrics(&request)).await;
         match result {
             Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
-            Ok(ExportResult::Failure { .. }) | Err(_) => {
+            Ok(ExportResult::Failure(_)) | Err(_) => {
                 // The store is cumulative: the collected points are retained
                 // and re-exported on the next read interval, so nothing is
                 // dropped here.

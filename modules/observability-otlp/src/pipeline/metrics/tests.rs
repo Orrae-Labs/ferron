@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use super::histogram::EXPO_MAX_SCALE;
 use super::*;
+use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
 
 fn event(name: &'static str, ty: MetricType, value: MetricValue) -> MetricEvent {
     MetricEvent {
@@ -47,11 +48,10 @@ impl MetricExporter for MockExporter {
         Box::pin(async move {
             self.requests.lock().await.push(request.clone());
             if self.fail.load(Ordering::Relaxed) {
-                ExportResult::Failure {
-                    retryable: true,
+                ExportResult::Failure(ExportFailure::Retryable {
                     retry_after: None,
-                    message: "mock failure".to_string(),
-                }
+                    reason: FailureReason::Transport(TransportFailure::Timeout),
+                })
             } else {
                 ExportResult::Success
             }

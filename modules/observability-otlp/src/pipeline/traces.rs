@@ -185,7 +185,7 @@ impl BatchTraceExporter {
         .await;
         match result {
             Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
-            Ok(ExportResult::Failure { .. }) | Err(_) => {
+            Ok(ExportResult::Failure(_)) | Err(_) => {
                 self.buffer.record_dropped(count);
             }
         }
@@ -266,6 +266,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
     use tokio::sync::Mutex;
     #[inline]
     fn test_config() -> BatchConfig {
@@ -339,11 +340,10 @@ mod tests {
                     let _gate_sender_dropped = released.await;
                 }
                 if self.fail.load(Ordering::Relaxed) {
-                    ExportResult::Failure {
-                        retryable: true,
+                    ExportResult::Failure(ExportFailure::Retryable {
                         retry_after: None,
-                        message: "mock failure".to_string(),
-                    }
+                        reason: FailureReason::Transport(TransportFailure::Timeout),
+                    })
                 } else {
                     ExportResult::Success
                 }

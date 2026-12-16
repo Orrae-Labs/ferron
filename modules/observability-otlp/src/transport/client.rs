@@ -44,14 +44,68 @@ pub(crate) enum ExportResult {
     /// The receiver accepted the request partially and rejected some items.
     /// Per the OTLP specification, partial success is never retried.
     PartialSuccess { rejected: u64, message: String },
-    /// The request failed. `retryable` is `true` when the failure may succeed
-    /// on a later attempt (the export loop already exhausted its retries).
-    /// `retry_after` carries a server-provided retry hint, if any.
-    Failure {
-        retryable: bool,
+    /// The request failed (the export loop already exhausted its retries).
+    Failure(ExportFailure),
+}
+
+/// A failed OTLP export, split by whether a later attempt may succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ExportFailure {
+    /// A later attempt cannot succeed; the export is not retried.
+    Permanent(FailureReason),
+    /// A later attempt may succeed. `retry_after` is a server-provided retry
+    /// hint (`Retry-After` for HTTP, `RetryInfo.retry_delay` for gRPC).
+    Retryable {
         retry_after: Option<Duration>,
-        message: String,
+        reason: FailureReason,
     },
+}
+
+/// Why an OTLP export failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum FailureReason {
+    /// No transport is configured for the signal.
+    NotConfigured { signal: &'static str },
+    /// The request could not be encoded.
+    Encode { detail: String },
+    /// The HTTP request could not be built.
+    InvalidRequest { detail: String },
+    /// No response arrived, or its body could not be read.
+    Transport(TransportFailure),
+    /// The response body exceeded `MAX_RESPONSE_SIZE`.
+    ResponseTooLarge,
+    /// The receiver answered with an HTTP status other than 200.
+    HttpStatus {
+        status: http::StatusCode,
+        body_excerpt: String,
+    },
+    /// The HTTP 200 response body could not be decoded.
+    ResponseDecode { detail: String },
+    /// The receiver answered with a gRPC error status.
+    Grpc { code: tonic::Code, message: String },
+}
+
+/// Why no usable response arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum TransportFailure {
+    /// No response arrived within the client timeout.
+    Timeout,
+    /// The request failed before a response arrived (connect, TLS, protocol).
+    Request { detail: String },
+    /// The response body could not be read.
+    ResponseBody { detail: String },
 }
 
 /// Classification of a successful OTLP export response, shared by the HTTP
@@ -144,14 +198,8 @@ where
         match &result {
             ExportResult::Success
             | ExportResult::PartialSuccess { .. }
-            | ExportResult::Failure {
-                retryable: false, ..
-            } => return result,
-            ExportResult::Failure {
-                retryable: true,
-                retry_after,
-                ..
-            } => {
+            | ExportResult::Failure(ExportFailure::Permanent(_)) => return result,
+            ExportResult::Failure(ExportFailure::Retryable { retry_after, .. }) => {
                 if attempt_number >= config.max_attempts {
                     return result;
                 }
@@ -271,11 +319,9 @@ async fn export_signal<S: Signal>(
     match transport {
         Some(SignalTransport::Grpc(t)) => t.export(request, retry).await,
         Some(SignalTransport::Http(t)) => t.export(request, retry).await,
-        None => ExportResult::Failure {
-            retryable: false,
-            retry_after: None,
-            message: format!("OTLP {} signal is not configured", S::NAME),
-        },
+        None => ExportResult::Failure(ExportFailure::Permanent(FailureReason::NotConfigured {
+            signal: S::NAME,
+        })),
     }
 }
 

@@ -8,8 +8,8 @@ use http_body_util::Full;
 use prost::Message;
 
 use super::client::{
-    ExportResponse, ExportResult, MAX_RESPONSE_SIZE, RequestCompression, RetryConfig,
-    retry_with_backoff,
+    ExportFailure, ExportResponse, ExportResult, FailureReason, MAX_RESPONSE_SIZE,
+    RequestCompression, RetryConfig, TransportFailure, retry_with_backoff,
 };
 use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
@@ -131,11 +131,9 @@ impl<S: Signal> HttpSignal<S> {
         let body = match self.encode(request) {
             Ok(body) => body,
             Err(error) => {
-                return ExportResult::Failure {
-                    retryable: false,
-                    retry_after: None,
-                    message: format!("could not encode OTLP request: {error}"),
-                };
+                return ExportResult::Failure(ExportFailure::Permanent(FailureReason::Encode {
+                    detail: error.to_string(),
+                }));
             }
         };
         retry_with_backoff(retry, || self.single_attempt(&body)).await
@@ -166,11 +164,11 @@ impl<S: Signal> HttpSignal<S> {
         {
             Ok(request) => request,
             Err(err) => {
-                return ExportResult::Failure {
-                    retryable: false,
-                    retry_after: None,
-                    message: err.to_string(),
-                };
+                return ExportResult::Failure(ExportFailure::Permanent(
+                    FailureReason::InvalidRequest {
+                        detail: err.to_string(),
+                    },
+                ));
             }
         };
         match self.compression {
@@ -191,18 +189,26 @@ impl<S: Signal> HttpSignal<S> {
         let response = match self.client.send(request, MAX_RESPONSE_SIZE).await {
             Ok(response) => response,
             Err(err) => {
-                return ExportResult::Failure {
-                    retryable: match err {
-                        ClientError::TooLargeResponse => false,
-                        // FIXME: a TLS certificate verification failure is a
-                        // `Request` error and is retried like a refused connection.
-                        ClientError::Timeout | ClientError::Request(_) | ClientError::Body(_) => {
-                            true
-                        }
+                let transport = match err {
+                    ClientError::TooLargeResponse => {
+                        return ExportResult::Failure(ExportFailure::Permanent(
+                            FailureReason::ResponseTooLarge,
+                        ));
+                    }
+                    ClientError::Timeout => TransportFailure::Timeout,
+                    // FIXME: a TLS certificate verification failure is a
+                    // `Request` error and is retried like a refused connection.
+                    ClientError::Request(error) => TransportFailure::Request {
+                        detail: error.to_string(),
                     },
-                    retry_after: None,
-                    message: err.to_string(),
+                    ClientError::Body(error) => TransportFailure::ResponseBody {
+                        detail: error.to_string(),
+                    },
                 };
+                return ExportResult::Failure(ExportFailure::Retryable {
+                    retry_after: None,
+                    reason: FailureReason::Transport(transport),
+                });
             }
         };
 
@@ -211,24 +217,22 @@ impl<S: Signal> HttpSignal<S> {
             return self.parse_success_response(&response);
         }
 
-        let retryable = RETRYABLE_STATUSES.contains(&status);
-        let retry_after = parse_retry_after(response.headers());
-        let message = if retryable {
-            format!("OTLP receiver returned HTTP {status}")
-        } else {
-            format!(
-                "OTLP receiver returned HTTP {status}: {}",
-                String::from_utf8_lossy(response.body())
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
-            )
+        let reason = FailureReason::HttpStatus {
+            status,
+            body_excerpt: String::from_utf8_lossy(response.body())
+                .chars()
+                .take(200)
+                .collect(),
         };
-        ExportResult::Failure {
-            retryable,
-            retry_after,
-            message,
-        }
+        let failure = if RETRYABLE_STATUSES.contains(&status) {
+            ExportFailure::Retryable {
+                retry_after: parse_retry_after(response.headers()),
+                reason,
+            }
+        } else {
+            ExportFailure::Permanent(reason)
+        };
+        ExportResult::Failure(failure)
     }
 
     /// Decode the response body (protobuf or JSON) and report partial success.
@@ -237,11 +241,11 @@ impl<S: Signal> HttpSignal<S> {
         let decoded: Result<S::Response, String> = self.encoding.decode(response.body());
         match decoded {
             Ok(parsed) => parsed.into_export_result(),
-            Err(err) => ExportResult::Failure {
-                retryable: false,
-                retry_after: None,
-                message: format!("could not parse OTLP response body: {err}"),
-            },
+            Err(detail) => {
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseDecode {
+                    detail,
+                }))
+            }
         }
     }
 }
@@ -544,11 +548,7 @@ mod tests {
 
         assert!(matches!(
             result,
-            ExportResult::Failure {
-                retryable: false,
-                message,
-                ..
-            } if message.contains("Invalid variant 80")
+            ExportResult::Failure(ExportFailure::Permanent(FailureReason::Encode { .. }))
         ));
     }
 
@@ -675,11 +675,10 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                ExportResult::Failure {
-                    retryable: false,
-                    message,
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::HttpStatus {
+                    status: StatusCode::BAD_REQUEST,
                     ..
-                } if message.contains("400")
+                }))
             ),
             "unexpected result: {result:?}"
         );
@@ -711,11 +710,7 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                ExportResult::Failure {
-                    retryable: false,
-                    message,
-                    ..
-                } if message.contains("size cap")
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge))
             ),
             "unexpected result: {result:?}"
         );

@@ -5,7 +5,8 @@ use prost::Message;
 use tonic::metadata::MetadataValue;
 
 use super::client::{
-    ExportResponse, ExportResult, RequestCompression, RetryConfig, retry_with_backoff,
+    ExportFailure, ExportResponse, ExportResult, FailureReason, RequestCompression, RetryConfig,
+    retry_with_backoff,
 };
 use super::http_client::build_tonic_channel;
 use super::signal::Signal;
@@ -80,17 +81,30 @@ impl<S: Signal> GrpcSignal<S> {
 /// `retry_delay` is surfaced as the retry hint.
 #[inline]
 fn failure_from_status(status: &tonic::Status) -> ExportResult {
-    let (retryable, retry_after) = match status.code() {
+    let reason = FailureReason::Grpc {
+        code: status.code(),
+        message: status.message().to_string(),
+    };
+    let failure = match status.code() {
         tonic::Code::Cancelled
         | tonic::Code::DeadlineExceeded
         | tonic::Code::Aborted
         | tonic::Code::OutOfRange
         | tonic::Code::Unavailable
-        | tonic::Code::DataLoss => (true, None),
+        | tonic::Code::DataLoss => ExportFailure::Retryable {
+            retry_after: None,
+            reason,
+        },
         tonic::Code::ResourceExhausted => match decode_retry_info(status.details()) {
-            RetryInfoDetail::Absent => (false, None),
-            RetryInfoDetail::NoDelay => (true, None),
-            RetryInfoDetail::Delay(delay) => (true, Some(delay)),
+            RetryInfoDetail::Absent => ExportFailure::Permanent(reason),
+            RetryInfoDetail::NoDelay => ExportFailure::Retryable {
+                retry_after: None,
+                reason,
+            },
+            RetryInfoDetail::Delay(delay) => ExportFailure::Retryable {
+                retry_after: Some(delay),
+                reason,
+            },
         },
         tonic::Code::Ok
         | tonic::Code::Unknown
@@ -101,13 +115,9 @@ fn failure_from_status(status: &tonic::Status) -> ExportResult {
         | tonic::Code::FailedPrecondition
         | tonic::Code::Unimplemented
         | tonic::Code::Internal
-        | tonic::Code::Unauthenticated => (false, None),
+        | tonic::Code::Unauthenticated => ExportFailure::Permanent(reason),
     };
-    ExportResult::Failure {
-        retryable,
-        retry_after,
-        message: status.to_string(),
-    }
+    ExportResult::Failure(failure)
 }
 
 /// What a status' `google.rpc.RetryInfo` detail says about retrying.
@@ -452,10 +462,10 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                ExportResult::Failure {
-                    retryable: false,
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
+                    code: tonic::Code::ResourceExhausted,
                     ..
-                }
+                }))
             ),
             "unexpected result: {result:?}"
         );
@@ -472,10 +482,10 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                ExportResult::Failure {
-                    retryable: false,
+                ExportResult::Failure(ExportFailure::Permanent(FailureReason::Grpc {
+                    code: tonic::Code::InvalidArgument,
                     ..
-                }
+                }))
             ),
             "unexpected result: {result:?}"
         );
