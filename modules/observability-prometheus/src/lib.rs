@@ -42,7 +42,6 @@ const DEFAULT_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-/// A dynamic label set for metrics with arbitrary key-value attributes.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct DynamicLabels(Vec<(String, String)>);
 
@@ -63,7 +62,6 @@ impl EncodeLabelSet for DynamicLabels {
     }
 }
 
-/// Shared configuration for a Prometheus backend instance
 struct PrometheusBackendConfig {
     listen: SocketAddr,
     format: String,
@@ -72,7 +70,6 @@ struct PrometheusBackendConfig {
     baggage_promotions: Vec<BaggageKeyPromotion>,
 }
 
-/// The Prometheus event sink that emits events to a Prometheus collector
 struct PrometheusEventSink {
     inner: async_channel::Sender<ConfiguredEvent>,
     log_config: Arc<ServerConfigurationBlock>,
@@ -107,7 +104,6 @@ impl EventSink for PrometheusEventSink {
     }
 }
 
-/// Parse the Prometheus backend configuration from a `ServerConfigurationBlock`
 fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBackendConfig {
     let listen = config
         .get_value("endpoint_listen")
@@ -142,7 +138,6 @@ fn parse_prometheus_config(config: &ServerConfigurationBlock) -> PrometheusBacke
     }
 }
 
-/// Parse the `baggage` directive from the Prometheus config block.
 fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKeyPromotion> {
     let Some(baggage_entries) = config.directives.get("baggage") else {
         return Vec::new();
@@ -177,8 +172,7 @@ fn parse_baggage_promotions(config: &ServerConfigurationBlock) -> Vec<BaggageKey
                     Some(v.as_number().unwrap_or(100))
                 }
             })
-            // A negative limit used to wrap to a huge value, so it saturates to
-            // `usize::MAX` (no practical limit) as before.
+            // A negative limit saturates to `usize::MAX` (no practical limit).
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
         promotions.push(BaggageKeyPromotion {
@@ -258,7 +252,6 @@ impl Module for PrometheusObservabilityModule {
     }
 }
 
-/// Cached Prometheus providers for a given config
 struct PrometheusProviderCache {
     registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
     metrics_cache: MetricCache,
@@ -301,7 +294,6 @@ fn init_provider(
     let baggage_promotions = config.baggage_promotions.clone();
     let native_histograms = config.native_histograms;
 
-    // Register self-referential scrape metrics
     let scrape_duration = Histogram::new(histogram::exponential_buckets(0.001, 2.0, 14));
     registry.register(
         "ferron_prometheus_scrape_duration_seconds",
@@ -413,19 +405,13 @@ fn exemplar_labels(event: &MetricEvent) -> Option<Vec<(String, String)>> {
 /// How one metric event changes its Prometheus metric.
 #[derive(Clone, Copy)]
 enum MetricUpdate {
-    /// Add to a counter.
     CounterInc(u64),
-    /// Add a signed delta to a gauge (up-down counters).
     GaugeInc(i64),
-    /// Replace a gauge's value.
     GaugeSet(i64),
-    /// Record one histogram observation.
     Observe(f64),
 }
 
 impl MetricUpdate {
-    /// Map a metric type and value to the update it causes.
-    ///
     /// Returns `None` for combinations the exporter does not record: a negative
     /// float counter increment, and value kinds a metric type does not accept.
     fn plan(ty: &MetricType, value: MetricValue) -> Option<Self> {
@@ -563,7 +549,6 @@ fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -
     }
 }
 
-/// Register a newly created metric under the event's name and description.
 fn register_cached_metric(
     registry: &mut prometheus_client::registry::Registry,
     event: &MetricEvent,
@@ -896,7 +881,7 @@ mod tests {
             ),
         ])
         .await;
-        // 3.7 truncates toward zero, as the `as` cast it replaces did.
+        // A float increment is truncated toward zero, so 3.7 adds 3.
         assert!(text.contains("req_count_total 5"), "{text}");
     }
 

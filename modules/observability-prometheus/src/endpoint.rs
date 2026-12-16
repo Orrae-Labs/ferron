@@ -32,14 +32,12 @@ pub(crate) struct EndpointState {
     pub(crate) scrape_errors: Counter,
 }
 
-/// Build a response with a static plain body and no extra headers.
 fn plain_response(status: http::StatusCode, body: &'static [u8]) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from_static(body)));
     *response.status_mut() = status;
     response
 }
 
-/// A middleware that enforces Bearer token authentication for the metrics endpoint.
 fn reject_unauthorized(
     request: &Request<Incoming>,
     auth_token: Option<&str>,

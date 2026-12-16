@@ -16,7 +16,6 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
         config: &ferron_core::config::ServerConfigurationBlock,
         validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
-        // Prometheus endpoint configuration
         validate_directive!(config, validator_ctx.used_directives, endpoint_listen, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_format, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_auth_token, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -28,7 +27,6 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.is_empty());
 
-        // Check if Prometheus endpoint seems to be publicly exposed and emit a warning if so
         if let Some(endpoint_listen) = endpoint_listen_value.and_then(|value| value.as_str()) {
             let Ok(addr) = endpoint_listen.parse::<std::net::SocketAddr>() else {
                 return Ok(());
@@ -55,14 +53,12 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
     }
 }
 
-/// Validate the contents of a `baggage { ... }` block.
 fn validate_baggage_block(
     block: &ferron_core::config::ServerConfigurationBlock,
     validator_ctx: &mut ferron_core::config::validator::ConfigurationValidatorContext,
 ) -> Result<(), ferron_core::config::validator::ConfigurationValidationError> {
     if let Some(key_entries) = block.directives.get("key") {
         for key_entry in key_entries {
-            // Each `key` must have exactly 1 string argument (the baggage key name)
             let [key_arg] = key_entry.args.as_slice() else {
                 validator_ctx.diagnostics.push(validator_ctx.create_diagnostic(
                     ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
