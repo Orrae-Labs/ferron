@@ -193,7 +193,7 @@ pub fn validate_scoped_block(
                 .directives
                 .iter()
                 .filter(|d| !local_ctx.used_directives.contains(d.0))
-                .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone())))
+                .flat_map(|d| d.1.iter().map(|s| (d.0.as_str(), s.span.clone())))
             {
                 ctx.diagnostics.push(local_ctx.create_diagnostic(
                     ConfigurationValidatorDiagnosticKind::UnknownDirective,

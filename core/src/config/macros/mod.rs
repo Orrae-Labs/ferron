@@ -246,7 +246,7 @@ macro_rules! check_unused_subdirectives {
         for (directive_name, span) in $block.directives
             .iter()
             .filter(|d| !$used.contains(d.0))
-            .flat_map(|d| d.1.iter().map(|s| (d.0.clone(), s.span.clone()))) {
+            .flat_map(|d| d.1.iter().map(|s| (d.0.as_str(), s.span.clone()))) {
             $diagnostics.push(
                 $crate::config::validator::ConfigurationValidatorDiagnostic {
                     kind: $crate::config::validator::ConfigurationValidatorDiagnosticKind::UnknownDirective,
