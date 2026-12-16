@@ -407,12 +407,10 @@ fn validate_unix_directives(
                             ServerConfigurationValue::String(s, _) => {
                                 // Octal string like "0660" or "0o660" or decimal octal digits
                                 let trimmed = s.trim();
-                                let octal_str =
-                                    if trimmed.starts_with("0o") || trimmed.starts_with("0O") {
-                                        &trimmed[2..]
-                                    } else {
-                                        trimmed
-                                    };
+                                let octal_str = trimmed
+                                    .strip_prefix("0o")
+                                    .or_else(|| trimmed.strip_prefix("0O"))
+                                    .unwrap_or(trimmed);
                                 !octal_str.is_empty()
                                     && octal_str.chars().all(|c| c.is_ascii_digit() && c <= '7')
                                     && u32::from_str_radix(octal_str, 8).is_ok_and(|v| v <= 0o777)
