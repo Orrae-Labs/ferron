@@ -228,7 +228,6 @@ impl Stage<HttpFileContext> for StaticFileStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpFileContext) -> Result<StageOutcome, PipelineError> {
-        // Skip if root is not configured
         if ctx.http.configuration.get_value("root", false).is_none() {
             return Ok(StageOutcome::Continue);
         }
@@ -245,7 +244,6 @@ impl Stage<HttpFileContext> for StaticFileStage {
             .metadata()
             .map_err(|e| PipelineError::custom(format!("failed to get file metadata: {e}")))?;
 
-        // How can static file serving serve FIFOs or sockets?
         if ctx.path_info.is_some() || !metadata.is_file() {
             ctx.http.req = Some(request);
             ctx.file = Some(file);

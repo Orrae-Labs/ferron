@@ -1,7 +1,6 @@
 //! HTTP static file serving module for Ferron.
 //!
 //! Provides pipeline stages for:
-//! - `DirectoryIndexStage`: resolves index files (index.html, etc.) in directories
 //! - `DirectoryListingStage`: generates HTML directory listings when enabled
 //! - `StaticFileStage`: serves files with MIME types, `ETags`, range requests, and compression
 //! - `ErrorPageStage`: serves static HTML files for HTTP error responses
@@ -26,7 +25,7 @@ pub use validator::HttpStaticConfigurationValidator;
 ///
 /// Registers:
 /// - Global configuration validator for static file directives
-/// - Pipeline stages: `DirectoryIndexStage`, `DirectoryListingStage`, `StaticFileStage`, `ErrorPageStage`
+/// - Pipeline stages: `DirectoryListingStage`, `StaticFileStage`, `ErrorPageStage`
 ///
 /// Note: This loader does not register any `Module` instances. All functionality
 /// is provided through pipeline stages.
@@ -68,7 +67,6 @@ impl ModuleLoader for StaticFileModuleLoader {
     }
 }
 
-/// Registers the on-the-fly and precompressed compression directives.
 fn register_compression_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     registry
         .register(
@@ -106,7 +104,6 @@ fn register_compression_directives(registry: &mut ferron_core::directives::Direc
         );
 }
 
-/// Registers the directives that shape file and directory listing responses.
 fn register_response_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     registry
         .register(
@@ -155,7 +152,6 @@ fn register_response_directives(registry: &mut ferron_core::directives::Directiv
         );
 }
 
-/// Registers the custom error page directives.
 fn register_error_page_directives(registry: &mut ferron_core::directives::DirectiveRegistry) {
     registry
         .register(

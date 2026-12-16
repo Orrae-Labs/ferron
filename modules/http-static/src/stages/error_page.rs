@@ -44,7 +44,6 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpErrorContext) -> Result<StageOutcome, PipelineError> {
-        // Skip if a response has already been set
         if ctx.res.is_some() {
             return Ok(StageOutcome::Continue);
         }
@@ -52,14 +51,11 @@ impl Stage<HttpErrorContext> for ErrorPageStage {
         let error_code = ctx.error_code;
         let config = &ctx.configuration;
 
-        // Check if placeholder substitution is enabled
         let placeholders_enabled = config.get_flag("error_page_placeholders", true);
 
-        // Collect all error_page entries across layers
         let entries = config.get_entries("error_page", true);
 
         for entry in entries {
-            // Need at least 2 args: one or more status codes + file path
             let Some((path_arg, code_args)) = entry.args.split_last() else {
                 continue;
             };

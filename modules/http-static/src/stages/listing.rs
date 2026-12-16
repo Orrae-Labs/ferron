@@ -261,7 +261,6 @@ fn emit_listing_response_metric(ctx: &HttpFileContext, status_code: u16, outcome
     }));
 }
 
-/// File type emoji icon based on extension
 fn file_icon(ext: Option<&str>, is_dir: bool) -> &'static str {
     if is_dir {
         return "📁";
@@ -294,7 +293,6 @@ fn file_icon(ext: Option<&str>, is_dir: bool) -> &'static str {
     }
 }
 
-/// Generate an HTML directory listing
 fn generate_directory_listing(
     entries: Vec<DirectoryListingEntry>,
     request_path: &str,
