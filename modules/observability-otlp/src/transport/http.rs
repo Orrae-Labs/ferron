@@ -269,7 +269,7 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use bytes::Bytes;
     use prost::Message;
@@ -617,15 +617,22 @@ mod tests {
         )
         .unwrap();
 
-        let started = Instant::now();
-        let result = signal.export(&sample_trace_request(), &test_retry()).await;
+        // The backoff alone would wait at least 15 s (30 s with jitter in
+        // [0.5, 1.5)), so finishing within 5 s shows the zero hint replaced it.
+        let slow_backoff = RetryConfig {
+            max_attempts: 2,
+            initial_backoff: Duration::from_secs(30),
+            max_backoff: Duration::from_secs(30),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            signal.export(&sample_trace_request(), &slow_backoff),
+        )
+        .await
+        .expect("a zero Retry-After must not delay the retry");
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(requests.load(Ordering::SeqCst), 2);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a zero Retry-After must not delay the retry"
-        );
     }
 
     #[test]

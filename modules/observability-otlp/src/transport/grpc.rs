@@ -199,7 +199,7 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use tokio::sync::Mutex;
     use tokio_stream::wrappers::TcpListenerStream;
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(state.call_count.load(Ordering::SeqCst), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn grpc_resource_exhausted_with_retry_info_respects_delay() {
         let state = Arc::new(FakeState::default());
         let (signal, _addr) = new_test_signal(
@@ -441,13 +441,13 @@ mod tests {
         )
         .await;
 
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         let result = signal.export(&sample_trace_request(), &test_retry()).await;
 
         assert_eq!(result, ExportResult::Success);
         assert_eq!(state.call_count.load(Ordering::SeqCst), 2);
         assert!(
-            started.elapsed() >= Duration::from_millis(90),
+            started.elapsed() >= Duration::from_millis(100),
             "retry happened before RetryInfo delay elapsed"
         );
     }
