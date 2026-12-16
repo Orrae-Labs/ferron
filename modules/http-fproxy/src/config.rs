@@ -1,34 +1,30 @@
 //! Configuration parsing for the forward proxy module.
 
 use std::error::Error;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
+use ferron_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
 use ipnet::IpNet;
 
 /// Default denied IP ranges: current network, loopback, RFC 1918, link-local, shared,
 /// documentation, IPv6 ULA, and cloud metadata.
-fn default_denied_ips() -> Vec<IpNet> {
-    [
-        "0.0.0.0/8",
-        "::/128",
-        "127.0.0.0/8",
-        "::1/128",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
-        "100.64.0.0/10",
-        "192.0.2.0/24",
-        "198.51.100.0/24",
-        "203.0.113.0/24",
-        "fd00::/8",
-        "169.254.169.254/32",
-    ]
-    .iter()
-    .filter_map(|s| s.parse().ok())
-    .collect()
-}
+const DEFAULT_DENIED_IPS: [IpNet; 14] = [
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 128),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::LOCALHOST), 128),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 0, 0)), 16),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 0)), 10),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 0)), 24),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 0)), 24),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 0)), 24),
+    IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0)), 8),
+    IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), 32),
+];
 
 fn default_allowed_ports() -> Vec<u16> {
     vec![80, 443]
@@ -75,7 +71,7 @@ impl Default for ForwardProxyConfig {
         Self {
             allow_domains: Vec::new(),
             allow_ports: Vec::new(),
-            deny_ips: default_denied_ips(),
+            deny_ips: DEFAULT_DENIED_IPS.to_vec(),
             connect_method: true,
             http_version: 11,
         }
@@ -103,103 +99,96 @@ pub(crate) fn parse_forward_proxy_config(
         return Ok(None);
     }
 
-    let mut cfg = ForwardProxyConfig::default();
+    // FIXME: without a block, `allow_ports` is empty instead of the documented 80 and 443. Every
+    // request is still denied because `allow_domains` is empty too, but the log reports a port
+    // denial instead of a domain denial.
+    let Some(block) = &entry.children else {
+        return Ok(Some(ForwardProxyConfig::default()));
+    };
+    parse_forward_proxy_block(block).map(Some)
+}
 
-    if let Some(block) = &entry.children {
-        parse_forward_proxy_block(block, &mut cfg)?;
-    }
+fn directive_args<'a>(
+    block: &'a ServerConfigurationBlock,
+    name: &str,
+) -> impl Iterator<Item = &'a ServerConfigurationValue> + use<'a> {
+    block
+        .directives
+        .get(name)
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| &entry.args)
+}
 
-    Ok(Some(cfg))
+fn first_directive_arg<'a>(
+    block: &'a ServerConfigurationBlock,
+    name: &str,
+) -> Option<&'a ServerConfigurationValue> {
+    block
+        .directives
+        .get(name)
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.args.first())
+}
+
+fn parse_deny_ip(value: &str) -> Option<IpNet> {
+    IpNet::from_str(value).ok().or_else(|| {
+        IpAddr::from_str(value)
+            .ok()
+            .map(|ip| IpNet::from(ip.to_canonical()))
+    })
 }
 
 fn parse_forward_proxy_block(
-    block: &ferron_core::config::ServerConfigurationBlock,
-    cfg: &mut ForwardProxyConfig,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let mut has_allow_ports = false;
-    let mut has_deny_ips = false;
-
-    for (name, entries) in block.directives.iter() {
-        match name.as_str() {
-            "allow_domains" => {
-                for entry in entries {
-                    for arg in &entry.args {
-                        if let Some(pattern) = arg.as_str() {
-                            let domain = Domain {
-                                name: pattern.strip_prefix("*").unwrap_or(pattern).to_string(),
-                                wildcard: pattern == "*" || pattern.starts_with("*."),
-                            };
-                            cfg.allow_domains.push(domain);
-                        }
-                    }
-                }
-            }
-            "allow_ports" => {
-                has_allow_ports = true;
-                for entry in entries {
-                    for arg in &entry.args {
-                        if let Some(port) = arg.as_number() {
-                            // Port 0 and values outside `u16` are skipped.
-                            if let Ok(port @ 1..) = u16::try_from(port) {
-                                cfg.allow_ports.push(port);
-                            }
-                        }
-                    }
-                }
-            }
-            "deny_ips" => {
-                if !has_deny_ips {
-                    cfg.deny_ips.clear();
-                    has_deny_ips = true;
-                }
-                for entry in entries {
-                    for arg in &entry.args {
-                        if let Some(cidr) = arg.as_str() {
-                            if let Ok(net) = IpNet::from_str(cidr) {
-                                cfg.deny_ips.push(net);
-                            } else if let Ok(ip) = IpAddr::from_str(cidr) {
-                                cfg.deny_ips.push(IpNet::from(ip.to_canonical()));
-                            }
-                        }
-                    }
-                }
-            }
-            "connect_method" => {
-                if let Some(connect_method) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(ferron_core::config::ServerConfigurationValue::as_boolean)
-                {
-                    cfg.connect_method = connect_method;
-                }
-            }
-            "http_version" => {
-                if let Some(http_version) = entries
-                    .first()
-                    .and_then(|e| e.args.first())
-                    .and_then(|v| v.as_str())
-                {
-                    cfg.http_version = match http_version {
-                        "1.0" => 10,
-                        "1.1" => 11,
-                        _ => {
-                            return Err(format!(
-                                "Invalid `http_version`: {http_version}. Expected 1.0 or 1.1"
-                            )
-                            .into());
-                        }
-                    };
-                }
-            }
-            _ => {}
+    block: &ServerConfigurationBlock,
+) -> Result<ForwardProxyConfig, Box<dyn Error + Send + Sync>> {
+    let http_version = match first_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
+        None | Some("1.1") => 11,
+        Some("1.0") => 10,
+        Some(http_version) => {
+            return Err(
+                format!("Invalid `http_version`: {http_version}. Expected 1.0 or 1.1").into(),
+            );
         }
-    }
+    };
 
-    if !has_allow_ports {
-        cfg.allow_ports = default_allowed_ports();
-    }
+    let allow_domains = directive_args(block, "allow_domains")
+        .filter_map(ServerConfigurationValue::as_str)
+        .map(|pattern| Domain {
+            name: pattern.strip_prefix("*").unwrap_or(pattern).to_string(),
+            wildcard: pattern == "*" || pattern.starts_with("*."),
+        })
+        .collect();
 
-    Ok(())
+    let allow_ports = if block.directives.contains_key("allow_ports") {
+        directive_args(block, "allow_ports")
+            .filter_map(ServerConfigurationValue::as_number)
+            .filter_map(|port| u16::try_from(port).ok().filter(|&port| port != 0))
+            .collect()
+    } else {
+        default_allowed_ports()
+    };
+
+    let deny_ips = if block.directives.contains_key("deny_ips") {
+        directive_args(block, "deny_ips")
+            .filter_map(ServerConfigurationValue::as_str)
+            .filter_map(parse_deny_ip)
+            .collect()
+    } else {
+        DEFAULT_DENIED_IPS.to_vec()
+    };
+
+    let connect_method = first_directive_arg(block, "connect_method")
+        .and_then(ServerConfigurationValue::as_boolean)
+        .unwrap_or(true);
+
+    Ok(ForwardProxyConfig {
+        allow_domains,
+        allow_ports,
+        deny_ips,
+        connect_method,
+        http_version,
+    })
 }
 
 #[inline]
@@ -268,8 +257,34 @@ mod tests {
     }
 
     #[test]
+    fn default_denied_ips_match_documented_ranges() {
+        // Requirement: the default deny list is the table in
+        // docs/configuration/proxy/forward-proxy.md, in that order.
+        let documented: Vec<IpNet> = [
+            "0.0.0.0/8",
+            "::/128",
+            "127.0.0.0/8",
+            "::1/128",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "169.254.0.0/16",
+            "100.64.0.0/10",
+            "192.0.2.0/24",
+            "198.51.100.0/24",
+            "203.0.113.0/24",
+            "fd00::/8",
+            "169.254.169.254/32",
+        ]
+        .iter()
+        .map(|range| range.parse().unwrap())
+        .collect();
+        assert_eq!(DEFAULT_DENIED_IPS.to_vec(), documented);
+    }
+
+    #[test]
     fn test_ip_denied() {
-        let denied = default_denied_ips();
+        let denied = DEFAULT_DENIED_IPS;
         let localhost: IpAddr = "127.0.0.1".parse().unwrap();
         assert!(ip_denied(&denied, localhost));
         let private: IpAddr = "192.168.0.1".parse().unwrap();

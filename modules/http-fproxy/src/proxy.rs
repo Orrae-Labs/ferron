@@ -215,12 +215,9 @@ async fn handle_connect(
         trace_context,
     }));
 
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-        .unwrap_or_default();
-
-    ctx.res = Some(ferron_http::HttpResponse::Custom(response));
+    ctx.res = Some(ferron_http::HttpResponse::Custom(empty_response(
+        StatusCode::OK,
+    )));
     emit_forward_proxy_metric(ctx, "connect", "tunnel_established", 200, None);
     ForwardProxyResult::Handled
 }
@@ -622,7 +619,7 @@ async fn http_proxy_forward(
                 },
             };
             emit_error_log(ctx, &err);
-            return error_response(StatusCode::BAD_GATEWAY);
+            return empty_response(StatusCode::BAD_GATEWAY);
         }
     };
 
@@ -644,16 +641,15 @@ async fn http_proxy_forward(
                 },
             };
             emit_error_log(ctx, &err);
-            error_response(StatusCode::BAD_GATEWAY)
+            empty_response(StatusCode::BAD_GATEWAY)
         }
     }
 }
 
-fn error_response(status: StatusCode) -> Response<HttpBody> {
-    Response::builder()
-        .status(status)
-        .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
-        .unwrap_or_default()
+fn empty_response(status: StatusCode) -> Response<HttpBody> {
+    let mut response = Response::new(Empty::new().map_err(|e| match e {}).boxed_unsync());
+    *response.status_mut() = status;
+    response
 }
 
 // FIXME: a port that does not parse as `u16` (for example `host:99999`) falls back to
