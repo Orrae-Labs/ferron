@@ -6,7 +6,7 @@
 //! - ACL-based access control (domain allowlisting, port allowlisting, IP denylisting)
 
 mod config;
-pub mod error;
+mod error;
 mod inet_aton;
 mod proxy;
 mod validator;
@@ -24,9 +24,7 @@ use ferron_http::span::HttpContextSpanExt;
 use ferron_http::{HttpContext, HttpResponse};
 use ferron_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
 
-pub use config::ForwardProxyConfig;
-pub use error::ForwardProxyError;
-pub use validator::ForwardProxyConfigurationValidator;
+use validator::ForwardProxyConfigurationValidator;
 
 const LOG_TARGET: &str = "ferron-http-fproxy";
 
@@ -40,7 +38,7 @@ static SECONDARY_RUNTIME_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::ne
 /// Returns the secondary runtime handle if it has been captured.
 ///
 /// Returns `None` if `Module::start()` has not been called yet.
-pub fn try_get_secondary_runtime_handle() -> Option<tokio::runtime::Handle> {
+fn try_get_secondary_runtime_handle() -> Option<tokio::runtime::Handle> {
     SECONDARY_RUNTIME_HANDLE.get().cloned()
 }
 
@@ -53,7 +51,7 @@ pub fn try_get_secondary_runtime_handle() -> Option<tokio::runtime::Handle> {
 ///
 /// Returns an error when the capture task ends without sending the handle (for example, when the
 /// secondary runtime is shutting down).
-pub fn get_secondary_runtime_handle(
+fn get_secondary_runtime_handle(
     runtime: &Runtime,
 ) -> Result<tokio::runtime::Handle, std::sync::mpsc::RecvError> {
     if let Some(handle) = SECONDARY_RUNTIME_HANDLE.get() {

@@ -327,7 +327,7 @@ where
             &events,
             trace_context,
             &connect_address,
-            ConnectErrorKind::UpgradeFailed,
+            ConnectErrorKind::Upgrade,
             "upgrade_failed",
         );
         return;
@@ -340,7 +340,7 @@ where
                 &events,
                 trace_context,
                 &connect_address,
-                ConnectErrorKind::ConnectFailed {
+                ConnectErrorKind::Connect {
                     error: err.to_string(),
                 },
                 "backend_connect_error",
@@ -373,7 +373,7 @@ where
                 &events,
                 trace_context,
                 &connect_address,
-                ConnectErrorKind::ConnectFailed {
+                ConnectErrorKind::Connect {
                     error: err.to_string(),
                 },
                 "backend_connect_error",
@@ -398,7 +398,7 @@ where
                 &events,
                 trace_context,
                 &connect_address,
-                ConnectErrorKind::CopyFailed {
+                ConnectErrorKind::Copy {
                     error: err.to_string(),
                 },
                 "tunnel_error",
@@ -452,7 +452,7 @@ async fn connect_backend(
             let status = connect_error_status(&err);
             let err = ForwardProxyError::ForwardError {
                 address: addr.to_string(),
-                kind: ForwardErrorKind::ConnectFailed {
+                kind: ForwardErrorKind::Connect {
                     error: err.to_string(),
                 },
             };
@@ -493,7 +493,7 @@ async fn connect_backend(
         Err(err) => {
             let err = ForwardProxyError::ForwardError {
                 address: addr.to_string(),
-                kind: ForwardErrorKind::ConnectFailed {
+                kind: ForwardErrorKind::Connect {
                     error: err.to_string(),
                 },
             };
@@ -524,7 +524,7 @@ fn rewrite_for_backend(
     let request_path = parts.uri.path();
     let query = parts.uri.query().map_or_default(|q| format!("?{q}"));
 
-    parts.version = config.http_version.version();
+    parts.version = config.http_version.into();
     parts.uri = Uri::from_str(&format!("{request_path}{query}"))?;
 
     // Strip hop-by-hop headers per RFC 7230 section 6.1
@@ -655,7 +655,7 @@ async fn http_proxy_forward(
         Err(err) => {
             let err = ForwardProxyError::ForwardError {
                 address: String::new(),
-                kind: ForwardErrorKind::HandshakeFailed {
+                kind: ForwardErrorKind::Handshake {
                     error: err.to_string(),
                 },
             };
@@ -677,7 +677,7 @@ async fn http_proxy_forward(
         Err(err) => {
             let err = ForwardProxyError::ForwardError {
                 address: String::new(),
-                kind: ForwardErrorKind::SendRequestFailed {
+                kind: ForwardErrorKind::SendRequest {
                     error: err.to_string(),
                 },
             };
@@ -837,10 +837,8 @@ fn emit_error_log(ctx: &HttpContext, err: &ForwardProxyError) {
         | ForwardProxyError::DnsUnavailable(_)
         | ForwardProxyError::DnsDeniedIp { .. } => LogLevel::Warn,
         ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::UpgradeFailed | ConnectErrorKind::ConnectFailed { .. } => {
-                LogLevel::Error
-            }
-            ConnectErrorKind::CopyFailed { .. } => LogLevel::Warn,
+            ConnectErrorKind::Upgrade | ConnectErrorKind::Connect { .. } => LogLevel::Error,
+            ConnectErrorKind::Copy { .. } => LogLevel::Warn,
         },
         ForwardProxyError::ForwardError { .. } => LogLevel::Error,
     };
@@ -894,10 +892,8 @@ fn emit_error_log_to_events(
 
     let level = match err {
         ForwardProxyError::ConnectError { kind, .. } => match kind {
-            ConnectErrorKind::UpgradeFailed | ConnectErrorKind::ConnectFailed { .. } => {
-                LogLevel::Error
-            }
-            ConnectErrorKind::CopyFailed { .. } => LogLevel::Warn,
+            ConnectErrorKind::Upgrade | ConnectErrorKind::Connect { .. } => LogLevel::Error,
+            ConnectErrorKind::Copy { .. } => LogLevel::Warn,
         },
         ForwardProxyError::ForwardError { .. } => LogLevel::Error,
         ForwardProxyError::ConnectDisabled

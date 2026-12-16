@@ -8,7 +8,11 @@ use ipnet::IpNet;
 
 use crate::config::UpstreamHttpVersion;
 
-pub struct ForwardProxyConfigurationValidator;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ForwardProxyConfigurationValidator;
 
 impl ConfigurationValidator for ForwardProxyConfigurationValidator {
     fn validate_block(
@@ -113,7 +117,7 @@ fn validate_forward_proxy_block(
         sub.insert("http_version".to_string());
         for e in entries {
             if let Some(http_version) = e.args.first().and_then(|v| v.as_str()) {
-                if UpstreamHttpVersion::from_directive(http_version).is_none() {
+                if UpstreamHttpVersion::try_from(http_version).is_err() {
                     return Err(ConfigurationValidationError::from(
                         "Invalid `http_version` — expected 1.0 or 1.1",
                     )

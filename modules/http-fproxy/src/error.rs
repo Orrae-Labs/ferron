@@ -6,7 +6,11 @@ use http::header::InvalidHeaderValue;
 use http::uri::InvalidUri;
 
 #[derive(Debug)]
-pub enum ForwardProxyError {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ForwardProxyError {
     /// CONNECT method is disabled in configuration.
     ConnectDisabled,
     /// CONNECT request is malformed (missing authority).
@@ -39,24 +43,32 @@ pub enum ForwardProxyError {
 
 /// Kinds of errors that can occur during CONNECT tunnel setup.
 #[derive(Debug)]
-pub enum ConnectErrorKind {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ConnectErrorKind {
     /// HTTP CONNECT upgrade future returned `None` or was absent.
-    UpgradeFailed,
+    Upgrade,
     /// TCP connection to the target failed.
-    ConnectFailed { error: String },
+    Connect { error: String },
     /// Bidirectional copy between client and target failed.
-    CopyFailed { error: String },
+    Copy { error: String },
 }
 
 /// Kinds of errors that can occur during HTTP forwarding.
 #[derive(Debug)]
-pub enum ForwardErrorKind {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum ForwardErrorKind {
     /// TCP connection to the upstream failed.
-    ConnectFailed { error: String },
+    Connect { error: String },
     /// Hyper HTTP/1 handshake failed.
-    HandshakeFailed { error: String },
+    Handshake { error: String },
     /// Sending the request to the upstream failed.
-    SendRequestFailed { error: String },
+    SendRequest { error: String },
 }
 
 impl fmt::Display for ForwardProxyError {
@@ -91,24 +103,24 @@ impl fmt::Display for ForwardProxyError {
                 write!(f, "host '{host}' resolved to denied IP {ip}")
             }
             Self::ConnectError { target, kind } => match kind {
-                ConnectErrorKind::UpgradeFailed => {
+                ConnectErrorKind::Upgrade => {
                     write!(f, "no upgrade future for CONNECT {target}")
                 }
-                ConnectErrorKind::ConnectFailed { error } => {
+                ConnectErrorKind::Connect { error } => {
                     write!(f, "cannot connect to {target}: {error}")
                 }
-                ConnectErrorKind::CopyFailed { error } => {
+                ConnectErrorKind::Copy { error } => {
                     write!(f, "CONNECT tunnel error for {target}: {error}")
                 }
             },
             Self::ForwardError { address, kind } => match kind {
-                ForwardErrorKind::ConnectFailed { error } => {
+                ForwardErrorKind::Connect { error } => {
                     write!(f, "cannot connect to {address}: {error}")
                 }
-                ForwardErrorKind::HandshakeFailed { error } => {
+                ForwardErrorKind::Handshake { error } => {
                     write!(f, "HTTP/1 handshake failed: {error}")
                 }
-                ForwardErrorKind::SendRequestFailed { error } => {
+                ForwardErrorKind::SendRequest { error } => {
                     write!(f, "request to backend failed: {error}")
                 }
             },
@@ -122,7 +134,7 @@ impl ForwardProxyError {
     /// Machine-friendly error type identifier.
     #[inline]
     #[must_use]
-    pub const fn error_type(&self) -> &'static str {
+    pub(crate) const fn error_type(&self) -> &'static str {
         match self {
             Self::ConnectDisabled => "connect_disabled",
             Self::BadConnectRequest | Self::MissingHost => "bad_request",
@@ -132,14 +144,14 @@ impl ForwardProxyError {
             Self::DnsUnavailable(_) => "dns_unavailable",
             Self::DnsDeniedIp { .. } => "dns_denied_ip",
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed => "upgrade_failed",
-                ConnectErrorKind::ConnectFailed { .. } => "backend_connect_error",
-                ConnectErrorKind::CopyFailed { .. } => "tunnel_error",
+                ConnectErrorKind::Upgrade => "upgrade_failed",
+                ConnectErrorKind::Connect { .. } => "backend_connect_error",
+                ConnectErrorKind::Copy { .. } => "tunnel_error",
             },
             Self::ForwardError { kind, .. } => match kind {
-                ForwardErrorKind::ConnectFailed { .. } => "backend_connect_error",
-                ForwardErrorKind::HandshakeFailed { .. } => "handshake_failed",
-                ForwardErrorKind::SendRequestFailed { .. } => "send_request_failed",
+                ForwardErrorKind::Connect { .. } => "backend_connect_error",
+                ForwardErrorKind::Handshake { .. } => "handshake_failed",
+                ForwardErrorKind::SendRequest { .. } => "send_request_failed",
             },
         }
     }
@@ -147,7 +159,7 @@ impl ForwardProxyError {
     /// Short human-readable summary suitable for `LogEvent::summary`.
     #[inline]
     #[must_use]
-    pub const fn summary(&self) -> &'static str {
+    pub(crate) const fn summary(&self) -> &'static str {
         match self {
             Self::ConnectDisabled => "Forward proxy: CONNECT disabled",
             Self::BadConnectRequest => "Forward proxy: bad CONNECT request",
@@ -159,20 +171,14 @@ impl ForwardProxyError {
             Self::DnsUnavailable(_) => "Forward proxy: DNS runtime unavailable",
             Self::DnsDeniedIp { .. } => "Forward proxy: resolved IP denied",
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed => "Forward proxy: CONNECT upgrade failed",
-                ConnectErrorKind::ConnectFailed { .. } => {
-                    "Forward proxy: connection to target failed"
-                }
-                ConnectErrorKind::CopyFailed { .. } => "Forward proxy: CONNECT tunnel error",
+                ConnectErrorKind::Upgrade => "Forward proxy: CONNECT upgrade failed",
+                ConnectErrorKind::Connect { .. } => "Forward proxy: connection to target failed",
+                ConnectErrorKind::Copy { .. } => "Forward proxy: CONNECT tunnel error",
             },
             Self::ForwardError { kind, .. } => match kind {
-                ForwardErrorKind::ConnectFailed { .. } => "Forward proxy: upstream connect failed",
-                ForwardErrorKind::HandshakeFailed { .. } => {
-                    "Forward proxy: HTTP/1 handshake failed"
-                }
-                ForwardErrorKind::SendRequestFailed { .. } => {
-                    "Forward proxy: request to backend failed"
-                }
+                ForwardErrorKind::Connect { .. } => "Forward proxy: upstream connect failed",
+                ForwardErrorKind::Handshake { .. } => "Forward proxy: HTTP/1 handshake failed",
+                ForwardErrorKind::SendRequest { .. } => "Forward proxy: request to backend failed",
             },
         }
     }
@@ -180,7 +186,7 @@ impl ForwardProxyError {
     /// HTTP status code hint for mapping errors to builtin responses.
     #[inline]
     #[must_use]
-    pub const fn http_status_hint(&self) -> Option<u16> {
+    pub(crate) const fn http_status_hint(&self) -> Option<u16> {
         match self {
             Self::ConnectDisabled
             | Self::DomainDenied { .. }
@@ -190,14 +196,15 @@ impl ForwardProxyError {
             Self::BadConnectRequest | Self::UnsupportedScheme(_) | Self::MissingHost => Some(400),
             Self::DnsUnavailable(_) => Some(503),
             Self::ConnectError { kind, .. } => match kind {
-                ConnectErrorKind::UpgradeFailed
-                | ConnectErrorKind::ConnectFailed { .. }
-                | ConnectErrorKind::CopyFailed { .. } => Some(502),
+                ConnectErrorKind::Upgrade
+                | ConnectErrorKind::Connect { .. }
+                | ConnectErrorKind::Copy { .. } => Some(502),
             },
             Self::ForwardError { kind, .. } => match kind {
-                ForwardErrorKind::ConnectFailed { .. } => None, // determined by io error kind
-                ForwardErrorKind::HandshakeFailed { .. }
-                | ForwardErrorKind::SendRequestFailed { .. } => Some(502),
+                ForwardErrorKind::Connect { .. } => None, // determined by io error kind
+                ForwardErrorKind::Handshake { .. } | ForwardErrorKind::SendRequest { .. } => {
+                    Some(502)
+                }
             },
         }
     }
@@ -207,7 +214,7 @@ impl From<InvalidUri> for ForwardProxyError {
     fn from(e: InvalidUri) -> Self {
         Self::ForwardError {
             address: String::new(),
-            kind: ForwardErrorKind::HandshakeFailed {
+            kind: ForwardErrorKind::Handshake {
                 error: e.to_string(),
             },
         }
@@ -218,7 +225,7 @@ impl From<InvalidHeaderValue> for ForwardProxyError {
     fn from(e: InvalidHeaderValue) -> Self {
         Self::ForwardError {
             address: String::new(),
-            kind: ForwardErrorKind::HandshakeFailed {
+            kind: ForwardErrorKind::Handshake {
                 error: e.to_string(),
             },
         }

@@ -32,7 +32,11 @@ fn default_allowed_ports() -> Vec<u16> {
 
 /// An `allow_domains` pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DomainPattern {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum DomainPattern {
     /// `*`: every domain.
     Any,
     /// A domain that must match exactly.
@@ -58,7 +62,7 @@ impl From<&str> for DomainPattern {
 
 impl DomainPattern {
     #[inline]
-    pub fn matches(&self, domain: &str) -> bool {
+    pub(crate) fn matches(&self, domain: &str) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(name) => domain == name,
@@ -71,44 +75,64 @@ impl DomainPattern {
 
 /// The HTTP version used for upstream connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpstreamHttpVersion {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum UpstreamHttpVersion {
     Http10,
     Http11,
 }
 
-impl UpstreamHttpVersion {
-    /// Parses an `http_version` argument (`1.0` or `1.1`).
-    #[must_use]
-    pub fn from_directive(value: &str) -> Option<Self> {
+/// An `http_version` argument other than `1.0` or `1.1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UnsupportedHttpVersion;
+
+impl TryFrom<&str> for UpstreamHttpVersion {
+    type Error = UnsupportedHttpVersion;
+
+    /// Parses an `http_version` argument.
+    #[inline]
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
-            "1.0" => Some(Self::Http10),
-            "1.1" => Some(Self::Http11),
-            _ => None,
+            "1.0" => Ok(Self::Http10),
+            "1.1" => Ok(Self::Http11),
+            _ => Err(UnsupportedHttpVersion),
         }
     }
+}
 
-    #[must_use]
-    pub const fn version(self) -> http::Version {
-        match self {
-            Self::Http10 => http::Version::HTTP_10,
-            Self::Http11 => http::Version::HTTP_11,
+impl From<UpstreamHttpVersion> for http::Version {
+    #[inline]
+    fn from(version: UpstreamHttpVersion) -> Self {
+        match version {
+            UpstreamHttpVersion::Http10 => Self::HTTP_10,
+            UpstreamHttpVersion::Http11 => Self::HTTP_11,
         }
     }
 }
 
 /// A parsed forward proxy configuration block.
 #[derive(Clone)]
-pub struct ForwardProxyConfig {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct ForwardProxyConfig {
     /// Allowed destination domains (supports `*` wildcards).
     /// If empty, all domains are denied (deny-by-default).
-    pub allow_domains: Vec<DomainPattern>,
+    pub(crate) allow_domains: Vec<DomainPattern>,
     /// Allowed destination ports.
-    pub allow_ports: Vec<u16>,
+    pub(crate) allow_ports: Vec<u16>,
     /// Denied destination IP ranges (applied after DNS resolution).
-    pub deny_ips: Vec<IpNet>,
+    pub(crate) deny_ips: Vec<IpNet>,
     /// Enable HTTP CONNECT tunneling.
-    pub connect_method: bool,
-    pub http_version: UpstreamHttpVersion,
+    pub(crate) connect_method: bool,
+    pub(crate) http_version: UpstreamHttpVersion,
 }
 
 impl Default for ForwardProxyConfig {
@@ -190,7 +214,7 @@ fn parse_forward_proxy_block(
     let http_version = match first_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
         None => UpstreamHttpVersion::Http11,
         Some(http_version) => {
-            UpstreamHttpVersion::from_directive(http_version).ok_or_else(|| {
+            UpstreamHttpVersion::try_from(http_version).map_err(|UnsupportedHttpVersion| {
                 format!("Invalid `http_version`: {http_version}. Expected 1.0 or 1.1")
             })?
         }
