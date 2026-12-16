@@ -335,7 +335,7 @@ fn on_auth_success<B>(
 
         for header_name in &config.copy_headers {
             if auth_headers.contains_key(header_name) {
-                while request_headers.remove(header_name).is_some() {}
+                request_headers.remove(header_name);
                 // Copy all values from auth response
                 for header_value in auth_headers.get_all(header_name) {
                     request_headers.append(header_name.clone(), header_value.clone());
