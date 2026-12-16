@@ -382,6 +382,9 @@ impl ServerConfigurationValue {
     pub fn as_duration(&self) -> Option<Duration> {
         match self {
             Self::Number(n, _) => u64::try_from(*n).ok().map(Duration::from_secs),
+            // FIXME: `Duration::from_secs_f64` panics on a negative, non-finite or
+            // too large float, so a value such as `-1.5` aborts validation
+            // instead of being rejected. Use `Duration::try_from_secs_f64`.
             Self::Float(f, _) => Some(Duration::from_secs_f64(*f)),
             Self::String(s, _) => parse_duration(s).ok(),
             Self::Boolean(..) | Self::InterpolatedString(..) => None,

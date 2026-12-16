@@ -378,6 +378,10 @@ impl Serialize for ConfigurationValidatorDiagnosticKind {
 ///
 /// Carries the underlying error and an optional source location span for
 /// pointing back to the offending directive.
+// FIXME: expected failures (missing or unknown provider, argument count or
+// type mismatch) are free-form strings with no error class, so a caller can
+// only tell them apart by parsing English. Add a typed kind with the dynamic
+// data in fields, keeping the span.
 #[derive(Debug)]
 pub struct ConfigurationValidationError {
     /// The underlying error that occurred.

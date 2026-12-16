@@ -449,3 +449,26 @@ fn unused_subdirectives_are_reported_once_per_entry() {
         assert_eq!(diagnostic.scope.as_deref(), Some("example.com"));
     }
 }
+
+fn nested_optional_any_pair(block: &ServerConfigurationBlock) -> Validation {
+    crate::validate_nested!(block, items, optional args(?) => [
+        ServerConfigurationValue::String(_, _),
+        ServerConfigurationValue::Number(_, _)
+    ]);
+    Ok(())
+}
+
+// Requirement: positions past the last argument are not checked, so a
+// directive with fewer arguments than patterns is validated, not indexed
+// out of bounds.
+#[test]
+fn nested_patterns_past_the_last_argument_are_not_checked() {
+    nested_optional_any_pair(&block(vec![("items", vec![string("a")])])).unwrap();
+    assert_eq!(
+        message(nested_optional_any_pair(&block(vec![(
+            "items",
+            vec![number(1)]
+        )]))),
+        "Invalid directive 'block': invalid type for 'items' subdirective at position 0"
+    );
+}
