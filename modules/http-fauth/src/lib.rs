@@ -10,7 +10,8 @@ use parking_lot::RwLock;
 use crate::client::ForwardedAuthClient;
 use crate::validator::ForwardedAuthenticationConfigurationValidator;
 
-pub use client::SendRequestWrapper;
+use crate::client::SendRequestWrapper;
+
 mod client;
 mod config;
 mod stage;
@@ -23,22 +24,21 @@ static GLOBAL_CONCURRENT_CONNECTIONS: AtomicUsize =
     AtomicUsize::new(DEFAULT_CONCURRENT_CONNECTIONS);
 
 /// Body type used for forwarded auth requests.
-pub type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
+type ProxyBody = UnsyncBoxBody<bytes::Bytes, std::io::Error>;
 
 /// Connection pool key for forwarded authentication.
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
-pub struct ConnpoolKey {
-    pub url: String,
-    pub unix_socket: Option<String>,
+struct ConnpoolKey {
+    url: String,
+    unix_socket: Option<String>,
 }
 
 /// Connection pool item containing the HTTP client.
-pub type ConnpoolItem = connpool::Item<ConnpoolKey, ConnpoolItemInner>;
+type ConnpoolItem = connpool::Item<ConnpoolKey, ConnpoolItemInner>;
 
 /// Inner connection pool item.
-pub struct ConnpoolItemInner {
-    pub client: SendRequestWrapper,
-    pub is_unix: bool,
+struct ConnpoolItemInner {
+    client: SendRequestWrapper,
 }
 
 pub struct ForwardedAuthenticationModuleLoader {

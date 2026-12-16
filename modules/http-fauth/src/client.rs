@@ -24,14 +24,6 @@ enum SendRequestInner {
 
 impl SendRequestInner {
     #[inline]
-    fn is_closed(&self) -> bool {
-        match self {
-            Self::Http1(s) => s.is_closed(),
-            Self::Http2(s) => s.is_closed(),
-        }
-    }
-
-    #[inline]
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), hyper::Error>> {
         match self {
             Self::Http1(s) => s.poll_ready(cx),
@@ -41,7 +33,11 @@ impl SendRequestInner {
 }
 
 /// A pooled HTTP send request.
-pub struct SendRequestWrapper {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SendRequestWrapper {
     inner: Option<SendRequestInner>,
     last_used: std::time::Instant,
 }
@@ -49,7 +45,7 @@ pub struct SendRequestWrapper {
 impl SendRequestWrapper {
     #[inline]
     #[must_use]
-    pub fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
+    fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http1(inner)),
             last_used: std::time::Instant::now(),
@@ -58,59 +54,18 @@ impl SendRequestWrapper {
 
     #[inline]
     #[must_use]
-    pub fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
+    fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
         Self {
             inner: Some(SendRequestInner::Http2(inner)),
             last_used: std::time::Instant::now(),
         }
     }
 
-    /// Check if the connection is closed.
-    #[inline]
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.inner.as_ref().is_none_or(SendRequestInner::is_closed)
-    }
-
-    /// Check readiness of the underlying connection.
-    ///
-    /// Returns `(is_ready, should_keep_in_pool)`:
-    /// - `(true, true)`: ready, caller should use `take_inner()` to extract
-    /// - `(false, true)`: not ready yet, keep in pool (connection is alive)
-    /// - `(_, false)`: dead/stale, discard
-    #[inline]
-    pub fn check_ready(&mut self, timeout: Option<Duration>) -> (bool, bool) {
-        let Some(ref inner) = self.inner else {
-            return (false, false);
-        };
-        let closed = match inner {
-            SendRequestInner::Http1(s) => s.is_closed(),
-            SendRequestInner::Http2(s) => s.is_closed(),
-        };
-        let ready = match inner {
-            SendRequestInner::Http1(s) => s.is_ready(),
-            SendRequestInner::Http2(s) => s.is_ready(),
-        };
-        if closed {
-            return (false, false);
-        }
-        if ready {
-            if let Some(t) = timeout
-                && self.last_used.elapsed() > t
-            {
-                return (false, false);
-            }
-            return (true, true);
-        }
-        self.last_used = std::time::Instant::now();
-        (false, true)
-    }
-
     /// Wait until the connection becomes ready, closed, or the idle timeout elapses.
     ///
     /// Returns `true` if the connection is now ready, `false` if closed/timed out.
     #[inline]
-    pub async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
+    async fn wait_ready(&mut self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         std::future::poll_fn(|cx| match &mut self.inner {
             Some(i) => match i.poll_ready(cx) {
@@ -146,7 +101,7 @@ impl SendRequestWrapper {
     /// Returns an error when the wrapper holds no connection or hyper fails to send the request
     /// or receive the response head.
     #[inline]
-    pub async fn send_request(
+    pub(crate) async fn send_request(
         &mut self,
         req: Request<ProxyBody>,
     ) -> Result<Response<Incoming>, Box<dyn std::error::Error + Send + Sync>> {
@@ -253,10 +208,7 @@ async fn establish_connection(
             http1_handshake(ZincioIo::new(tls_stream)).await?
         };
 
-        Ok(ConnpoolItemInner {
-            client: wrapper,
-            is_unix: false,
-        })
+        Ok(ConnpoolItemInner { client: wrapper })
     } else {
         // For HTTP, connect directly
         let host = uri.host().ok_or("Missing host in URI")?;
@@ -266,10 +218,7 @@ async fn establish_connection(
 
         let wrapper = http1_handshake(ZincioIo::new(stream)).await?;
 
-        Ok(ConnpoolItemInner {
-            client: wrapper,
-            is_unix: false,
-        })
+        Ok(ConnpoolItemInner { client: wrapper })
     }
 }
 
@@ -368,18 +317,12 @@ impl ForwardedAuthClient {
                         http1_handshake(ZincioIo::new(tls_stream)).await?
                     };
 
-                    Ok(ConnpoolItemInner {
-                        client: wrapper,
-                        is_unix: true,
-                    })
+                    Ok(ConnpoolItemInner { client: wrapper })
                 } else {
                     // For HTTP over Unix socket, connect directly
                     let wrapper = http1_handshake(ZincioIo::new(stream)).await?;
 
-                    Ok(ConnpoolItemInner {
-                        client: wrapper,
-                        is_unix: true,
-                    })
+                    Ok(ConnpoolItemInner { client: wrapper })
                 }
             }
         } else {
