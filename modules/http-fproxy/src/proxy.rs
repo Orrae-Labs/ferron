@@ -71,7 +71,6 @@ pub(crate) async fn execute_forward_proxy(
         return Ok(ForwardProxyResult::PassThrough);
     }
 
-    // CONNECT handling
     if is_connect {
         if !config.connect_method {
             respond_error(
@@ -86,11 +85,9 @@ pub(crate) async fn execute_forward_proxy(
         return handle_connect(ctx, req, config).await;
     }
 
-    // HTTP forwarding (absolute URI)
     handle_http_forward(ctx, req, config).await
 }
 
-/// Check if a URI has a host component (i.e., is an absolute URI for forward proxy).
 fn uri_has_host(uri: &Uri) -> bool {
     uri.host().is_some()
 }
@@ -122,7 +119,6 @@ async fn check_acl_and_resolve(
     port: u16,
     config: &ForwardProxyConfig,
 ) -> Option<Vec<SocketAddr>> {
-    // ACL: check port
     if !port_allowed(&config.allow_ports, port) {
         respond_error(
             ctx,
@@ -134,7 +130,6 @@ async fn check_acl_and_resolve(
         return None;
     }
 
-    // ACL: check domain
     if !domain_matches(&config.allow_domains, host) {
         let err = ForwardProxyError::DomainDenied {
             domain: host.to_string(),
@@ -143,10 +138,6 @@ async fn check_acl_and_resolve(
         return None;
     }
 
-    // Resolve DNS and validate IP (fail if IP is denied).
-    // NOTE: resolution errors must be answered with 403 here instead of
-    // propagating with `?`: the stage treats a bare `Err` without a response
-    // as pass-through, which would bypass the IP deny list (DNS rebinding).
     let resolved_ips = match resolve_and_validate_ip(ctx, host, &config.deny_ips).await {
         Ok(Some(ips)) => ips,
         Ok(None) => {
@@ -181,7 +172,6 @@ async fn check_acl_and_resolve(
     )
 }
 
-/// Handle an HTTP CONNECT request by establishing a TCP tunnel.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
@@ -212,14 +202,12 @@ async fn handle_connect(
     let events = ctx.events.clone();
     let trace_context = ferron_http::trace_context::current_event_trace_context(ctx);
 
-    // Prepare HTTP upgrade for the request
     let (request, upgrade_future) = {
         let mut req = request;
         let upgrade = zincio_http::prepare_upgrade(&mut req);
         (req, upgrade)
     };
 
-    // Spawn the tunnel
     zincio::spawn_detached(run_tunnel(Tunnel {
         request,
         upgrade_future,
@@ -229,7 +217,6 @@ async fn handle_connect(
         trace_context,
     }));
 
-    // Respond with 200 Connection Established
     let response = Response::builder()
         .status(StatusCode::OK)
         .body(Empty::new().map_err(|e| match e {}).boxed_unsync())
@@ -298,7 +285,6 @@ where
         trace_context,
     } = tunnel;
 
-    // Wait for the upgrade
     let upgraded = match upgrade_future {
         Some(future) => future.await,
         None => None,
@@ -314,7 +300,6 @@ where
         return;
     };
 
-    // Connect to the remote server
     let backend_stream = match TcpStream::connect(&*socket_addrs).await {
         Ok(stream) => stream,
         Err(err) => {
@@ -364,7 +349,6 @@ where
         }
     };
 
-    // Bidirectional copy between client and backend
     match tokio::io::copy_bidirectional(&mut upgraded, &mut backend_stream).await {
         Ok(_) => {
             emit_forward_proxy_metric_to_events(
@@ -539,7 +523,6 @@ fn rewrite_for_backend(
     parts.headers.remove("proxy-authorization");
     parts.headers.remove("proxy-authenticate");
 
-    // Connection: close for HTTP/1.1
     parts
         .headers
         .insert(header::CONNECTION, http::HeaderValue::from_static("close"));
@@ -582,7 +565,6 @@ async fn handle_http_forward(
     };
     let addr = format!("{host}:{port}");
 
-    // Connect to the backend
     let Some(stream) = connect_backend(ctx, &addr, &socket_addrs).await else {
         return Ok(ForwardProxyResult::Handled);
     };
@@ -603,7 +585,6 @@ async fn handle_http_forward(
 
     let proxy_request = Request::from_parts(parts, body);
 
-    // Forward the request
     let result = http_proxy_forward(stream, proxy_request, ctx).await;
     let status_code = result.status().as_u16();
     emit_forward_proxy_metric(
@@ -670,7 +651,6 @@ async fn http_proxy_forward(
     }
 }
 
-/// Build an error response.
 fn error_response(status: StatusCode) -> Response<HttpBody> {
     Response::builder()
         .status(status)
@@ -678,8 +658,6 @@ fn error_response(status: StatusCode) -> Response<HttpBody> {
         .unwrap_or_default()
 }
 
-/// Parse a host:port string, returning (host, port).
-/// Uses `default_port` if no port is specified.
 fn parse_host_port(addr: &str, default_port: u16) -> Result<(String, u16), ForwardProxyError> {
     // Handle IPv6: [::1]:8080 or [::1]
     if addr.starts_with('[')
@@ -716,7 +694,6 @@ async fn resolve_and_validate_ip(
     host: &str,
     deny_ips: &[ipnet::IpNet],
 ) -> Result<Option<Vec<IpAddr>>, ForwardProxyError> {
-    // First check if the host is already an IP address
     if let Some(ip) = crate::inet_aton::convert(host) {
         if ip_denied(deny_ips, ip) {
             return Err(ForwardProxyError::DnsDeniedIp {
@@ -727,7 +704,6 @@ async fn resolve_and_validate_ip(
         return Ok(Some(vec![ip]));
     }
 
-    // Resolve via DNS on the secondary tokio runtime
     let Some(handle) = crate::try_get_secondary_runtime_handle() else {
         let err = ForwardProxyError::DnsUnavailable(host.to_string());
         emit_error_log(ctx, &err);
@@ -737,7 +713,6 @@ async fn resolve_and_validate_ip(
     let host_str = host.to_string();
     let deny_ips = deny_ips.to_vec();
 
-    // Spawn on secondary runtime to use tokio::net::lookup_host
     let result = handle
         .spawn({
             let host_str = host_str.clone();
@@ -918,7 +893,6 @@ fn emit_error_log_to_events(
     }));
 }
 
-/// Emit a log event with explicit summary and attributes.
 fn emit_log_with_attrs(
     ctx: &HttpContext,
     level: LogLevel,
@@ -936,7 +910,6 @@ fn emit_log_with_attrs(
     }));
 }
 
-/// Emit a log event with explicit summary and attributes to a standalone event sink.
 fn emit_log_to_events(
     events: &CompositeEventSink,
     level: LogLevel,

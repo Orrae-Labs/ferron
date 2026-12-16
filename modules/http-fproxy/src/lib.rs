@@ -189,7 +189,6 @@ impl Module for ForwardProxyModule {
     }
 
     fn start(&self, runtime: &mut Runtime) -> Result<(), Box<dyn std::error::Error>> {
-        // Capture the secondary runtime handle for DNS resolution
         get_secondary_runtime_handle(runtime)?;
         Ok(())
     }

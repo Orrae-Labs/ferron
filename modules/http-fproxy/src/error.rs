@@ -5,7 +5,6 @@ use std::fmt;
 use http::header::InvalidHeaderValue;
 use http::uri::InvalidUri;
 
-/// Typed errors for the forward proxy module.
 #[derive(Debug)]
 pub enum ForwardProxyError {
     /// CONNECT method is disabled in configuration.

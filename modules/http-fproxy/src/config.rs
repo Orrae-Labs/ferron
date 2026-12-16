@@ -30,7 +30,6 @@ fn default_denied_ips() -> Vec<IpNet> {
     .collect()
 }
 
-/// Default allowed ports for forward proxy connections.
 fn default_allowed_ports() -> Vec<u16> {
     vec![80, 443]
 }
@@ -98,7 +97,6 @@ pub(crate) fn parse_forward_proxy_config(
         return Ok(None);
     };
 
-    // Check if explicitly disabled
     if let Some(first_arg) = entry.args.first()
         && first_arg.as_boolean() == Some(false)
     {
@@ -207,33 +205,24 @@ fn parse_forward_proxy_block(
     Ok(())
 }
 
-/// Check if a domain matches any of the allowed domain patterns.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn domain_matches(allow_domains: &[Domain], domain: &str) -> bool {
-    if allow_domains.is_empty() {
-        return false; // deny-by-default
-    }
     allow_domains.iter().any(|d| d.matches(domain))
 }
 
-/// Check if a port is in the allowed ports list.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn port_allowed(allow_ports: &[u16], port: u16) -> bool {
-    if allow_ports.is_empty() {
-        return false;
-    }
     allow_ports.contains(&port)
 }
 
-/// Check if an IP is in the denied IP list.
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,

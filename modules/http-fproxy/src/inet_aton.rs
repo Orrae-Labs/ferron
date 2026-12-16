@@ -1,5 +1,3 @@
-// C library signature is: int inet_aton(const char *cp, struct in_addr *inp);
-
 use std::str::FromStr;
 
 #[cfg(any(
@@ -84,10 +82,6 @@ fn libc_inet_aton(source: &str) -> Option<std::net::IpAddr> {
 fn wsa_string_to_address(source: &str) -> Option<std::net::IpAddr> {
     wsa_startup();
 
-    // There are two variants: WSAStringToAddressA and WSAStringToAddressW.
-    // Let's use the "W" variant, since it supports Unicode strings
-    //
-    // But first, let's convert Rust string to PCWSTR through HSTRING...
     let source_hstring = windows::core::HSTRING::from(source);
     wsa_parse_v4(&source_hstring).or_else(|| wsa_parse_v6(&source_hstring))
 }
@@ -130,7 +124,6 @@ fn wsa_parse_v4(source: &windows::core::HSTRING) -> Option<std::net::IpAddr> {
         )
     };
     if result == 0 && ip_size == expected_size {
-        // Similar as libc
         return Some(std::net::Ipv4Addr::from(ip.sin_addr).into());
     }
     None
