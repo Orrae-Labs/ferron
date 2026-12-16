@@ -267,59 +267,47 @@ mod tests {
         on_zincio(async move { load_tlsalpn01_challenge_cert(&dir, &identifier).await })
     }
 
-    fn unique_dir(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "ferron-acme-challenge-test-{tag}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ))
-    }
-
     #[tokio::test]
     async fn test_http01_publish_load_remove_roundtrip() {
-        let dir = unique_dir("http01");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
-        assert_eq!(load_http01(&dir, "tok"), None);
-        publish_http01_challenge(&dir, "tok", "tok.keyauth").await;
-        assert_eq!(load_http01(&dir, "tok"), Some("tok.keyauth".to_string()));
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
+        assert_eq!(load_http01(dir, "tok"), None);
+        publish_http01_challenge(dir, "tok", "tok.keyauth").await;
+        assert_eq!(load_http01(dir, "tok"), Some("tok.keyauth".to_string()));
         // Different token is a miss.
-        assert_eq!(load_http01(&dir, "other"), None);
-        remove_http01_challenge(&dir, "tok").await;
-        assert_eq!(load_http01(&dir, "tok"), None);
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+        assert_eq!(load_http01(dir, "other"), None);
+        remove_http01_challenge(dir, "tok").await;
+        assert_eq!(load_http01(dir, "tok"), None);
     }
 
     #[tokio::test]
     async fn test_tlsalpn01_publish_load_cert_roundtrip() {
-        let dir = unique_dir("tls");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
         // Generate a throwaway self-signed cert with rcgen (already a dependency).
         let key_pair = rcgen::KeyPair::generate().unwrap();
         let params = rcgen::CertificateParams::new(vec!["example.com".to_string()]).unwrap();
         let cert = params.self_signed(&key_pair).unwrap();
         let chain_pem = cert.pem();
         let key_pem = key_pair.serialize_pem();
-        publish_tlsalpn01_challenge(&dir, "example.com", &chain_pem, &key_pem).await;
-        let loaded = load_tlsalpn01_cert(&dir, "example.com");
+        publish_tlsalpn01_challenge(dir, "example.com", &chain_pem, &key_pem).await;
+        let loaded = load_tlsalpn01_cert(dir, "example.com");
         assert!(loaded.is_some());
-        assert_eq!(load_tlsalpn01_data(&dir, "other.com"), None);
-        remove_tlsalpn01_challenge(&dir, "example.com").await;
-        assert!(load_tlsalpn01_cert(&dir, "example.com").is_none());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+        assert_eq!(load_tlsalpn01_data(dir, "other.com"), None);
+        remove_tlsalpn01_challenge(dir, "example.com").await;
+        assert!(load_tlsalpn01_cert(dir, "example.com").is_none());
     }
 
     #[tokio::test]
     async fn test_corrupt_and_expired_entries_are_misses() {
-        let dir = unique_dir("corrupt");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
         // Corrupt file → miss, never panics.
         let bad_key = get_challenge_http_key("bad");
         tokio::fs::write(dir.join(&bad_key), b"not-json")
             .await
             .unwrap();
-        assert_eq!(load_http01(&dir, "bad"), None);
+        assert_eq!(load_http01(dir, "bad"), None);
         // Expired file → miss + removed.
         let payload = Http01ChallengeFile {
             key_authorization: "x".to_string(),
@@ -329,26 +317,24 @@ mod tests {
         tokio::fs::write(dir.join(&exp_key), serde_json::to_vec(&payload).unwrap())
             .await
             .unwrap();
-        assert_eq!(load_http01(&dir, "exp"), None);
+        assert_eq!(load_http01(dir, "exp"), None);
         assert!(!tokio::fs::try_exists(dir.join(&exp_key)).await.unwrap());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
     async fn corrupt_tlsalpn01_entry_is_a_miss_and_removed() {
-        let dir = unique_dir("tls-corrupt");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
         let key = get_challenge_tls_key("example.com");
         tokio::fs::write(dir.join(&key), b"not-json").await.unwrap();
-        assert_eq!(load_tlsalpn01_data(&dir, "example.com"), None);
+        assert_eq!(load_tlsalpn01_data(dir, "example.com"), None);
         assert!(!tokio::fs::try_exists(dir.join(&key)).await.unwrap());
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
     async fn test_prune_expired_ignores_non_challenge_files() {
-        let dir = unique_dir("prune");
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
         tokio::fs::write(dir.join("certificate_abc"), b"{}")
             .await
             .unwrap();
@@ -362,15 +348,14 @@ mod tests {
         )
         .await
         .unwrap();
-        publish_http01_challenge(&dir, "fresh", "fresh.auth").await;
-        let removed = prune_expired_challenges(&dir).await;
+        publish_http01_challenge(dir, "fresh", "fresh.auth").await;
+        let removed = prune_expired_challenges(dir).await;
         assert_eq!(removed, 1);
         assert!(
             tokio::fs::try_exists(dir.join("certificate_abc"))
                 .await
                 .unwrap()
         );
-        assert_eq!(load_http01(&dir, "fresh"), Some("fresh.auth".to_string()));
-        let _cleanup_result = tokio::fs::remove_dir_all(&dir).await;
+        assert_eq!(load_http01(dir, "fresh"), Some("fresh.auth".to_string()));
     }
 }

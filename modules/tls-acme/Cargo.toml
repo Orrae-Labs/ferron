@@ -87,6 +87,7 @@ nix = { version = "0.32", features = ["dir"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tempfile = "3"
 
 [lints]
 workspace = true

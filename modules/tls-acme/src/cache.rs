@@ -380,11 +380,23 @@ mod tests {
         // Same input hashes stably; different inputs differ.
         assert_eq!(get_challenge_http_key("abc"), get_challenge_http_key("abc"));
         assert_ne!(get_challenge_http_key("abc"), get_challenge_http_key("abd"));
+    }
 
-        // Certificate key is order-independent (sorted domains).
-        let a = get_certificate_cache_key(&cert_key_config);
-        let b = get_certificate_cache_key(&cert_key_config);
-        assert_eq!(a, b);
+    // Requirement: the certificate cache key does not depend on the order of
+    // the domains, but does depend on which domains are listed.
+    #[test]
+    fn certificate_cache_key_ignores_domain_order() {
+        let key = |domains: &[&str]| {
+            get_certificate_cache_key(&test_config(domains, CertKeySpec::Default))
+        };
+        assert_eq!(
+            key(&["a.example", "b.example"]),
+            key(&["b.example", "a.example"])
+        );
+        assert_ne!(
+            key(&["a.example", "b.example"]),
+            key(&["a.example", "c.example"])
+        );
     }
 
     #[test]
@@ -400,11 +412,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_set_is_atomic_and_roundtrips() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferron-acme-cache-test-{}-{}",
-            std::process::id(),
-            TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path().join("cache");
         let cache = AcmeCache::File(dir.clone());
         cache
             .set("certificate_testkey", b"hello".to_vec())
@@ -423,9 +432,22 @@ mod tests {
         assert_eq!(names, vec!["certificate_testkey".to_string()]);
         cache.remove("certificate_testkey").await;
         assert_eq!(cache.get("certificate_testkey").await, None);
-        let _cleanup_result = tokio::fs::remove_dir(&dir).await;
+    }
 
-        // Invalid keys are rejected, not written.
-        assert!(cache.set("../evil", b"x".to_vec()).await.is_err());
+    // Requirement: a key that could leave the cache directory is refused as
+    // invalid input and nothing is written.
+    #[tokio::test]
+    async fn file_set_refuses_traversal_key() {
+        let fixture = tempfile::TempDir::new().unwrap();
+        let cache = AcmeCache::File(fixture.path().join("cache"));
+
+        let err = cache.set("../evil", b"x".to_vec()).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!fixture.path().join("evil").exists());
+        assert!(!fixture.path().join("cache").exists());
+
+        // Control: a valid key is written to the same cache.
+        cache.set("certificate_ok", b"x".to_vec()).await.unwrap();
+        assert!(fixture.path().join("cache/certificate_ok").exists());
     }
 }

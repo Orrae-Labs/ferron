@@ -2094,6 +2094,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shlex",
+ "tempfile",
  "tld",
  "tokio",
  "tokio-rustls",
