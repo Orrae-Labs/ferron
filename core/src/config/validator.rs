@@ -123,6 +123,9 @@ pub struct ConfigurationValidatorContext {
     pub used_directives: std::collections::HashSet<String>,
     /// Whether this is the global configuration block (as opposed to
     /// protocol-specific or host-specific blocks).
+    // FIXME: a scoped provider block is a third case, forced to `false` in
+    // `validate_with_provider`, and `scope` can disagree with this flag.
+    // Replace both with one scope enum that validators match on.
     pub is_global: bool,
     /// Scoped validators registered by modules, keyed by
     /// [`ConfigurationValidatorScopedKey`].
