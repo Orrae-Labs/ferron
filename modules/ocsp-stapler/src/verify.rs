@@ -12,16 +12,20 @@ use rasn_pkix::Certificate;
 use crate::crypto::hash_oid;
 use crate::der::extract_tbs_bytes;
 
-#[derive(AsnType, Clone, Debug, Decode, Encode, PartialEq, Eq, Hash)]
-struct RSASSAPSSParams {
+#[derive(AsnType, Decode)]
+#[expect(
+    dead_code,
+    reason = "the decoder fills every field of RSASSA-PSS-params; only hash_algorithm is read"
+)]
+struct RsassaPssParams {
     #[rasn(tag(context, 0))]
-    pub hash_algorithm: Option<rasn_pkix::AlgorithmIdentifier>,
+    hash_algorithm: Option<rasn_pkix::AlgorithmIdentifier>,
     #[rasn(tag(context, 1))]
-    pub mask_gen_algorithm: Option<rasn_pkix::AlgorithmIdentifier>,
+    mask_gen_algorithm: Option<rasn_pkix::AlgorithmIdentifier>,
     #[rasn(tag(context, 2))]
-    pub salt_length: Option<Integer>,
+    salt_length: Option<Integer>,
     #[rasn(tag(context, 3))]
-    pub trailer_field: Option<Integer>,
+    trailer_field: Option<Integer>,
 }
 
 /// Verify the signature on the OCSP response using the issuer's public key.
@@ -69,12 +73,16 @@ fn verify_signature(
 
         // RSA-PSS
         [1, 2, 840, 113_549, 1, 1, 10] => {
-            let params: Option<RSASSAPSSParams> = spki
+            // FIXME: RFC 4055 carries RSASSA-PSS-params in the signature
+            // algorithm, but this reads them from the issuer's SPKI, whose
+            // rsaEncryption parameters are NULL, so PSS-signed responses from
+            // such issuers are rejected as unsupported.
+            let params: Option<RsassaPssParams> = spki
                 .algorithm
                 .parameters
                 .as_ref()
                 .map(rasn::types::Any::as_bytes)
-                .and_then(|v| rasn::der::decode::<RSASSAPSSParams>(v).ok());
+                .and_then(|v| rasn::der::decode::<RsassaPssParams>(v).ok());
             let halgorithm = params.and_then(|p| p.hash_algorithm);
             let algorithm_oid = halgorithm.as_ref().map(|a| &a.algorithm);
             let algorithm_oid_u32: Option<&[u32]> = algorithm_oid.map(std::convert::AsRef::as_ref);
