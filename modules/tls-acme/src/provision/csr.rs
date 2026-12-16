@@ -4,7 +4,6 @@ use rcgen::{CertificateParams, CertificateSigningRequest, DistinguishedName, Key
 
 use crate::config::CertKeySpec;
 
-#[inline]
 pub(super) async fn generate_csr(
     mut identifiers: instant_acme::Identifiers<'_>,
     cert_key: CertKeySpec,
