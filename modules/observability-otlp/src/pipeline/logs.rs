@@ -350,6 +350,25 @@ mod tests {
                 .map(|scope_logs| scope_logs.log_records.len())
                 .sum()
         }
+
+        /// The string bodies of every exported record, in export order.
+        #[inline]
+        async fn record_bodies(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .await
+                .iter()
+                .flat_map(|request| &request.resource_logs)
+                .flat_map(|resource_logs| &resource_logs.scope_logs)
+                .flat_map(|scope_logs| &scope_logs.log_records)
+                .map(|record| {
+                    match record.body.as_ref().and_then(|body| body.value.as_ref()) {
+                        Some(crate::proto::opentelemetry::proto::common::v1::any_value::Value::StringValue(text)) => text.clone(),
+                        other => panic!("record body is not a string: {other:?}"),
+                    }
+                })
+                .collect()
+        }
     }
 
     impl LogExporter for MockExporter {
@@ -525,9 +544,12 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        // 14 pushed, 2 dropped: 12 records exported in batches of 4.
+        // 14 pushed, 2 dropped: 12 records exported in batches of 4. The
+        // dropped records are the newest two, r12 and r13.
         assert_eq!(mock.request_count().await, 3);
         assert_eq!(mock.record_count().await, 12);
+        let expected: Vec<String> = (0..12).map(|i| format!("r{i}")).collect();
+        assert_eq!(mock.record_bodies().await, expected);
     }
 
     #[tokio::test]

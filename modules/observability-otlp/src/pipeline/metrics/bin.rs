@@ -46,9 +46,11 @@
 //! [`super::histogram::ExpoHistogram::record`]). The `debug_assert` in
 //! [`get_bin`] backs that contract in debug builds.
 //!
-//! Values within ~1 ulp of a bucket edge are inherently ambiguous in f64;
-//! the property tests therefore accept a tolerance of one tenth of the
-//! bucket width, so only real mapping errors are rejected.
+//! Values within about one ulp of a bucket edge are inherently ambiguous in
+//! f64; the property tests therefore accept a value outside the bounds of
+//! its bucket by at most `4 * f64::EPSILON` relative to the value (4 to 8
+//! ulps, and at least 4 subnormal steps), so only real mapping errors are
+//! rejected.
 
 use ferron_core::cast::f64_to_i64_saturating;
 
@@ -318,11 +320,13 @@ mod tests {
         )
     }
 
+    /// Slack for the rounding of `exp2` in `spec_bounds` and of `ln` in
+    /// `get_bin`.
+    const ULPS: f64 = 4.0;
+
     fn assert_bin_consistent(value: f64, bin: i32, scale: i8) {
         let (lo, hi) = spec_bounds(bin, scale);
-        // Within a tenth of a bucket width of a boundary the value is
-        // ambiguous in f64; anything more is a real mapping error.
-        let tol = (hi - lo) * 0.1;
+        let tol = (value * ULPS * f64::EPSILON).max(ULPS * f64::from_bits(1));
         assert!(
             value > lo - tol && value <= hi + tol,
             "value {value:e} at scale {scale} maps to bin {bin}, outside ({lo:e}, {hi:e}]"

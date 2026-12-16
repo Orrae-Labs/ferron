@@ -313,6 +313,20 @@ mod tests {
                 .map(|scope_spans| scope_spans.spans.len())
                 .sum()
         }
+
+        /// The names of every exported span, in export order.
+        #[inline]
+        async fn span_names(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .await
+                .iter()
+                .flat_map(|request| &request.resource_spans)
+                .flat_map(|resource_spans| &resource_spans.scope_spans)
+                .flat_map(|scope_spans| &scope_spans.spans)
+                .map(|span| span.name.clone())
+                .collect()
+        }
     }
 
     impl TraceExporter for MockExporter {
@@ -465,9 +479,12 @@ mod tests {
         cancel.cancel();
         pipeline.wait_done().await;
 
-        // 14 pushed, 2 dropped: 12 spans exported in batches of 4.
+        // 14 pushed, 2 dropped: 12 spans exported in batches of 4. The
+        // dropped spans are the newest two, s12 and s13.
         assert_eq!(mock.request_count().await, 3);
         assert_eq!(mock.span_count().await, 12);
+        let expected: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+        assert_eq!(mock.span_names().await, expected);
     }
 
     #[tokio::test]

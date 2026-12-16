@@ -455,7 +455,15 @@ mod tests {
         assert_eq!(point.zero_count, 2, "both zero representations count");
         assert_eq!(positive, 5);
         assert_eq!(negative, 2);
-        assert_eq!(point.sum, Some(f64::MIN_POSITIVE), "sum drifts");
+        // This pins the current accumulation, not a requirement: the sum is
+        // the plain f64 sum in recording order, so 2.5 is absorbed into
+        // f64::MAX, which -f64::MAX then cancels. Compensated summation would
+        // change this value.
+        assert_eq!(
+            point.sum,
+            Some(f64::MIN_POSITIVE),
+            "sum is the sequential f64 sum"
+        );
         assert_eq!(point.min, Some(-f64::MAX));
         assert_eq!(point.max, Some(f64::MAX));
     }
