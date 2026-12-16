@@ -75,7 +75,11 @@ fn block_to_json(
                 entry_map.insert("args".to_string(), Value::Array(args_json));
 
                 if let Some(children) = &entry.children {
-                    let sensitive_users = name == "users"; // Used by ferron-http-basicauth
+                    // FIXME: this is ferron-http-basicauth's redaction rule kept here as a
+                    // name compare. If that block is renamed, or another module adds a
+                    // credential block, its contents are shown by /config and nothing
+                    // fails. Redaction should be declared with the directive.
+                    let sensitive_users = name == "users";
                     entry_map.insert(
                         "children".to_string(),
                         block_to_json(children, sanitize_all || sensitive_users),

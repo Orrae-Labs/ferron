@@ -129,15 +129,12 @@ impl ModuleLoader for AdminApiModuleLoader {
                 modules.push(cached.clone());
                 self.cache = Some(cached);
             }
-            (Some(_cached), None) => {
-                self.cache = None;
-            }
             (None, Some(new_config)) => {
                 let module = Arc::new(AdminApiModule::new(&registry, new_config, config)?);
                 modules.push(module.clone());
                 self.cache = Some(module);
             }
-            (None, None) => {}
+            (_, None) => {}
         }
 
         Ok(())

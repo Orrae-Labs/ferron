@@ -28,6 +28,9 @@ impl AdminConfig {
     pub fn from_global(global_config: &ServerConfigurationBlock) -> Option<Self> {
         let admin_entries = global_config.directives.get("admin")?;
         let admin_entry = admin_entries.first()?;
+        // FIXME: `admin false` is accepted by the validator and the usage text
+        // (`admin [bool]`), but it still enables the admin API here, because
+        // the flag value is never read.
         let empty_block = ServerConfigurationBlock::default();
         let admin_block = admin_entry.children.as_ref().unwrap_or(&empty_block);
 

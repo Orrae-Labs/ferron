@@ -60,6 +60,12 @@ pub(super) async fn request_fn(
                 return unauthorized;
             }
 
+            // FIXME: each endpoint is kept by hand in five places that nothing
+            // checks against each other: an AdminConfig flag, its parse in
+            // config.rs, its validate_nested! line in validator.rs, its entry
+            // in loader.rs, and the path and method pair here. A closed endpoint
+            // enum would cover all but the validator, whose macro takes the
+            // directive name as an identifier.
             if config.health
                 && request.uri().path() == "/health"
                 && request.method() == hyper::Method::GET
