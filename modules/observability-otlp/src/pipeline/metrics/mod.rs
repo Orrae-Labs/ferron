@@ -639,15 +639,15 @@ impl MetricStore {
     }
 }
 
+static FAILED_EXPORT_WARNED: Once = Once::new();
+
 /// Warn once that an OTLP export failed. The metric store is cumulative, so
 /// the collected points are retained and re-exported on the next read
 /// interval; the warning exists so a failing receiver is noticed without
 /// claiming the points were dropped.
-static DROPPED_METRICS: Once = Once::new();
-
 #[inline]
 fn warn_failed_export() {
-    DROPPED_METRICS.call_once(|| {
+    FAILED_EXPORT_WARNED.call_once(|| {
         ferron_core::log_warn!(
             "OTLP metric export failed (`otlp` observability backend). \
         The data is retained and retried on the next read interval. \
