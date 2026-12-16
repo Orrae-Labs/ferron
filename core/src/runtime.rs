@@ -352,10 +352,13 @@ pub struct RuntimeSettings {
     pub cpu_affinity: Option<Vec<usize>>,
 }
 
+// FIXME: Runtime owns every primary zincio runtime, so it should own this
+// pool and hand each primary thread an Arc of it. As a static the pool is a
+// second owner and is never dropped, even after the Runtime is.
 static GLOBAL_BLOCKING_POOL: LazyLock<DefaultBlockingThreadPool> =
     LazyLock::new(|| DefaultBlockingThreadPool::with_max_threads(1536));
 
-/// A global blocking thread pool for `zincio`
+/// Forwards each primary runtime's blocking tasks to the one shared pool.
 struct BlockingThreadPool;
 
 impl zincio::blocking::BlockingThreadPool for BlockingThreadPool {
