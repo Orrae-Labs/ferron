@@ -4,6 +4,8 @@ use ferron_core::config::validator::{
 };
 use ferron_core::{validate_directive, validate_nested};
 
+use crate::config::port_from_number;
+
 /// Characters that are not allowed in a `StatsD` metric name or prefix.
 const INVALID_NAME_CHARS: &[char] = &[':', '|', '#', '@', ' ', '\t', '\n', '\r'];
 
@@ -48,7 +50,7 @@ impl ConfigurationValidator for StatsdObservabilityConfigurationValidator {
 
         if let Some(port_value) = config.get_value("port")
             && let Some(port) = port_value.as_number()
-            && !(1..=65535).contains(&port)
+            && port_from_number(port).is_none()
         {
             validator_ctx
                 .diagnostics

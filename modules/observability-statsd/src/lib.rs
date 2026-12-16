@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 
@@ -268,7 +269,7 @@ impl Module for StatsdObservabilityModule {
 
 struct ConnectedTarget {
     host: String,
-    port: u16,
+    port: NonZeroU16,
     socket: tokio::net::UdpSocket,
 }
 
@@ -377,8 +378,8 @@ async fn run_statsd_consumer(
     }
 }
 
-async fn resolve_target(host: &str, port: u16) -> Option<SocketAddr> {
-    tokio::net::lookup_host((host, port))
+async fn resolve_target(host: &str, port: NonZeroU16) -> Option<SocketAddr> {
+    tokio::net::lookup_host((host, port.get()))
         .await
         .map_or(None, |mut addrs| addrs.next())
 }
@@ -546,7 +547,7 @@ mod tests {
     fn config(prefix: Option<&str>, dialect: Dialect) -> StatsdBackendConfig {
         StatsdBackendConfig {
             host: "127.0.0.1".to_string(),
-            port: 8125,
+            port: NonZeroU16::new(8125).unwrap(),
             prefix: prefix.map(std::string::ToString::to_string),
             dialect,
         }
@@ -924,7 +925,7 @@ mod tests {
 
         let cfg = StatsdBackendConfig {
             host: "127.0.0.1".to_string(),
-            port: 8125,
+            port: NonZeroU16::new(8125).unwrap(),
             prefix: None,
             dialect: Dialect::DogStatsd {
                 baggage_promotions: vec![BaggageKeyPromotion {

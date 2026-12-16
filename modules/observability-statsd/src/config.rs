@@ -1,7 +1,10 @@
+use std::num::NonZeroU16;
+
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_observability::baggage::{BaggageKeyPromotion, SignalSet};
 
-const DEFAULT_STATSD_PORT: u16 = 8125;
+/// The `StatsD` default UDP port, 8125.
+const DEFAULT_STATSD_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(8124);
 
 const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
 
@@ -14,7 +17,7 @@ const DEFAULT_STATSD_HOST: &str = "127.0.0.1";
 pub(crate) struct StatsdBackendConfig {
     /// Hostname or IP address of the `StatsD` server.
     pub host: String,
-    pub port: u16,
+    pub port: NonZeroU16,
     /// Optional prefix prepended to every metric name with a `.` separator.
     pub prefix: Option<String>,
     pub dialect: Dialect,
@@ -47,10 +50,8 @@ impl StatsdBackendConfig {
         let port = config
             .get_value("port")
             .and_then(ferron_core::config::ServerConfigurationValue::as_number)
-            .map_or(DEFAULT_STATSD_PORT, |n| {
-                // After the clamp the value always fits; the fallback is never taken.
-                u16::try_from(n.clamp(1, i64::from(u16::MAX))).unwrap_or(u16::MAX)
-            });
+            .and_then(port_from_number)
+            .unwrap_or(DEFAULT_STATSD_PORT);
 
         let prefix = config
             .get_value("prefix")
@@ -78,6 +79,16 @@ impl StatsdBackendConfig {
             dialect,
         }
     }
+}
+
+/// The `port` directive value as a UDP port, or `None` when it is outside
+/// 1..=65535. The validator rejects `None`.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn port_from_number(n: i64) -> Option<NonZeroU16> {
+    u16::try_from(n).ok().and_then(NonZeroU16::new)
 }
 
 /// Parse the `baggage` directive from the `StatsD` config block.
