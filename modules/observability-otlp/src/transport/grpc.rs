@@ -4,7 +4,9 @@ use std::time::Duration;
 use prost::Message;
 use tonic::metadata::MetadataValue;
 
-use super::client::{ExportResponse, ExportResult, RetryConfig, retry_with_backoff};
+use super::client::{
+    ExportResponse, ExportResult, RequestCompression, RetryConfig, retry_with_backoff,
+};
 use super::http_client::build_tonic_channel;
 use super::signal::Signal;
 
@@ -47,14 +49,14 @@ impl<S: Signal> GrpcSignal<S> {
         endpoint: &str,
         no_verify: bool,
         authorization: Option<&str>,
-        gzip: bool,
+        compression: RequestCompression,
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let channel = build_tonic_channel(endpoint, no_verify)?;
         let authorization = authorization
             .map(str::parse::<MetadataValue<tonic::metadata::Ascii>>)
             .transpose()?;
         Ok(Self {
-            client: S::grpc_client(channel, AuthInterceptor(authorization), gzip),
+            client: S::grpc_client(channel, AuthInterceptor(authorization), compression),
         })
     }
 
@@ -383,7 +385,7 @@ mod tests {
             &format!("http://{addr}"),
             false,
             Some("Bearer token"),
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
         (signal, addr)

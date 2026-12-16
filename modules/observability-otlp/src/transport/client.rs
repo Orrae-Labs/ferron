@@ -12,7 +12,7 @@ use crate::proto::opentelemetry::proto::collector::{
 };
 
 use super::grpc::GrpcSignal;
-use super::http::HttpSignal;
+use super::http::{HttpEncoding, HttpSignal};
 use super::signal::{LogsSignal, MetricsSignal, Signal, TracesSignal};
 
 /// Default cap on the exponential backoff delay between retries.
@@ -24,6 +24,13 @@ pub(super) const MAX_REQUEST_SIZE: usize = 64 * 1024 * 1024;
 /// Max size of a response body accepted from the OTLP receiver (spec
 /// recommendation). Responses larger than this are discarded.
 pub(super) const MAX_RESPONSE_SIZE: usize = 4 * 1024 * 1024;
+
+/// Compression applied to OTLP request bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestCompression {
+    Identity,
+    Gzip,
+}
 
 /// Outcome of an OTLP export after all retries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,26 +289,31 @@ fn build_signal<S: Signal>(
         return Ok(None);
     };
     let authorization = sig.authorization.as_deref().or(fallback_authorization);
+    let compression = if sig.gzip {
+        RequestCompression::Gzip
+    } else {
+        RequestCompression::Identity
+    };
     let transport = match sig.protocol.as_str() {
         "grpc" => SignalTransport::Grpc(GrpcSignal::new(
             &sig.endpoint,
             no_verify,
             authorization,
-            sig.gzip,
+            compression,
         )?),
         "http/protobuf" => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
-            false,
+            HttpEncoding::Protobuf,
             no_verify,
             authorization,
-            sig.gzip,
+            compression,
         )?)),
         "http/json" => SignalTransport::Http(Box::new(HttpSignal::new(
             sig.endpoint.clone(),
-            true,
+            HttpEncoding::Json,
             no_verify,
             authorization,
-            sig.gzip,
+            compression,
         )?)),
         other => return Err(format!("unsupported OTLP protocol: {other}").into()),
     };

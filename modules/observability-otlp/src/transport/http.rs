@@ -8,7 +8,8 @@ use http_body_util::Full;
 use prost::Message;
 
 use super::client::{
-    ExportResponse, ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff,
+    ExportResponse, ExportResult, MAX_RESPONSE_SIZE, RequestCompression, RetryConfig,
+    retry_with_backoff,
 };
 use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
@@ -16,6 +17,48 @@ use super::signal::Signal;
 
 const CONTENT_TYPE_PROTOBUF: &str = "application/x-protobuf";
 const CONTENT_TYPE_JSON: &str = "application/json";
+
+/// Wire encoding of OTLP/HTTP request and response bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HttpEncoding {
+    /// Binary protobuf (`http/protobuf`).
+    Protobuf,
+    /// OTLP JSON, with hex-encoded trace and span IDs (`http/json`).
+    Json,
+}
+
+impl HttpEncoding {
+    #[inline]
+    const fn content_type(self) -> &'static str {
+        match self {
+            Self::Protobuf => CONTENT_TYPE_PROTOBUF,
+            Self::Json => CONTENT_TYPE_JSON,
+        }
+    }
+
+    #[inline]
+    fn encode<T>(self, request: &T) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>
+    where
+        T: Message + serde::Serialize,
+    {
+        match self {
+            Self::Protobuf => Ok(request.encode_to_vec()),
+            Self::Json => Ok(serde_json::to_vec(&request_to_json(request)?)?),
+        }
+    }
+
+    #[inline]
+    fn decode<T>(self, body: &[u8]) -> Result<T, String>
+    where
+        T: Message + Default + serde::de::DeserializeOwned,
+    {
+        match self {
+            Self::Protobuf => T::decode(body).map_err(|err| err.to_string()),
+            Self::Json => serde_json::from_slice(body).map_err(|err| err.to_string()),
+        }
+    }
+}
+
 const USER_AGENT: &str = concat!("Ferron/", env!("CARGO_PKG_VERSION"));
 
 /// Gzip-compress a fully buffered request body.
@@ -50,8 +93,8 @@ const RETRYABLE_STATUSES: [StatusCode; 4] = [
 pub(super) struct HttpSignal<S: Signal> {
     client: HyperOtelClient,
     endpoint: String,
-    json: bool,
-    gzip: bool,
+    encoding: HttpEncoding,
+    compression: RequestCompression,
     authorization: Option<HeaderValue>,
     signal: PhantomData<fn() -> S>,
 }
@@ -66,16 +109,16 @@ impl<S: Signal> HttpSignal<S> {
     #[inline]
     pub(super) fn new(
         endpoint: String,
-        json: bool,
+        encoding: HttpEncoding,
         no_verify: bool,
         authorization: Option<&str>,
-        gzip: bool,
+        compression: RequestCompression,
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         Ok(Self {
             client: HyperOtelClient::new(no_verify)?,
             endpoint,
-            json,
-            gzip,
+            encoding,
+            compression,
             authorization: authorization.map(HeaderValue::from_str).transpose()?,
             signal: PhantomData,
         })
@@ -102,24 +145,10 @@ impl<S: Signal> HttpSignal<S> {
     /// binary protobuf, optionally gzip-compressed.
     #[inline]
     fn encode(&self, request: &S::Request) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
-        let body = if self.json {
-            serde_json::to_vec(&request_to_json(request)?)?
-        } else {
-            request.encode_to_vec()
-        };
-        if self.gzip {
-            Ok(gzip_compress(&body)?)
-        } else {
-            Ok(body.into())
-        }
-    }
-
-    #[inline]
-    const fn content_type(&self) -> &'static str {
-        if self.json {
-            CONTENT_TYPE_JSON
-        } else {
-            CONTENT_TYPE_PROTOBUF
+        let body = self.encoding.encode(request)?;
+        match self.compression {
+            RequestCompression::Identity => Ok(body.into()),
+            RequestCompression::Gzip => Ok(gzip_compress(&body)?),
         }
     }
 
@@ -130,8 +159,8 @@ impl<S: Signal> HttpSignal<S> {
         let mut request = match hyper::Request::builder()
             .method(http::Method::POST)
             .uri(&self.endpoint)
-            .header(http::header::CONTENT_TYPE, self.content_type())
-            .header(http::header::ACCEPT, self.content_type())
+            .header(http::header::CONTENT_TYPE, self.encoding.content_type())
+            .header(http::header::ACCEPT, self.encoding.content_type())
             .header(http::header::USER_AGENT, USER_AGENT)
             .body(Full::new(body.clone()))
         {
@@ -144,11 +173,14 @@ impl<S: Signal> HttpSignal<S> {
                 };
             }
         };
-        if self.gzip {
-            request.headers_mut().insert(
-                http::header::CONTENT_ENCODING,
-                HeaderValue::from_static("gzip"),
-            );
+        match self.compression {
+            RequestCompression::Identity => {}
+            RequestCompression::Gzip => {
+                request.headers_mut().insert(
+                    http::header::CONTENT_ENCODING,
+                    HeaderValue::from_static("gzip"),
+                );
+            }
         }
         if let Some(authorization) = &self.authorization {
             request
@@ -202,11 +234,7 @@ impl<S: Signal> HttpSignal<S> {
     /// Decode the response body (protobuf or JSON) and report partial success.
     #[inline]
     fn parse_success_response(&self, response: &http::Response<Bytes>) -> ExportResult {
-        let decoded: Result<S::Response, String> = if self.json {
-            serde_json::from_slice(response.body()).map_err(|err| err.to_string())
-        } else {
-            S::Response::decode(response.body().as_ref()).map_err(|err| err.to_string())
-        };
+        let decoded: Result<S::Response, String> = self.encoding.decode(response.body());
         match decoded {
             Ok(parsed) => parsed.into_export_result(),
             Err(err) => ExportResult::Failure {
@@ -366,10 +394,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             Some("Bearer token"),
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -417,10 +445,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            true,
+            RequestCompression::Gzip,
         )
         .unwrap();
 
@@ -465,10 +493,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            true,
+            HttpEncoding::Json,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -503,10 +531,10 @@ mod tests {
     async fn http_json_invalid_enum_returns_encoding_failure() {
         let signal = HttpSignal::<TracesSignal>::new(
             "http://127.0.0.1:1/v1/traces".to_string(),
-            true,
+            HttpEncoding::Json,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
         let mut request = sample_trace_request();
@@ -545,10 +573,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -582,10 +610,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -635,10 +663,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -671,10 +699,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 
@@ -715,10 +743,10 @@ mod tests {
         let addr = spawn_http_server(Arc::new(handler)).await;
         let signal = HttpSignal::<TracesSignal>::new(
             format!("http://{addr}/v1/traces"),
-            false,
+            HttpEncoding::Protobuf,
             false,
             None,
-            false,
+            RequestCompression::Identity,
         )
         .unwrap();
 

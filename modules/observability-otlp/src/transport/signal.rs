@@ -5,7 +5,7 @@ use tonic::codec::CompressionEncoding;
 use tonic::codegen::InterceptedService;
 use tonic::transport::Channel;
 
-use super::client::{ExportResponse, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE};
+use super::client::{ExportResponse, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE, RequestCompression};
 use super::grpc::AuthInterceptor;
 use crate::proto::opentelemetry::proto::collector::{
     logs::v1::{
@@ -34,9 +34,13 @@ pub(super) trait Signal {
     type Response: Message + Default + serde::de::DeserializeOwned + ExportResponse + Send;
     type GrpcClient: Clone + Send + Sync;
 
-    /// The generated client with the OTLP message size caps, and gzip
-    /// request compression when `gzip` is set.
-    fn grpc_client(channel: Channel, interceptor: AuthInterceptor, gzip: bool) -> Self::GrpcClient;
+    /// The generated client with the OTLP message size caps and the given
+    /// request compression.
+    fn grpc_client(
+        channel: Channel,
+        interceptor: AuthInterceptor,
+        compression: RequestCompression,
+    ) -> Self::GrpcClient;
 
     fn grpc_export(
         client: Self::GrpcClient,
@@ -60,15 +64,14 @@ macro_rules! impl_signal {
             fn grpc_client(
                 channel: Channel,
                 interceptor: AuthInterceptor,
-                gzip: bool,
+                compression: RequestCompression,
             ) -> Self::GrpcClient {
                 let client = $client::with_interceptor(channel, interceptor)
                     .max_decoding_message_size(MAX_RESPONSE_SIZE)
                     .max_encoding_message_size(MAX_REQUEST_SIZE);
-                if gzip {
-                    client.send_compressed(CompressionEncoding::Gzip)
-                } else {
-                    client
+                match compression {
+                    RequestCompression::Identity => client,
+                    RequestCompression::Gzip => client.send_compressed(CompressionEncoding::Gzip),
                 }
             }
 
