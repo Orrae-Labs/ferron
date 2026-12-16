@@ -81,8 +81,8 @@ impl ConfigurationAdapter for FerronConfConfigurationAdapter {
     }
 
     #[inline]
-    fn file_extension(&self) -> Vec<&'static str> {
-        vec!["conf", "ferron"]
+    fn file_extensions(&self) -> &'static [&'static str] {
+        &["conf", "ferron"]
     }
 }
 

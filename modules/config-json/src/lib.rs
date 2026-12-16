@@ -74,8 +74,8 @@ impl ConfigurationAdapter for JsonConfigurationAdapter {
     }
 
     #[inline]
-    fn file_extension(&self) -> Vec<&'static str> {
-        vec!["json"]
+    fn file_extensions(&self) -> &'static [&'static str] {
+        &["json"]
     }
 }
 

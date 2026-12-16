@@ -443,7 +443,7 @@ fn resolve_config_adapter(
         let extension = std::path::Path::new(path).extension()?.to_str()?;
         registry
             .iter()
-            .filter(|(_, adapter)| adapter.file_extension().contains(&extension))
+            .filter(|(_, adapter)| adapter.file_extensions().contains(&extension))
             .map(|(name, _)| *name)
             .min()
     });
@@ -1071,8 +1071,8 @@ mod tests {
             Err("test adapters read no configuration".into())
         }
 
-        fn file_extension(&self) -> Vec<&'static str> {
-            self.0.to_vec()
+        fn file_extensions(&self) -> &'static [&'static str] {
+            self.0
         }
     }
 
@@ -1107,7 +1107,7 @@ mod tests {
         let mut registry = registry(JSON_AND_CONF);
         let resolved =
             resolve_config_adapter(&source(Some("site.json"), None, None), &mut registry).unwrap();
-        assert_eq!(resolved.adapter.file_extension(), ["json"]);
+        assert_eq!(resolved.adapter.file_extensions(), ["json"]);
         assert_eq!(resolved.params, file_param("site.json"));
     }
 
@@ -1115,7 +1115,7 @@ mod tests {
     fn default_path_is_ferron_conf() {
         let mut registry = registry(JSON_AND_CONF);
         let resolved = resolve_config_adapter(&source(None, None, None), &mut registry).unwrap();
-        assert_eq!(resolved.adapter.file_extension(), ["conf"]);
+        assert_eq!(resolved.adapter.file_extensions(), ["conf"]);
         assert_eq!(resolved.params, file_param("./ferron.conf"));
     }
 
@@ -1127,7 +1127,7 @@ mod tests {
             &mut registry,
         )
         .unwrap();
-        assert_eq!(resolved.adapter.file_extension(), ["conf"]);
+        assert_eq!(resolved.adapter.file_extensions(), ["conf"]);
         assert_eq!(resolved.params, file_param("site.json"));
     }
 
@@ -1139,7 +1139,7 @@ mod tests {
             &mut registry,
         )
         .unwrap();
-        assert_eq!(resolved.adapter.file_extension(), ["json"]);
+        assert_eq!(resolved.adapter.file_extensions(), ["json"]);
         assert_eq!(
             resolved.params,
             HashMap::from([
@@ -1159,7 +1159,7 @@ mod tests {
         let resolved =
             resolve_config_adapter(&source(Some("site.shared"), None, None), &mut registry)
                 .unwrap();
-        assert_eq!(resolved.adapter.file_extension(), ["shared", "alpha"]);
+        assert_eq!(resolved.adapter.file_extensions(), ["shared", "alpha"]);
     }
 
     #[test]

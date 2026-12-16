@@ -324,7 +324,7 @@ ferron validate -c myconfig.conf --config-adapter ferronconf
 Adapters implement the `ConfigurationAdapter` trait, which defines:
 
 - `adapt(params)`: loads and parses configuration, and returns a `ServerConfiguration` with a `ConfigurationWatcher`.
-- `file_extension()`: lists the file extensions this adapter handles.
+- `file_extensions()`: lists the file extensions this adapter handles.
 
 The `ConfigurationWatcher` watches the configuration source and triggers hot reload when it changes.
 

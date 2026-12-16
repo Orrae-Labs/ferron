@@ -34,8 +34,8 @@
 //!         Ok((parsed, Box::new(watcher), metadata))
 //!     }
 //!
-//!     fn file_extension(&self) -> Vec<&'static str> {
-//!         vec!["json"]
+//!     fn file_extensions(&self) -> &'static [&'static str] {
+//!         &["json"]
 //!     }
 //! }
 //! ```
@@ -130,8 +130,8 @@ pub type AdaptResult = Result<
 ///         Ok((config, Box::new(watcher), metadata))
 ///     }
 ///
-///     fn file_extension(&self) -> Vec<&'static str> {
-///         vec!["yaml", "yml"]
+///     fn file_extensions(&self) -> &'static [&'static str] {
+///         &["yaml", "yml"]
 ///     }
 /// }
 /// ```
@@ -159,8 +159,8 @@ pub trait ConfigurationAdapter {
     /// File extensions this adapter can handle.
     ///
     /// Used by file-based adapters to select the right adapter from a list
-    /// of loaded files. Return an empty vector for non-file-based adapters.
-    fn file_extension(&self) -> Vec<&'static str> {
-        vec![]
+    /// of loaded files. Return an empty slice for non-file-based adapters.
+    fn file_extensions(&self) -> &'static [&'static str] {
+        &[]
     }
 }
