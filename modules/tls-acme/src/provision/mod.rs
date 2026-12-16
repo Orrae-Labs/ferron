@@ -89,10 +89,7 @@ pub async fn provision_certificate(
     let _name_guards = lock_names(&config.domains).await;
 
     // Fast path found nothing valid; serialize orders across nodes sharing the cache.
-    let lock_dir = config
-        .account_cache
-        .cache_dir()
-        .or_else(|| config.certificate_cache.cache_dir());
+    let lock_dir = crate::challenge_sync::shared_cache_dir(config);
     let domains_label = config.domains.join(", ");
     let guard =
         match acquire_provisioning_lock(config, lock_dir.as_deref(), &domains_label, event_sink)

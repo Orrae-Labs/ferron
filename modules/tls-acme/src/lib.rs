@@ -342,11 +342,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                 let challenge_type = acme_config.challenge_type.clone();
                 let error_message = acme_config.error_message.clone();
                 // Register the file cache dir so peers' challenge files are visible.
-                if let Some(dir) = acme_config
-                    .account_cache
-                    .cache_dir()
-                    .or_else(|| acme_config.certificate_cache.cache_dir())
-                {
+                if let Some(dir) = crate::challenge_sync::shared_cache_dir(&acme_config) {
                     generation.register_challenge_cache_dir(dir);
                 }
 

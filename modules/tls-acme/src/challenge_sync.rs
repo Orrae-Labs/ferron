@@ -44,7 +44,8 @@ fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Returns the shared directory for challenge files, if file caching is used.
+/// Returns the shared directory for challenge files and provisioning
+/// lockfiles, if file caching is used.
 ///
 /// Prefers the account cache directory (which is always the shared base dir,
 /// even for on-demand configs where the certificate cache is a per-host
