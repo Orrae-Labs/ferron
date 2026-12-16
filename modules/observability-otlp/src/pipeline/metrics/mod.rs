@@ -631,19 +631,16 @@ impl MetricStore {
 
     /// Collect all series into per-name metric groups. Returns `None` when
     /// there is nothing to export yet, so the reader does not emit empty
-    /// envelopes. `points` counts the metric data points collected.
+    /// envelopes.
     #[inline]
-    fn collect(&self) -> Option<(Vec<Metric>, usize)> {
+    fn collect(&self) -> Option<Vec<Metric>> {
         let mut group_index: HashMap<(String, MetricKind), usize, foldhash::fast::RandomState> =
             HashMap::default();
         let mut groups: Vec<MetricGroup> = Vec::new();
-        let mut points = 0;
 
         let now = nanos(SystemTime::now());
-        let mut is_empty = true;
 
         for metric in &self.inner.series {
-            is_empty = false;
             let (name, description, unit, point) = metric.export(now);
             let key = (name.clone(), point.kind());
             let new_group_point = match group_index
@@ -664,17 +661,13 @@ impl MetricStore {
                     points: GroupPoints::new(point),
                 });
             }
-            points += 1;
         }
 
-        if is_empty {
+        // Every series lands in a group, so no groups means no series.
+        if groups.is_empty() {
             return None;
         }
-
-        Some((
-            groups.into_iter().map(MetricGroup::finish).collect(),
-            points,
-        ))
+        Some(groups.into_iter().map(MetricGroup::finish).collect())
     }
 }
 
@@ -816,7 +809,7 @@ impl MetricReader {
     /// Collect and export all series. Exports nothing when no series exist.
     #[inline]
     async fn flush(&self) {
-        let Some((metrics, _)) = self.store.collect() else {
+        let Some(metrics) = self.store.collect() else {
             return;
         };
         let request = ExportMetricsServiceRequest {

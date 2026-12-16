@@ -368,8 +368,8 @@ async fn start_time_is_first_observation_and_stamps_advance() {
         &[],
         &mut DistinctValueTracker::new(),
     );
-    let (metrics, _) = pipeline.store.collect().unwrap();
-    let (metrics2, _) = pipeline.store.collect().unwrap();
+    let metrics = pipeline.store.collect().unwrap();
+    let metrics2 = pipeline.store.collect().unwrap();
 
     let point = first_sum_point(&metrics, "t");
     let point2 = first_sum_point(&metrics2, "t");

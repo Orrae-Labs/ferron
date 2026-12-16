@@ -75,16 +75,10 @@ impl TraceBuffer {
     #[inline]
     pub(crate) fn drain_batch(&self, max: usize) -> Vec<Span> {
         let spans = &self.inner.spans;
-        let n = spans.len().min(max);
-        let mut batch = Vec::with_capacity(n);
-        for _ in 0..n {
-            if let Some(span) = spans.pop() {
-                batch.push(span);
-            } else {
-                break;
-            }
-        }
-        batch
+        // Only what is queued now; a push racing the drain waits for the
+        // next batch.
+        let queued = spans.len().min(max);
+        std::iter::from_fn(|| spans.pop()).take(queued).collect()
     }
 
     /// Current number of buffered spans.

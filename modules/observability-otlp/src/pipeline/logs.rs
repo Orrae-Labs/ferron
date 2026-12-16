@@ -83,16 +83,10 @@ impl LogBuffer {
     #[inline]
     pub(crate) fn drain_batch(&self, max: usize) -> Vec<TaggedRecord> {
         let records = &self.inner.records;
-        let n = records.len().min(max);
-        let mut batch = Vec::with_capacity(n);
-        for _ in 0..n {
-            if let Some(record) = records.pop() {
-                batch.push(record);
-            } else {
-                break;
-            }
-        }
-        batch
+        // Only what is queued now; a push racing the drain waits for the
+        // next batch.
+        let queued = records.len().min(max);
+        std::iter::from_fn(|| records.pop()).take(queued).collect()
     }
 
     /// Current number of buffered records.
