@@ -46,10 +46,10 @@ use ferron_observability::{
 };
 use ferron_tls::TlsContext;
 use futures_util::StreamExt;
-use instant_acme::ChallengeType;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::challenge::ConfiguredChallenge;
 use crate::config::{AcmeConfigOrOnDemand, SniResolverLock, parse_acme_config};
 use crate::on_demand::{OnDemandRequest, check_ask_endpoint, get_cached_domains};
 use crate::provision::ProvisionOutcome;
@@ -308,7 +308,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         match acme_result {
             AcmeConfigOrOnDemand::Eager(acme_config) => {
                 let certified_key_lock = acme_config.certified_key_lock.clone();
-                let challenge_type = acme_config.challenge_type.clone();
+                let challenge_type = acme_config.challenge_type;
                 let error_message = acme_config.error_message.clone();
                 // Register the file cache dir so peers' challenge files are visible.
                 if let Some(dir) = crate::challenge_sync::shared_cache_dir(&acme_config) {
@@ -318,10 +318,11 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                 // Add to configs list
                 generation.configs.blocking_write().push(acme_config);
 
-                let tls_alpn_resolvers = if challenge_type == ChallengeType::TlsAlpn01 {
-                    Some(task_state.tls_alpn_01_resolvers.clone())
-                } else {
-                    None
+                let tls_alpn_resolvers = match challenge_type {
+                    ConfiguredChallenge::TlsAlpn01 => {
+                        Some(task_state.tls_alpn_01_resolvers.clone())
+                    }
+                    ConfiguredChallenge::Http01 | ConfiguredChallenge::Dns01 => None,
                 };
 
                 let acme_resolver = TlsAcmeResolver::new(
@@ -338,7 +339,7 @@ impl Provider<TlsContext> for TlsAcmeProvider {
             }
             AcmeConfigOrOnDemand::OnDemand(on_demand_config) => {
                 let sni_resolver_lock = on_demand_config.sni_resolver_lock.clone();
-                let challenge_type = on_demand_config.challenge_type.clone();
+                let challenge_type = on_demand_config.challenge_type;
                 let error_message = on_demand_config.error_message.clone();
                 if let Some(ref dir) = on_demand_config.cache_path {
                     generation.register_challenge_cache_dir(dir.clone());
@@ -350,10 +351,11 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                     .blocking_write()
                     .push(on_demand_config.clone_for_state());
 
-                let tls_alpn_resolvers = if challenge_type == ChallengeType::TlsAlpn01 {
-                    Some(task_state.tls_alpn_01_resolvers.clone())
-                } else {
-                    None
+                let tls_alpn_resolvers = match challenge_type {
+                    ConfiguredChallenge::TlsAlpn01 => {
+                        Some(task_state.tls_alpn_01_resolvers.clone())
+                    }
+                    ConfiguredChallenge::Http01 | ConfiguredChallenge::Dns01 => None,
                 };
 
                 let acme_resolver = TlsAcmeResolver::new(

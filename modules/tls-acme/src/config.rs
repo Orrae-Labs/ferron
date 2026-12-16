@@ -13,12 +13,12 @@ use std::sync::Arc;
 use base64::Engine;
 use ferron_core::config::ServerConfigurationBlock;
 use ferron_dns::DnsClient;
-use instant_acme::{ChallengeType, ExternalAccountKey};
+use instant_acme::ExternalAccountKey;
 use rustls::ClientConfig;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, MemoryCache};
-use crate::challenge::{Http01DataLock, TlsAlpn01DataLock};
+use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -122,7 +122,7 @@ pub struct AcmeConfig {
     pub domains: Vec<String>,
     /// The port of the TLS listener the certificate is for.
     pub port: u16,
-    pub challenge_type: ChallengeType,
+    pub challenge_type: ConfiguredChallenge,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
     /// ACME directory URL (set from the selected provider during provisioning).
@@ -159,7 +159,7 @@ pub struct AcmeConfig {
 pub struct AcmeOnDemandConfig {
     /// The Rustls client configuration for ACME communication.
     pub rustls_client_config: ClientConfig,
-    pub challenge_type: ChallengeType,
+    pub challenge_type: ConfiguredChallenge,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
     /// The list of ACME providers (primary + fallbacks).
@@ -194,7 +194,7 @@ pub struct AcmeOnDemandConfig {
 pub struct AcmeOnDemandConfigData {
     /// The Rustls client configuration for ACME communication.
     pub rustls_client_config: ClientConfig,
-    pub challenge_type: ChallengeType,
+    pub challenge_type: ConfiguredChallenge,
     /// Contact information for the ACME account.
     pub contact: Vec<String>,
     /// The list of ACME providers (primary + fallbacks).
@@ -295,7 +295,7 @@ impl AcmeOnDemandConfig {
         drop(provider_list);
         AcmeOnDemandConfigData {
             rustls_client_config: self.rustls_client_config.clone(),
-            challenge_type: self.challenge_type.clone(),
+            challenge_type: self.challenge_type,
             contact: self.contact.clone(),
             provider_list: self.provider_list.clone(),
             cache_path: self.cache_path.clone(),
@@ -664,7 +664,7 @@ pub fn parse_acme_config(
     } = shared;
     let challenge_type = first_value(config, "challenge")
         .and_then(|s| crate::challenge::parse_challenge_type(&s))
-        .unwrap_or(ChallengeType::Http01);
+        .unwrap_or(ConfiguredChallenge::Http01);
 
     let contact = first_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
 
@@ -712,21 +712,18 @@ pub fn parse_acme_config(
         let http_01_data_lock = Arc::new(RwLock::new(None));
 
         // Add challenge data locks to shared resolver lists
-        match &challenge_type {
-            ChallengeType::TlsAlpn01 => {
+        match challenge_type {
+            ConfiguredChallenge::TlsAlpn01 => {
                 tls_alpn_01_resolvers
                     .blocking_write()
                     .push(tls_alpn_01_data_lock.clone());
             }
-            ChallengeType::Http01 => {
+            ConfiguredChallenge::Http01 => {
                 http_01_resolvers
                     .blocking_write()
                     .push(http_01_data_lock.clone());
             }
-            ChallengeType::Dns01
-            | ChallengeType::DeviceAttest01
-            | ChallengeType::Unknown(_)
-            | _ => {}
+            ConfiguredChallenge::Dns01 => {}
         }
 
         let cache_path = resolve_cache_path(config);

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, get_hostname_cache_key};
+use crate::challenge::ConfiguredChallenge;
 use crate::config::{
     AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, AskEndpoint, build_rustls_client_config,
 };
@@ -149,29 +150,26 @@ pub async fn convert_on_demand_config(
 
     // Add challenge data locks to shared resolver lists
     match data.challenge_type {
-        instant_acme::ChallengeType::TlsAlpn01 => {
+        ConfiguredChallenge::TlsAlpn01 => {
             tls_alpn_01_resolver_lock
                 .write()
                 .await
                 .push(tls_alpn_01_data_lock.clone());
         }
-        instant_acme::ChallengeType::Http01 => {
+        ConfiguredChallenge::Http01 => {
             http_01_resolver_lock
                 .write()
                 .await
                 .push(http_01_data_lock.clone());
         }
-        instant_acme::ChallengeType::Dns01
-        | instant_acme::ChallengeType::DeviceAttest01
-        | instant_acme::ChallengeType::Unknown(_)
-        | _ => {}
+        ConfiguredChallenge::Dns01 => {}
     }
 
     AcmeConfig {
         rustls_client_config: data.rustls_client_config.clone(),
         domains: vec![sni_hostname],
         port: data.port,
-        challenge_type: data.challenge_type.clone(),
+        challenge_type: data.challenge_type,
         contact: data.contact.clone(),
         directory: data.directory.clone(),
         eab_key: data.eab_key.clone(),

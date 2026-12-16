@@ -12,18 +12,22 @@ use rustls_pki_types::PrivateKeyDer;
 
 use super::TlsAlpn01DataLock;
 
-/// Challenge certificate with PEM material for distributed sharing:
-/// (certified key, identifier, certificate-chain PEM, private-key PEM).
-pub type ChallengeCertWithPem = (Arc<CertifiedKey>, String, String, String);
+/// A TLS-ALPN-01 challenge certificate, with its PEM material for sharing
+/// with peer nodes.
+pub struct ChallengeCert {
+    pub certified_key: Arc<CertifiedKey>,
+    pub certificate_chain_pem: String,
+    pub private_key_pem: String,
+}
 
 /// Generates a self-signed certificate for a TLS-ALPN-01 challenge.
 ///
 /// The certificate contains the ACME identifier extension with the
 /// SHA-256 digest of the key authorization.
 ///
-/// Returns the certified key, the identifier, and the PEM-encoded
-/// certificate chain + private key so the challenge can be shared with
-/// peer nodes via the shared `cache` directory (see `challenge_sync`).
+/// The PEM-encoded certificate chain and private key let the challenge be
+/// shared with peer nodes via the shared `cache` directory (see
+/// `challenge_sync`).
 ///
 /// # Errors
 ///
@@ -33,7 +37,7 @@ pub type ChallengeCertWithPem = (Arc<CertifiedKey>, String, String, String);
 pub fn generate_challenge_cert(
     identifier: &str,
     key_authorization: &KeyAuthorization,
-) -> Result<ChallengeCertWithPem, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<ChallengeCert, Box<dyn std::error::Error + Send + Sync>> {
     let mut params = CertificateParams::new(vec![identifier.to_string()])?;
     params
         .custom_extensions
@@ -55,12 +59,11 @@ pub fn generate_challenge_cert(
         signing_key,
     ));
 
-    Ok((
+    Ok(ChallengeCert {
         certified_key,
-        identifier.to_string(),
         certificate_chain_pem,
         private_key_pem,
-    ))
+    })
 }
 
 /// Returns the challenge certificate published for `server_name`, if any.
@@ -71,7 +74,10 @@ pub(crate) fn find_challenge_key(
     server_name: &str,
 ) -> Option<Arc<CertifiedKey>> {
     data_locks.iter().find_map(|lock| {
-        let (certified_key, identifier) = lock.try_read().ok()?.clone()?;
-        (identifier == server_name).then_some(certified_key)
+        lock.try_read()
+            .ok()?
+            .as_ref()
+            .filter(|challenge| challenge.identifier == server_name)
+            .map(|challenge| Arc::clone(&challenge.certified_key))
     })
 }

@@ -20,7 +20,8 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
-use crate::challenge::tlsalpn01::generate_challenge_cert;
+use crate::challenge::tlsalpn01::{ChallengeCert, generate_challenge_cert};
+use crate::challenge::{ConfiguredChallenge, Http01Challenge, TlsAlpn01Challenge};
 use crate::config::{AcmeConfig, build_rustls_client_config};
 use crate::errors::acme_error_to_string;
 use crate::{emit_log, emit_metric};
@@ -699,7 +700,7 @@ async fn complete_authorizations(
         }
 
         let mut challenge = auth
-            .challenge(config.challenge_type.clone())
+            .challenge(config.challenge_type.into())
             .ok_or_else(|| unsupported_challenge_type(config, log))?;
 
         let identifier = authorized_identifier(&challenge, log)?;
@@ -845,38 +846,45 @@ async fn publish_challenge(
     event_sink: &Arc<ferron_observability::CompositeEventSink>,
 ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     match config.challenge_type {
-        instant_acme::ChallengeType::TlsAlpn01 => {
-            let (certified_key, _ident, cert_pem, key_pem) =
-                generate_challenge_cert(&identifier, key_authorization)?;
-            *config.tls_alpn_01_data_lock.write().await = Some((certified_key, identifier.clone()));
+        ConfiguredChallenge::TlsAlpn01 => {
+            let ChallengeCert {
+                certified_key,
+                certificate_chain_pem,
+                private_key_pem,
+            } = generate_challenge_cert(&identifier, key_authorization)?;
+            *config.tls_alpn_01_data_lock.write().await = Some(TlsAlpn01Challenge {
+                certified_key,
+                identifier: identifier.clone(),
+            });
             // Share with peers so any node can answer the CA validation.
             if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
                 crate::challenge_sync::publish_tlsalpn01_challenge(
                     &dir,
                     &identifier,
-                    &cert_pem,
-                    &key_pem,
+                    &certificate_chain_pem,
+                    &private_key_pem,
                 )
                 .await;
             }
             Ok(None)
         }
-        instant_acme::ChallengeType::Http01 => {
-            let key_auth_string = key_authorization.as_str().to_string();
-            *config.http_01_data_lock.write().await =
-                Some((challenge.token.clone(), key_auth_string.clone()));
+        ConfiguredChallenge::Http01 => {
+            *config.http_01_data_lock.write().await = Some(Http01Challenge {
+                token: challenge.token.clone(),
+                key_authorization: key_authorization.as_str().to_string(),
+            });
             // Share with peers so any node can answer the CA validation.
             if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
                 crate::challenge_sync::publish_http01_challenge(
                     &dir,
                     &challenge.token,
-                    &key_auth_string,
+                    key_authorization.as_str(),
                 )
                 .await;
             }
             Ok(None)
         }
-        instant_acme::ChallengeType::Dns01 => {
+        ConfiguredChallenge::Dns01 => {
             let Some(ref dns_client) = config.dns_client else {
                 return Err(
                     anyhow::anyhow!("No DNS client configured for DNS-01 challenge").into(),
@@ -923,9 +931,6 @@ async fn publish_challenge(
             wait_for_dns_propagation(&challenge_domain_log, &dns_value, event_sink).await;
             Ok(Some(identifier))
         }
-        instant_acme::ChallengeType::DeviceAttest01
-        | instant_acme::ChallengeType::Unknown(_)
-        | _ => Ok(None),
     }
 }
 

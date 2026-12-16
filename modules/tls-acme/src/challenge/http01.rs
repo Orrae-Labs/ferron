@@ -15,8 +15,8 @@ pub fn find_key_authorization(token: &str, resolvers: &[Http01DataLock]) -> Opti
         lock.try_read()
             .ok()?
             .as_ref()
-            .filter(|(published_token, _)| published_token == token)
-            .map(|(_, key_authorization)| key_authorization.clone())
+            .filter(|challenge| challenge.token == token)
+            .map(|challenge| challenge.key_authorization.clone())
     })
 }
 
@@ -27,12 +27,13 @@ mod tests {
     use tokio::sync::RwLock;
 
     use super::*;
+    use crate::challenge::Http01Challenge;
 
     fn published(token: &str, key_authorization: &str) -> Http01DataLock {
-        Arc::new(RwLock::new(Some((
-            token.to_string(),
-            key_authorization.to_string(),
-        ))))
+        Arc::new(RwLock::new(Some(Http01Challenge {
+            token: token.to_string(),
+            key_authorization: key_authorization.to_string(),
+        })))
     }
 
     // Requirement: the stage answers a token with the key authorization

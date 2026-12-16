@@ -291,7 +291,7 @@ mod tests {
                     .unwrap(),
                 )
                 .with_no_client_auth(),
-            challenge_type: instant_acme::ChallengeType::Http01,
+            challenge_type: crate::challenge::ConfiguredChallenge::Http01,
             contact: vec![],
             directory: "https://directory.placeholder.invalid".into(),
             eab_key: None,
