@@ -70,7 +70,7 @@ use crate::config::{OtlpBackendConfig, SignalConfig};
 use crate::convert::{
     CorrelationContext, build_access_log_record, build_log_record, convert_trace_event,
 };
-use crate::pipeline::logs::{LogExporter, LogPipeline};
+use crate::pipeline::logs::{LogExporter, LogPipeline, LogScope};
 use crate::pipeline::metrics::{ExemplarCapture, HistogramLayout, MetricExporter, MetricPipeline};
 use crate::pipeline::traces::{TraceExporter, TracePipeline};
 use crate::pipeline::{
@@ -334,7 +334,7 @@ fn route_event(
                     config.log_style,
                     SystemTime::now(),
                 );
-                pipeline.buffer.push("ferron", record);
+                pipeline.buffer.push(LogScope::Application, record);
             }
         }
         Event::Metric(metric_event) => {
@@ -371,7 +371,7 @@ fn route_event(
                     log.control_plane_metadata.as_ref(),
                     SystemTime::now(),
                 );
-                pipeline.buffer.push("ferron.access", record);
+                pipeline.buffer.push(LogScope::Access, record);
             }
         }
     }

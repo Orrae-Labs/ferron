@@ -338,13 +338,12 @@ impl Series {
         }
     }
 
-    /// Export this series as one data point for the OTLP `Metric` grouping,
-    /// with its name, description and unit.
+    /// Export this series as one data point for the OTLP `Metric` grouping.
     #[inline]
-    fn export(&self, now: u64) -> (String, String, String, SeriesPoint) {
+    fn export(&self, now: u64) -> SeriesPoint {
         let attributes = self.attributes.clone();
         let exemplars = self.exemplar.iter().copied().map(exemplar_proto).collect();
-        let point = match &self.aggregate {
+        match &self.aggregate {
             Aggregate::Sum { value, monotonic } => SeriesPoint::Sum {
                 monotonic: *monotonic,
                 point: NumberDataPoint {
@@ -370,13 +369,7 @@ impl Series {
             Aggregate::Histogram(HistogramAgg::Explicit(histogram)) => SeriesPoint::Explicit(
                 histogram.to_proto(attributes, self.start_time, now, exemplars),
             ),
-        };
-        (
-            self.name.clone(),
-            self.description.clone(),
-            self.unit.clone(),
-            point,
-        )
+        }
     }
 }
 
@@ -457,23 +450,16 @@ impl<P> Default for KindGroups<P> {
 
 impl<P> KindGroups<P> {
     #[inline]
-    fn push(
-        &mut self,
-        first_seen: usize,
-        name: String,
-        description: String,
-        unit: String,
-        point: P,
-    ) {
-        match self.by_name.get_mut(name.as_str()) {
+    fn push(&mut self, first_seen: usize, name: &str, description: &str, unit: &str, point: P) {
+        match self.by_name.get_mut(name) {
             Some(group) => group.points.push(point),
             None => {
                 self.by_name.insert(
-                    name,
+                    name.to_string(),
                     MetricGroup {
                         first_seen,
-                        description,
-                        unit,
+                        description: description.to_string(),
+                        unit: unit.to_string(),
                         points: vec![point],
                     },
                 );
@@ -515,7 +501,7 @@ struct MetricGroups {
 
 impl MetricGroups {
     #[inline]
-    fn push(&mut self, name: String, description: String, unit: String, point: SeriesPoint) {
+    fn push(&mut self, name: &str, description: &str, unit: &str, point: SeriesPoint) {
         let first_seen = self.points_seen;
         self.points_seen += 1;
         match point {
@@ -665,8 +651,12 @@ impl MetricStore {
         let now = nanos(SystemTime::now());
         let mut groups = MetricGroups::default();
         for series in &self.inner.series {
-            let (name, description, unit, point) = series.export(now);
-            groups.push(name, description, unit, point);
+            groups.push(
+                &series.name,
+                &series.description,
+                &series.unit,
+                series.export(now),
+            );
         }
         groups.finish()
     }

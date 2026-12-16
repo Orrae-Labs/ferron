@@ -763,26 +763,21 @@ fn groups_points_by_name_and_kind_in_first_seen_order() {
         ..Default::default()
     };
     let mut groups = MetricGroups::default();
-    let header = |name: &str| (name.to_string(), String::new(), String::new());
-    let (name, description, unit) = header("a");
-    groups.push(name, description, unit, SeriesPoint::Gauge(point(1)));
-    let (name, description, unit) = header("b");
+    groups.push("a", "", "", SeriesPoint::Gauge(point(1)));
     groups.push(
-        name,
-        description,
-        unit,
+        "b",
+        "",
+        "",
         SeriesPoint::Sum {
             monotonic: true,
             point: point(2),
         },
     );
-    let (name, description, unit) = header("a");
-    groups.push(name, description, unit, SeriesPoint::Gauge(point(3)));
-    let (name, description, unit) = header("a");
+    groups.push("a", "", "", SeriesPoint::Gauge(point(3)));
     groups.push(
-        name,
-        description,
-        unit,
+        "a",
+        "",
+        "",
         SeriesPoint::Sum {
             monotonic: false,
             point: point(4),

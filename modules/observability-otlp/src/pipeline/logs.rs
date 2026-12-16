@@ -32,10 +32,29 @@ use crate::transport::client::{ExportResult, OtlpTransport};
 
 use super::BatchConfig;
 
-/// A finished log record tagged with the instrumentation scope it belongs
-/// to. Scope names are pooled (`"ferron"`, `"ferron.access"`), so the
-/// per-record `String` is a single allocation.
-type TaggedRecord = (String, LogRecord);
+/// The instrumentation scope a log record is reported under.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum LogScope {
+    Application,
+    Access,
+}
+
+impl LogScope {
+    #[inline]
+    #[must_use]
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Application => "ferron",
+            Self::Access => "ferron.access",
+        }
+    }
+}
+
+type TaggedRecord = (LogScope, LogRecord);
 
 /// Bounded queue of finished log records.
 ///
@@ -69,9 +88,9 @@ impl LogBuffer {
     /// Store a finished log record, waking the exporter. Returns `false`
     /// (and increments the dropped counter) when the buffer is full.
     #[inline]
-    pub(crate) fn push(&self, scope: &str, record: LogRecord) -> bool {
+    pub(crate) fn push(&self, scope: LogScope, record: LogRecord) -> bool {
         let records = &self.inner.records;
-        if records.push((scope.to_string(), record)).is_err() {
+        if records.push((scope, record)).is_err() {
             self.record_dropped(1);
             return false;
         }
@@ -174,16 +193,16 @@ impl BatchLogExporter {
     /// elapses.
     #[inline]
     async fn export(&self, records: Vec<TaggedRecord>) {
-        let mut grouped: BTreeMap<String, Vec<LogRecord>> = BTreeMap::new();
+        let mut grouped: BTreeMap<&'static str, Vec<LogRecord>> = BTreeMap::new();
         let mut count: u64 = 0;
         for (scope, record) in records {
-            grouped.entry(scope).or_default().push(record);
+            grouped.entry(scope.name()).or_default().push(record);
             count += 1;
         }
         let scope_logs: Vec<ScopeLogs> = grouped
             .into_iter()
             .map(|(name, records)| ScopeLogs {
-                scope: Some(build_scope(&name)),
+                scope: Some(build_scope(name)),
                 log_records: records,
                 ..Default::default()
             })
@@ -390,7 +409,9 @@ mod tests {
         let (pipeline, cancel) = spawn_test(mock.clone(), test_config());
 
         for _ in 0..40 {
-            pipeline.buffer.push("ferron", LogRecord::default());
+            pipeline
+                .buffer
+                .push(LogScope::Application, LogRecord::default());
         }
 
         cancel.cancel();
@@ -416,9 +437,9 @@ mod tests {
         config.interval = Duration::from_millis(50);
         let (pipeline, cancel) = spawn_test(mock.clone(), config);
 
-        pipeline.buffer.push("ferron", record("a"));
-        pipeline.buffer.push("ferron", record("b"));
-        pipeline.buffer.push("ferron.access", record("c"));
+        pipeline.buffer.push(LogScope::Application, record("a"));
+        pipeline.buffer.push(LogScope::Application, record("b"));
+        pipeline.buffer.push(LogScope::Access, record("c"));
 
         wait_until(|| async { mock.request_count().await == 1 }).await;
 
@@ -451,9 +472,9 @@ mod tests {
         let mock = Arc::new(MockExporter::default());
         let (pipeline, cancel) = spawn_test(mock.clone(), test_config());
 
-        pipeline.buffer.push("ferron", record("a"));
-        pipeline.buffer.push("ferron", record("b"));
-        pipeline.buffer.push("ferron.access", record("c"));
+        pipeline.buffer.push(LogScope::Application, record("a"));
+        pipeline.buffer.push(LogScope::Application, record("b"));
+        pipeline.buffer.push(LogScope::Access, record("c"));
 
         cancel.cancel();
         pipeline.wait_done().await;
@@ -485,14 +506,18 @@ mod tests {
         let (block_tx, block_rx) = oneshot::channel();
         *mock.gate.lock().await = Some(block_rx);
         for i in 0..8 {
-            pipeline.buffer.push("ferron", record(&format!("r{i}")));
+            pipeline
+                .buffer
+                .push(LogScope::Application, record(&format!("r{i}")));
         }
         wait_until(|| async { mock.request_count().await == 1 }).await;
 
         // 4 records are drained into the blocked export; 4 more fill the
         // buffer, the last 2 are dropped.
         for i in 8..14 {
-            pipeline.buffer.push("ferron", record(&format!("r{i}")));
+            pipeline
+                .buffer
+                .push(LogScope::Application, record(&format!("r{i}")));
         }
         assert_eq!(pipeline.buffer.dropped(), 2);
 
@@ -510,9 +535,9 @@ mod tests {
         let mock = Arc::new(MockExporter::default());
         let (pipeline, cancel) = spawn_test(mock.clone(), test_config());
 
-        pipeline.buffer.push("ferron", record("a"));
-        pipeline.buffer.push("ferron", record("b"));
-        pipeline.buffer.push("ferron", record("c"));
+        pipeline.buffer.push(LogScope::Application, record("a"));
+        pipeline.buffer.push(LogScope::Application, record("b"));
+        pipeline.buffer.push(LogScope::Application, record("c"));
 
         cancel.cancel();
         pipeline.wait_done().await;
@@ -530,7 +555,9 @@ mod tests {
         let (pipeline, cancel) = spawn_test(mock.clone(), config);
 
         for i in 0..4 {
-            pipeline.buffer.push("ferron", record(&format!("r{i}")));
+            pipeline
+                .buffer
+                .push(LogScope::Application, record(&format!("r{i}")));
         }
 
         wait_until(|| async { pipeline.buffer.dropped() == 4 }).await;
@@ -552,7 +579,9 @@ mod tests {
         let (_block_tx, block_rx) = oneshot::channel();
         *mock.gate.lock().await = Some(block_rx);
         for i in 0..4 {
-            pipeline.buffer.push("ferron", record(&format!("r{i}")));
+            pipeline
+                .buffer
+                .push(LogScope::Application, record(&format!("r{i}")));
         }
 
         wait_until(|| async { pipeline.buffer.dropped() == 4 }).await;
@@ -585,7 +614,7 @@ mod tests {
             trace_context: None,
         };
         let record = build_log_record(&modern, &[], LogStyle::Modern, std::time::SystemTime::now());
-        pipeline.buffer.push("ferron", record);
+        pipeline.buffer.push(LogScope::Application, record);
 
         // Legacy style: body = message, only log.target kept, Warn severity.
         let legacy = LogEvent {
@@ -597,7 +626,7 @@ mod tests {
             trace_context: None,
         };
         let record = build_log_record(&legacy, &[], LogStyle::Legacy, std::time::SystemTime::now());
-        pipeline.buffer.push("ferron", record);
+        pipeline.buffer.push(LogScope::Application, record);
 
         cancel.cancel();
         pipeline.wait_done().await;
