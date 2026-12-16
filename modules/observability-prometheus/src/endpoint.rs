@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +12,6 @@ use prometheus_client::metrics::histogram::Histogram;
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
-use crate::PrometheusBackendConfig;
 use crate::mutex::ListenerMutexGuard;
 
 /// First wait after a failed `accept`; doubles on each further failure.
@@ -19,13 +19,18 @@ const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
 /// Longest wait between `accept` attempts while they keep failing.
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
-type EndpointState = (
-    Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
-    String,
-    Histogram,
-    Counter,
-    Counter,
-);
+#[derive(Clone)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct EndpointState {
+    pub(crate) registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
+    pub(crate) format: String,
+    pub(crate) scrape_duration: Histogram,
+    pub(crate) scrape_total: Counter,
+    pub(crate) scrape_errors: Counter,
+}
 
 /// Build a response with a static plain body and no extra headers.
 fn plain_response(status: http::StatusCode, body: &'static [u8]) -> Response<Full<Bytes>> {
@@ -66,25 +71,14 @@ fn bearer_auth_middleware(
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn endpoint_listener_fn(
-    config: PrometheusBackendConfig,
+    listen: SocketAddr,
+    auth_token: Option<Arc<str>>,
     reload_token: CancellationToken,
-    registry: Arc<tokio::sync::RwLock<prometheus_client::registry::Registry>>,
-    scrape_duration: Histogram,
-    scrape_total: Counter,
-    scrape_errors: Counter,
+    endpoint_state: EndpointState,
     listener_mutex: ListenerMutexGuard,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let auth_token = config.auth_token.as_deref().map(Arc::from);
-    let endpoint_state = (
-        registry,
-        config.format,
-        scrape_duration,
-        scrape_total,
-        scrape_errors,
-    );
-
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    ferron_core::log_info!("Prometheus endpoint listening on {}", config.listen);
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    ferron_core::log_info!("Prometheus endpoint listening on {}", listen);
     let server = async {
         let mut accept_backoff = ACCEPT_BACKOFF_MIN;
         loop {
@@ -161,7 +155,13 @@ async fn request_fn(
 }
 
 async fn endpoint_fn(
-    (registry, format, scrape_duration, scrape_total, scrape_errors): EndpointState,
+    EndpointState {
+        registry,
+        format,
+        scrape_duration,
+        scrape_total,
+        scrape_errors,
+    }: EndpointState,
 ) -> anyhow::Result<hyper::Response<Full<Bytes>>> {
     let start = std::time::Instant::now();
     scrape_total.inc();

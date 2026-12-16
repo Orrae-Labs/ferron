@@ -35,7 +35,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{self, Histogram, NativeHistogramConfig};
 use tokio_util::sync::CancellationToken;
 
-use crate::endpoint::endpoint_listener_fn;
+use crate::endpoint::{EndpointState, endpoint_listener_fn};
 use crate::mutex::ListenerMutexGuard;
 
 const DEFAULT_BUCKETS: [f64; 11] = [
@@ -64,7 +64,6 @@ impl EncodeLabelSet for DynamicLabels {
 }
 
 /// Shared configuration for a Prometheus backend instance
-#[derive(Clone)]
 struct PrometheusBackendConfig {
     listen: SocketAddr,
     format: String,
@@ -278,9 +277,13 @@ enum CachedMetric {
     BareHistogramWithExemplars(HistogramWithExemplars<Vec<(String, String)>>),
     FamilyCounter(Family<DynamicLabels, CounterWithExemplar<Vec<(String, String)>>>),
     FamilyGauge(Family<DynamicLabels, Gauge>),
-    FamilyHistogram(Family<DynamicLabels, Histogram, HistogramConstructor>),
+    FamilyHistogram(Family<DynamicLabels, Histogram, NativeHistogramConstructor>),
     FamilyHistogramWithExemplars(
-        Family<DynamicLabels, HistogramWithExemplars<Vec<(String, String)>>, HistogramConstructor>,
+        Family<
+            DynamicLabels,
+            HistogramWithExemplars<Vec<(String, String)>>,
+            ExemplarHistogramConstructor,
+        >,
     ),
 }
 
@@ -294,7 +297,6 @@ fn init_provider(
     control_plane_metadata: Option<Arc<BTreeMap<String, String>>>,
     listener_mutex: &ListenerMutexGuard,
 ) -> PrometheusProviderCache {
-    let config_clone = config.clone();
     let mut registry = prometheus_client::registry::Registry::default();
     let baggage_promotions = config.baggage_promotions.clone();
     let native_histograms = config.native_histograms;
@@ -323,17 +325,22 @@ fn init_provider(
 
     let registry = Arc::new(tokio::sync::RwLock::new(registry));
 
-    let registry2 = registry.clone();
+    let endpoint_state = EndpointState {
+        registry: registry.clone(),
+        format: config.format.clone(),
+        scrape_duration,
+        scrape_total,
+        scrape_errors,
+    };
+    let socket_addr = config.listen;
+    let auth_token = config.auth_token.as_deref().map(Arc::from);
     let listener_mutex = listener_mutex.clone();
     tokio::spawn(async move {
-        let socket_addr = config_clone.listen;
         if let Err(err) = endpoint_listener_fn(
-            config_clone,
+            socket_addr,
+            auth_token,
             reload_token,
-            registry2,
-            scrape_duration,
-            scrape_total,
-            scrape_errors,
+            endpoint_state,
             listener_mutex,
         )
         .await
@@ -352,49 +359,34 @@ fn init_provider(
     }
 }
 
+fn classic_buckets(buckets: Option<&Cow<'static, [f64]>>) -> Vec<f64> {
+    buckets.map_or_else(|| DEFAULT_BUCKETS.to_vec(), |buckets| buckets.to_vec())
+}
+
 #[derive(Clone)]
-struct HistogramConstructor {
-    native_histograms: bool,
+struct NativeHistogramConstructor {
     buckets: Option<Cow<'static, [f64]>>,
 }
 
-impl HistogramConstructor {
-    const fn new(native_histograms: bool, buckets: Option<Cow<'static, [f64]>>) -> Self {
-        Self {
-            native_histograms,
-            buckets,
-        }
-    }
-}
-
-impl MetricConstructor<Histogram> for HistogramConstructor {
+impl MetricConstructor<Histogram> for NativeHistogramConstructor {
     fn new_metric(&self) -> Histogram {
-        if self.native_histograms {
-            let native = NativeHistogramConfig::new(1.1);
-            Histogram::new_classic_and_native(
-                self.buckets
-                    .clone()
-                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned),
-                native,
-            )
-        } else {
-            Histogram::new(
-                self.buckets
-                    .clone()
-                    .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned),
-            )
-        }
+        Histogram::new_classic_and_native(
+            classic_buckets(self.buckets.as_ref()),
+            NativeHistogramConfig::new(1.1),
+        )
     }
 }
 
-impl MetricConstructor<HistogramWithExemplars<Vec<(String, String)>>> for HistogramConstructor {
+#[derive(Clone)]
+struct ExemplarHistogramConstructor {
+    buckets: Option<Cow<'static, [f64]>>,
+}
+
+impl MetricConstructor<HistogramWithExemplars<Vec<(String, String)>>>
+    for ExemplarHistogramConstructor
+{
     fn new_metric(&self) -> HistogramWithExemplars<Vec<(String, String)>> {
-        HistogramWithExemplars::new(
-            self.buckets
-                .clone()
-                .map_or_else(|| DEFAULT_BUCKETS.to_vec(), std::borrow::Cow::into_owned)
-                .into_iter(),
-        )
+        HistogramWithExemplars::new(classic_buckets(self.buckets.as_ref()).into_iter())
     }
 }
 
@@ -551,7 +543,9 @@ fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -
         }
         (MetricType::Histogram(buckets), labelled) => {
             if native_histograms {
-                let constructor = HistogramConstructor::new(true, buckets.clone());
+                let constructor = NativeHistogramConstructor {
+                    buckets: buckets.clone(),
+                };
                 if labelled {
                     CachedMetric::FamilyHistogram(Family::new_with_constructor(constructor))
                 } else {
@@ -559,7 +553,9 @@ fn new_cached_metric(ty: &MetricType, native_histograms: bool, labelled: bool) -
                     CachedMetric::BareHistogram(metric)
                 }
             } else {
-                let constructor = HistogramConstructor::new(false, buckets.clone());
+                let constructor = ExemplarHistogramConstructor {
+                    buckets: buckets.clone(),
+                };
                 if labelled {
                     CachedMetric::FamilyHistogramWithExemplars(Family::new_with_constructor(
                         constructor,
@@ -863,11 +859,27 @@ mod tests {
 
     /// Feed events through `emit_metric` and return the text exposition.
     async fn render(events: &[MetricEvent]) -> String {
+        render_with_native_histograms(events, false).await
+    }
+
+    async fn render_with_native_histograms(
+        events: &[MetricEvent],
+        native_histograms: bool,
+    ) -> String {
         let registry = tokio::sync::RwLock::new(prometheus_client::registry::Registry::default());
         let mut cache = MetricCache::new();
         let mut tracker = DistinctValueTracker::new();
         for event in events {
-            emit_metric(&registry, event, &mut cache, &[], &mut tracker, None, false).await;
+            emit_metric(
+                &registry,
+                event,
+                &mut cache,
+                &[],
+                &mut tracker,
+                None,
+                native_histograms,
+            )
+            .await;
         }
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &*registry.read().await).unwrap();
@@ -955,6 +967,30 @@ mod tests {
             .await;
             assert!(text.contains("le=\"7.0\""), "{text}");
             assert!(!text.contains("le=\"0.005\""), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_histogram_keeps_the_event_classic_buckets() {
+        // Requirement: with native histograms on, a histogram still exports
+        // the event's classic buckets, labelled or not.
+        for labels in [
+            vec![],
+            vec![("route", MetricAttributeValue::StaticStr("a"))],
+        ] {
+            let text = render_with_native_histograms(
+                &[event(
+                    "custom.lat",
+                    MetricType::Histogram(Some(Cow::Borrowed(&[0.5, 7.0]))),
+                    MetricValue::F64(3.0),
+                    labels,
+                )],
+                true,
+            )
+            .await;
+            assert!(text.contains("le=\"7.0\""), "{text}");
+            assert!(!text.contains("le=\"0.005\""), "{text}");
+            assert!(text.contains("custom_lat_count"), "{text}");
         }
     }
 
