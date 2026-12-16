@@ -12,7 +12,9 @@ use crate::proto::opentelemetry::proto::collector::{
     trace::v1::{ExportTraceServiceRequest, ExportTraceServiceResponse},
 };
 
-use super::client::{ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff};
+use super::client::{
+    ExportResponse, ExportResult, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff,
+};
 use super::grpc::SignalKind;
 use super::http_client::{ClientError, HyperOtelClient};
 use super::json::request_to_json;
@@ -90,15 +92,8 @@ impl HttpSignal {
         request: &ExportLogsServiceRequest,
         retry: &RetryConfig,
     ) -> ExportResult {
-        self.export_with(request, retry, |response: &ExportLogsServiceResponse| {
-            partial_success_count(
-                response
-                    .partial_success
-                    .as_ref()
-                    .filter(|partial| partial.rejected_log_records > 0),
-            )
-        })
-        .await
+        self.export_with::<_, ExportLogsServiceResponse>(request, retry)
+            .await
     }
 
     /// Export a batch of metric data points over HTTP, with retry/backoff.
@@ -108,15 +103,8 @@ impl HttpSignal {
         request: &ExportMetricsServiceRequest,
         retry: &RetryConfig,
     ) -> ExportResult {
-        self.export_with(request, retry, |response: &ExportMetricsServiceResponse| {
-            partial_success_count(
-                response
-                    .partial_success
-                    .as_ref()
-                    .filter(|partial| partial.rejected_data_points > 0),
-            )
-        })
-        .await
+        self.export_with::<_, ExportMetricsServiceResponse>(request, retry)
+            .await
     }
 
     /// Export a batch of spans over HTTP, with retry/backoff.
@@ -126,30 +114,17 @@ impl HttpSignal {
         request: &ExportTraceServiceRequest,
         retry: &RetryConfig,
     ) -> ExportResult {
-        self.export_with(request, retry, |response: &ExportTraceServiceResponse| {
-            partial_success_count(
-                response
-                    .partial_success
-                    .as_ref()
-                    .filter(|partial| partial.rejected_spans > 0),
-            )
-        })
-        .await
+        self.export_with::<_, ExportTraceServiceResponse>(request, retry)
+            .await
     }
 
     /// Encode and export a request with retry/backoff, decoding the response
     /// and surfacing `partial_success` per signal.
     #[inline]
-    async fn export_with<Req, Resp, F>(
-        &self,
-        request: &Req,
-        retry: &RetryConfig,
-        extract_rejected: F,
-    ) -> ExportResult
+    async fn export_with<Req, Resp>(&self, request: &Req, retry: &RetryConfig) -> ExportResult
     where
         Req: Message + Default + serde::Serialize,
-        Resp: Message + Default + serde::de::DeserializeOwned,
-        F: Fn(&Resp) -> (u64, String) + Sync,
+        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
     {
         let body = match self.encode(request) {
             Ok(body) => body,
@@ -161,10 +136,7 @@ impl HttpSignal {
                 };
             }
         };
-        retry_with_backoff(retry, || {
-            self.single_attempt::<Resp, _>(&body, &extract_rejected)
-        })
-        .await
+        retry_with_backoff(retry, || self.single_attempt::<Resp>(&body)).await
     }
 
     /// Encode the request body: OTLP JSON (pbjson + hex-ID handling) or
@@ -198,10 +170,9 @@ impl HttpSignal {
     /// One POST attempt: encode-free, sends the pre-built body, classifies
     /// the response, and decodes the response body on HTTP 200.
     #[inline]
-    async fn single_attempt<Resp, F>(&self, body: &Bytes, extract_rejected: &F) -> ExportResult
+    async fn single_attempt<Resp>(&self, body: &Bytes) -> ExportResult
     where
-        Resp: Message + Default + serde::de::DeserializeOwned,
-        F: Fn(&Resp) -> (u64, String) + Sync,
+        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
     {
         let mut request = match hyper::Request::builder()
             .method(http::Method::POST)
@@ -252,7 +223,7 @@ impl HttpSignal {
 
         let status = response.status();
         if status == StatusCode::OK {
-            return self.parse_success_response::<Resp, F>(&response, extract_rejected);
+            return self.parse_success_response::<Resp>(&response);
         }
 
         let retryable = RETRYABLE_STATUSES.contains(&status);
@@ -277,14 +248,9 @@ impl HttpSignal {
 
     /// Decode the response body (protobuf or JSON) and report partial success.
     #[inline]
-    fn parse_success_response<Resp, F>(
-        &self,
-        response: &http::Response<Bytes>,
-        extract_rejected: &F,
-    ) -> ExportResult
+    fn parse_success_response<Resp>(&self, response: &http::Response<Bytes>) -> ExportResult
     where
-        Resp: Message + Default + serde::de::DeserializeOwned,
-        F: Fn(&Resp) -> (u64, String),
+        Resp: Message + Default + serde::de::DeserializeOwned + ExportResponse,
     {
         let decoded: Result<Resp, String> = if self.json {
             serde_json::from_slice(response.body()).map_err(|err| err.to_string())
@@ -292,82 +258,13 @@ impl HttpSignal {
             Resp::decode(response.body().as_ref()).map_err(|err| err.to_string())
         };
         match decoded {
-            Ok(parsed) => {
-                let (rejected, message) = extract_rejected(&parsed);
-                if rejected > 0 {
-                    ExportResult::PartialSuccess { rejected, message }
-                } else {
-                    ExportResult::Success
-                }
-            }
+            Ok(parsed) => parsed.into_export_result(),
             Err(err) => ExportResult::Failure {
                 retryable: false,
                 retry_after: None,
                 message: format!("could not parse OTLP response body: {err}"),
             },
         }
-    }
-}
-
-#[inline]
-fn partial_success_count<T>(partial: Option<&T>) -> (u64, String)
-where
-    T: PartialSuccess,
-{
-    partial.map_or_else(
-        || (0, String::new()),
-        // A negative count is invalid; it counts as nothing rejected.
-        |partial| {
-            (
-                u64::try_from(partial.rejected()).unwrap_or(0),
-                partial.message().to_string(),
-            )
-        },
-    )
-}
-
-/// Accessors for the generated `Export*PartialSuccess` messages.
-trait PartialSuccess {
-    fn rejected(&self) -> i64;
-    fn message(&self) -> &str;
-}
-
-impl PartialSuccess
-    for crate::proto::opentelemetry::proto::collector::logs::v1::ExportLogsPartialSuccess
-{
-    #[inline]
-    fn rejected(&self) -> i64 {
-        self.rejected_log_records
-    }
-    #[inline]
-    fn message(&self) -> &str {
-        &self.error_message
-    }
-}
-
-impl PartialSuccess
-    for crate::proto::opentelemetry::proto::collector::metrics::v1::ExportMetricsPartialSuccess
-{
-    #[inline]
-    fn rejected(&self) -> i64 {
-        self.rejected_data_points
-    }
-    #[inline]
-    fn message(&self) -> &str {
-        &self.error_message
-    }
-}
-
-impl PartialSuccess
-    for crate::proto::opentelemetry::proto::collector::trace::v1::ExportTracePartialSuccess
-{
-    #[inline]
-    fn rejected(&self) -> i64 {
-        self.rejected_spans
-    }
-    #[inline]
-    fn message(&self) -> &str {
-        &self.error_message
     }
 }
 

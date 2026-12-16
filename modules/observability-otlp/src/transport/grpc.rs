@@ -7,7 +7,8 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 
 use super::client::{
-    ExportResult, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE, RetryConfig, retry_with_backoff,
+    ExportResponse, ExportResult, MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE, RetryConfig,
+    retry_with_backoff,
 };
 use super::http_client::build_tonic_channel;
 use crate::proto::opentelemetry::proto::collector::{
@@ -152,15 +153,7 @@ impl GrpcSignal {
             // so clone them instead of using `Mutex`
             let mut client = client.clone();
             match client.export(request.clone()).await {
-                Ok(response) => match response.into_inner().partial_success {
-                    Some(partial) if partial.rejected_log_records > 0 => {
-                        ExportResult::PartialSuccess {
-                            rejected: partial.rejected_log_records.unsigned_abs(),
-                            message: partial.error_message,
-                        }
-                    }
-                    _ => ExportResult::Success,
-                },
+                Ok(response) => response.into_inner().into_export_result(),
                 Err(status) => failure_from_status(&status),
             }
         })
@@ -184,15 +177,7 @@ impl GrpcSignal {
             };
             let mut client = client.clone();
             match client.export(request.clone()).await {
-                Ok(response) => match response.into_inner().partial_success {
-                    Some(partial) if partial.rejected_data_points > 0 => {
-                        ExportResult::PartialSuccess {
-                            rejected: partial.rejected_data_points.unsigned_abs(),
-                            message: partial.error_message,
-                        }
-                    }
-                    _ => ExportResult::Success,
-                },
+                Ok(response) => response.into_inner().into_export_result(),
                 Err(status) => failure_from_status(&status),
             }
         })
@@ -216,13 +201,7 @@ impl GrpcSignal {
             };
             let mut client = client.clone();
             match client.export(request.clone()).await {
-                Ok(response) => match response.into_inner().partial_success {
-                    Some(partial) if partial.rejected_spans > 0 => ExportResult::PartialSuccess {
-                        rejected: partial.rejected_spans.unsigned_abs(),
-                        message: partial.error_message,
-                    },
-                    _ => ExportResult::Success,
-                },
+                Ok(response) => response.into_inner().into_export_result(),
                 Err(status) => failure_from_status(&status),
             }
         })

@@ -6,8 +6,9 @@ use ferron_core::cast::{f64_to_u64_saturating, u64_to_f64};
 use crate::config::OtlpBackendConfig;
 use crate::config::SignalConfig;
 use crate::proto::opentelemetry::proto::collector::{
-    logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest,
-    trace::v1::ExportTraceServiceRequest,
+    logs::v1::{ExportLogsServiceRequest, ExportLogsServiceResponse},
+    metrics::v1::{ExportMetricsServiceRequest, ExportMetricsServiceResponse},
+    trace::v1::{ExportTraceServiceRequest, ExportTraceServiceResponse},
 };
 
 use super::grpc::GrpcSignal;
@@ -44,6 +45,53 @@ pub(crate) enum ExportResult {
         retry_after: Option<Duration>,
         message: String,
     },
+}
+
+/// Classification of a successful OTLP export response, shared by the HTTP
+/// and gRPC transports.
+pub(super) trait ExportResponse {
+    fn into_export_result(self) -> ExportResult;
+}
+
+/// A `partial_success` with a positive rejected count is a partial success.
+/// A zero count means the whole request was accepted, and a negative count
+/// is invalid and counts as nothing rejected.
+#[inline]
+fn partial_success_result(rejected: i64, message: String) -> ExportResult {
+    match u64::try_from(rejected) {
+        Ok(0) | Err(_) => ExportResult::Success,
+        Ok(rejected) => ExportResult::PartialSuccess { rejected, message },
+    }
+}
+
+impl ExportResponse for ExportLogsServiceResponse {
+    #[inline]
+    fn into_export_result(self) -> ExportResult {
+        self.partial_success
+            .map_or(ExportResult::Success, |partial| {
+                partial_success_result(partial.rejected_log_records, partial.error_message)
+            })
+    }
+}
+
+impl ExportResponse for ExportMetricsServiceResponse {
+    #[inline]
+    fn into_export_result(self) -> ExportResult {
+        self.partial_success
+            .map_or(ExportResult::Success, |partial| {
+                partial_success_result(partial.rejected_data_points, partial.error_message)
+            })
+    }
+}
+
+impl ExportResponse for ExportTraceServiceResponse {
+    #[inline]
+    fn into_export_result(self) -> ExportResult {
+        self.partial_success
+            .map_or(ExportResult::Success, |partial| {
+                partial_success_result(partial.rejected_spans, partial.error_message)
+            })
+    }
 }
 
 /// Retry/backoff parameters for OTLP exports (see the OTLP specification,
@@ -269,4 +317,72 @@ fn build_signal(
         other => return Err(format!("unsupported OTLP protocol: {other}").into()),
     };
     Ok(Some(transport))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::proto::opentelemetry::proto::collector::{
+        logs::v1::ExportLogsPartialSuccess, metrics::v1::ExportMetricsPartialSuccess,
+        trace::v1::ExportTracePartialSuccess,
+    };
+
+    use super::*;
+
+    // Requirement (OTLP specification, "Partial Success"): a response whose
+    // `partial_success` rejects a positive number of items is a partial
+    // success; a missing `partial_success` or a zero count is full success.
+    // A negative count is invalid and counts as nothing rejected.
+    #[test]
+    fn export_responses_classify_partial_success_by_rejected_count() {
+        for (rejected, expected) in [
+            (
+                3,
+                ExportResult::PartialSuccess {
+                    rejected: 3,
+                    message: "nope".to_string(),
+                },
+            ),
+            (0, ExportResult::Success),
+            (-1, ExportResult::Success),
+        ] {
+            let logs = ExportLogsServiceResponse {
+                partial_success: Some(ExportLogsPartialSuccess {
+                    rejected_log_records: rejected,
+                    error_message: "nope".to_string(),
+                }),
+            };
+            let metrics = ExportMetricsServiceResponse {
+                partial_success: Some(ExportMetricsPartialSuccess {
+                    rejected_data_points: rejected,
+                    error_message: "nope".to_string(),
+                }),
+            };
+            let traces = ExportTraceServiceResponse {
+                partial_success: Some(ExportTracePartialSuccess {
+                    rejected_spans: rejected,
+                    error_message: "nope".to_string(),
+                }),
+            };
+            assert_eq!(logs.into_export_result(), expected, "logs, {rejected}");
+            assert_eq!(
+                metrics.into_export_result(),
+                expected,
+                "metrics, {rejected}"
+            );
+            assert_eq!(traces.into_export_result(), expected, "traces, {rejected}");
+        }
+
+        assert_eq!(
+            ExportLogsServiceResponse::default().into_export_result(),
+            ExportResult::Success
+        );
+        assert_eq!(
+            ExportMetricsServiceResponse::default().into_export_result(),
+            ExportResult::Success
+        );
+        assert_eq!(
+            ExportTraceServiceResponse::default().into_export_result(),
+            ExportResult::Success
+        );
+    }
 }
