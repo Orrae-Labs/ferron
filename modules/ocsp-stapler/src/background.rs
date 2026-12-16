@@ -11,11 +11,11 @@ use std::time::{Duration, SystemTime};
 use ferron_observability::{
     CompositeEventSink, LogAttributeValue, LogLevel, MetricAttributeValue, MetricType, MetricValue,
 };
+use ferron_ocsp::{OcspCache, OcspHostMap};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use parking_lot::RwLock;
 use rustls_pki_types::CertificateDer;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -23,12 +23,6 @@ use tokio_util::sync::CancellationToken;
 use crate::cert;
 use crate::fetch::{OcspHttpClient, build_https_connector, fetch_ocsp_response};
 use crate::telemetry::{emit_log, emit_metric};
-
-/// Type alias for the OCSP cache to reduce type complexity.
-type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<Vec<u8>>>>>;
-
-/// Maps certificate leaf bytes to hostname for per-host OCSP metrics.
-type OcspHostMap = Arc<RwLock<HashMap<Vec<u8>, String>>>;
 
 /// Logging target used by all events emitted from this module.
 const LOG_TARGET: &str = "ferron-ocsp-stapler";

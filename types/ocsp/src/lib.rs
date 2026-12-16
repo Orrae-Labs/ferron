@@ -40,7 +40,10 @@ use rustls::sign::CertifiedKey;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<Vec<u8>>>>>;
+/// Maps certificate leaf bytes to the stapled OCSP response DER. `None` marks
+/// a certificate that has no usable OCSP responder, so `OcspStapler` does not
+/// queue it for another fetch.
+pub type OcspCache = Arc<RwLock<HashMap<Vec<u8>, Option<Vec<u8>>>>>;
 
 /// Maps certificate leaf bytes to hostname for per-host OCSP metrics.
 pub type OcspHostMap = Arc<RwLock<HashMap<Vec<u8>, String>>>;
